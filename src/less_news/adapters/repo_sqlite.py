@@ -1,0 +1,759 @@
+"""SQLite Repository adapter with schema migrations."""
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import cast
+
+from less_news.domain import (
+    Account,
+    Article,
+    ArticleCounts,
+    ArticleStatus,
+    ClusterKind,
+    Feed,
+    IgnoreReason,
+    Issue,
+    IssueView,
+    ModelTokenUsage,
+    NewArticle,
+    Run,
+    RunStatus,
+    RunTrigger,
+    Story,
+)
+from less_news.ports import RepositoryError
+
+_MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.fromisoformat(value)
+
+
+def _row_to_feed(row: sqlite3.Row) -> Feed:
+    return Feed(
+        id=int(row["id"]),
+        url=str(row["url"]),
+        name=str(row["name"]),
+        category=str(row["category"]),
+        etag=row["etag"],
+        last_modified=row["last_modified"],
+        bootstrapped=bool(row["bootstrapped"]),
+        consecutive_failures=int(row["consecutive_failures"]),
+        last_error=row["last_error"],
+        last_checked_at=_parse_dt(row["last_checked_at"]),
+    )
+
+
+def _row_to_article(row: sqlite3.Row) -> Article:
+    return Article(
+        id=int(row["id"]),
+        feed_id=int(row["feed_id"]),
+        guid=str(row["guid"]),
+        canonical_url=str(row["canonical_url"]),
+        url_hash=str(row["url_hash"]),
+        title=str(row["title"]),
+        summary=str(row["summary"]),
+        rss_content=str(row["rss_content"]),
+        text=row["text"],
+        extraction_method=row["extraction_method"],
+        published_at=_parse_dt(row["published_at"]),
+        discovered_at=datetime.fromisoformat(str(row["discovered_at"])),
+        status=cast(ArticleStatus, row["status"]),
+        ignore_reason=cast(IgnoreReason | None, row["ignore_reason"]),
+        attempts=int(row["attempts"]),
+        issue_id=row["issue_id"],
+        story_id=row["story_id"],
+    )
+
+
+def _row_to_account(row: sqlite3.Row) -> Account:
+    return Account(
+        id=int(row["id"]),
+        slug=str(row["slug"]),
+        display_name=str(row["display_name"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+    )
+
+
+def _row_to_issue(row: sqlite3.Row) -> Issue:
+    return Issue(
+        id=int(row["id"]),
+        run_id=int(row["run_id"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        opened_at=_parse_dt(row["opened_at"]),
+        story_count=int(row["story_count"]),
+        provider=str(row["provider"]),
+        model=str(row["model"]),
+        prompt_version=str(row["prompt_version"]),
+        input_tokens=int(row["input_tokens"]),
+        output_tokens=int(row["output_tokens"]),
+        account_id=int(row["account_id"]),
+        request_id=row["request_id"],
+    )
+
+
+def _row_to_run(row: sqlite3.Row) -> Run:
+    return Run(
+        id=int(row["id"]),
+        trigger=cast(RunTrigger, row["trigger"]),
+        started_at=datetime.fromisoformat(str(row["started_at"])),
+        finished_at=_parse_dt(row["finished_at"]),
+        status=cast(RunStatus, row["status"]),
+        feeds_ok=int(row["feeds_ok"]),
+        feeds_failed=int(row["feeds_failed"]),
+        new_articles=int(row["new_articles"]),
+        llm_input_tokens=int(row["llm_input_tokens"]),
+        error=row["error"],
+        account_id=int(row["account_id"]),
+        request_id=row["request_id"],
+    )
+
+
+class SqliteRepository:
+    """SQLite implementation of the Repository port."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        path = Path(db_path)
+        if str(db_path) != ":memory:":
+            path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._conn = sqlite3.connect(
+                str(db_path),
+                check_same_thread=False,
+                isolation_level=None,
+            )
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._conn.execute("PRAGMA busy_timeout=15000;")
+            self._run_migrations()
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"Failed to initialize SQLite repository: {exc}") from exc
+
+    def close(self) -> None:
+        """Checkpoint WAL and close the underlying SQLite connection."""
+        try:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.Error as exc:
+            _ = exc  # Best-effort WAL checkpoint on shutdown
+        self._conn.close()
+
+    def _run_migrations(self) -> None:
+        current_version = int(self._conn.execute("PRAGMA user_version;").fetchone()[0])
+        migration_files = sorted(_MIGRATIONS_DIR.glob("*.sql"))
+        for mig_file in migration_files:
+            version = int(mig_file.stem.split("_", 1)[0])
+            if version > current_version:
+                sql = mig_file.read_text(encoding="utf-8")
+                self._conn.executescript(sql)
+                self._conn.execute(f"PRAGMA user_version = {version};")
+                current_version = version
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Execute a block inside a SQLite transaction."""
+        if self._conn.in_transaction:
+            yield
+            return
+        try:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            yield
+            self._conn.execute("COMMIT;")
+        except Exception as exc:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK;")
+            if isinstance(exc, sqlite3.Error):
+                raise RepositoryError(f"Transaction failed: {exc}") from exc
+            raise
+
+    def upsert_account(self, slug: str, display_name: str, created_at: datetime) -> Account:
+        """Insert or update an account by slug."""
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO accounts (slug, display_name, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET display_name = excluded.display_name
+                """,
+                (slug, display_name, created_at.isoformat()),
+            )
+            row = self._conn.execute("SELECT * FROM accounts WHERE slug = ?", (slug,)).fetchone()
+            return _row_to_account(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"upsert_account failed: {exc}") from exc
+
+    def get_account(self, slug: str) -> Account | None:
+        """Return an account by slug, or None if not found."""
+        try:
+            row = self._conn.execute("SELECT * FROM accounts WHERE slug = ?", (slug,)).fetchone()
+            return _row_to_account(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_account failed: {exc}") from exc
+
+    def list_accounts(self) -> list[Account]:
+        """Return all accounts ordered by id."""
+        try:
+            rows = self._conn.execute("SELECT * FROM accounts ORDER BY id ASC").fetchall()
+            return [_row_to_account(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_accounts failed: {exc}") from exc
+
+    def upsert_feed(self, url: str, name: str, category: str) -> Feed:
+        """Insert or update a feed by URL."""
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO feeds (url, name, category)
+                VALUES (?, ?, ?)
+                ON CONFLICT(url) DO UPDATE SET name = excluded.name, category = excluded.category
+                """,
+                (url, name, category),
+            )
+            row = self._conn.execute("SELECT * FROM feeds WHERE url = ?", (url,)).fetchone()
+            return _row_to_feed(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"upsert_feed failed: {exc}") from exc
+
+    def list_feeds(self) -> list[Feed]:
+        """Return all feeds ordered by id."""
+        try:
+            rows = self._conn.execute("SELECT * FROM feeds ORDER BY id ASC").fetchall()
+            return [_row_to_feed(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_feeds failed: {exc}") from exc
+
+    def update_feed_fetch(
+        self,
+        feed_id: int,
+        *,
+        etag: str | None,
+        last_modified: str | None,
+        bootstrapped: bool,
+        consecutive_failures: int,
+        last_error: str | None,
+        last_checked_at: datetime,
+    ) -> None:
+        """Update feed fetch metadata."""
+        try:
+            self._conn.execute(
+                """
+                UPDATE feeds
+                SET etag = ?, last_modified = ?, bootstrapped = ?,
+                    consecutive_failures = ?, last_error = ?, last_checked_at = ?
+                WHERE id = ?
+                """,
+                (
+                    etag,
+                    last_modified,
+                    int(bootstrapped),
+                    consecutive_failures,
+                    last_error,
+                    last_checked_at.isoformat(),
+                    feed_id,
+                ),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_feed_fetch failed: {exc}") from exc
+
+    def is_article_known(self, feed_id: int, guid: str, url_hash: str) -> bool:
+        """Check if an article exists by url_hash or (feed_id, guid)."""
+        try:
+            row = self._conn.execute(
+                "SELECT 1 FROM articles WHERE url_hash = ? OR (feed_id = ? AND guid = ?) LIMIT 1",
+                (url_hash, feed_id, guid),
+            ).fetchone()
+            return row is not None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"is_article_known failed: {exc}") from exc
+
+    def insert_articles(self, articles: list[NewArticle]) -> list[Article]:
+        """Insert new articles, ignoring duplicates on url_hash or (feed_id, guid)."""
+        inserted: list[Article] = []
+        try:
+            for item in articles:
+                cur = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO articles (
+                        feed_id, guid, canonical_url, url_hash, title, summary, rss_content,
+                        published_at, discovered_at, status, ignore_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.feed_id,
+                        item.guid,
+                        item.canonical_url,
+                        item.url_hash,
+                        item.title,
+                        item.summary,
+                        item.rss_content,
+                        item.published_at.isoformat() if item.published_at else None,
+                        item.discovered_at.isoformat(),
+                        item.status,
+                        item.ignore_reason,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    row = self._conn.execute(
+                        "SELECT * FROM articles WHERE id = ?", (cur.lastrowid,)
+                    ).fetchone()
+                    inserted.append(_row_to_article(row))
+            return inserted
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"insert_articles failed: {exc}") from exc
+
+    def list_pending_articles(self, limit: int) -> list[Article]:
+        """Return pending articles ordered newest first."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM articles WHERE status = 'pending' "
+                "ORDER BY discovered_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [_row_to_article(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_pending_articles failed: {exc}") from exc
+
+    def list_recent_delivered_articles(self, since: datetime) -> list[Article]:
+        """Return delivered articles discovered at or after `since`."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM articles WHERE status = 'delivered' AND discovered_at >= ? "
+                "ORDER BY discovered_at DESC",
+                (since.isoformat(),),
+            ).fetchall()
+            return [_row_to_article(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_recent_delivered_articles failed: {exc}") from exc
+
+    def update_article_extraction(
+        self,
+        article_id: int,
+        *,
+        text: str | None,
+        extraction_method: str | None,
+        attempts: int,
+    ) -> None:
+        """Update extracted text, method, and attempt count."""
+        try:
+            self._conn.execute(
+                """
+                UPDATE articles
+                SET text = ?, extraction_method = ?, attempts = ?
+                WHERE id = ?
+                """,
+                (text, extraction_method, attempts, article_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_article_extraction failed: {exc}") from exc
+
+    def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
+        """Mark articles as ignored with a reason."""
+        if not article_ids:
+            return
+        try:
+            placeholders = ",".join("?" for _ in article_ids)
+            self._conn.execute(
+                f"UPDATE articles SET status = 'ignored', ignore_reason = ? "  # noqa: S608
+                f"WHERE id IN ({placeholders})",
+                [reason, *article_ids],
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"mark_articles_ignored failed: {exc}") from exc
+
+    def increment_article_attempts(self, article_ids: list[int]) -> None:
+        """Increment the attempts counter for pending articles."""
+        if not article_ids:
+            return
+        try:
+            placeholders = ",".join("?" for _ in article_ids)
+            self._conn.execute(
+                f"UPDATE articles SET attempts = attempts + 1 WHERE id IN ({placeholders})",  # noqa: S608
+                article_ids,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"increment_article_attempts failed: {exc}") from exc
+
+    def create_run(
+        self,
+        trigger: RunTrigger,
+        started_at: datetime,
+        *,
+        account_id: int = 1,
+        request_id: str | None = None,
+    ) -> Run:
+        """Create a new running Run record."""
+        try:
+            cur = self._conn.execute(
+                "INSERT INTO runs (trigger, started_at, status, account_id, request_id) "
+                "VALUES (?, ?, 'running', ?, ?)",
+                (trigger, started_at.isoformat(), account_id, request_id),
+            )
+            return Run(
+                id=int(cur.lastrowid or 0),
+                trigger=trigger,
+                started_at=started_at,
+                status="running",
+                account_id=account_id,
+                request_id=request_id,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_run failed: {exc}") from exc
+
+    def finish_run(
+        self,
+        run_id: int,
+        *,
+        finished_at: datetime,
+        status: RunStatus,
+        feeds_ok: int,
+        feeds_failed: int,
+        new_articles: int,
+        llm_input_tokens: int,
+        error: str | None,
+    ) -> None:
+        """Finish a Run record."""
+        try:
+            self._conn.execute(
+                """
+                UPDATE runs
+                SET finished_at = ?, status = ?, feeds_ok = ?, feeds_failed = ?,
+                    new_articles = ?, llm_input_tokens = ?, error = ?
+                WHERE id = ?
+                """,
+                (
+                    finished_at.isoformat(),
+                    status,
+                    feeds_ok,
+                    feeds_failed,
+                    new_articles,
+                    llm_input_tokens,
+                    error,
+                    run_id,
+                ),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"finish_run failed: {exc}") from exc
+
+    def list_runs(
+        self,
+        limit: int = 10,
+        *,
+        account_id: int | None = None,
+        request_id: str | None = None,
+    ) -> list[Run]:
+        """Return recent runs ordered newest first, optionally filtered by account/request."""
+        try:
+            clauses: list[str] = []
+            params: list[object] = []
+            if account_id is not None:
+                clauses.append("account_id = ?")
+                params.append(account_id)
+            if request_id is not None:
+                clauses.append("request_id = ?")
+                params.append(request_id)
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = self._conn.execute(
+                f"SELECT * FROM runs{where} ORDER BY started_at DESC, id DESC LIMIT ?",  # noqa: S608
+                params,
+            ).fetchall()
+            return [_row_to_run(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_runs failed: {exc}") from exc
+
+    def get_last_successful_run(self) -> Run | None:
+        """Return the most recent run with status 'ok' or 'partial'."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE status IN ('ok', 'partial') "
+                "ORDER BY finished_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+            return _row_to_run(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_last_successful_run failed: {exc}") from exc
+
+    def recover_stale_runs(self, now: datetime) -> int:
+        """Mark any leftover 'running' rows as 'failed' on startup."""
+        try:
+            cur = self._conn.execute(
+                "UPDATE runs SET status = 'failed', finished_at = ?, "
+                "error = 'Recovered stale run on startup' WHERE status = 'running'",
+                (now.isoformat(),),
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"recover_stale_runs failed: {exc}") from exc
+
+    def prune_old_runs(self, keep_latest: int) -> int:
+        """Delete old runs not referenced by any surviving Issue beyond `keep_latest`."""
+        if keep_latest < 1:
+            return 0
+        try:
+            rows = self._conn.execute(
+                "SELECT id FROM runs ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?",
+                (keep_latest,),
+            ).fetchall()
+            candidate_ids = [int(r["id"]) for r in rows]
+            if not candidate_ids:
+                return 0
+            placeholders = ",".join("?" for _ in candidate_ids)
+            cur = self._conn.execute(
+                f"DELETE FROM runs WHERE id IN ({placeholders}) "  # noqa: S608
+                f"AND id NOT IN (SELECT run_id FROM issues)",
+                candidate_ids,
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"prune_old_runs failed: {exc}") from exc
+
+    def list_recent_articles(self, limit: int = 50) -> list[Article]:
+        """Return most recently discovered articles for diagnostics."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM articles ORDER BY discovered_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [_row_to_article(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_recent_articles failed: {exc}") from exc
+
+    def count_articles_by_status(self) -> ArticleCounts:
+        """Return total article counts grouped by status."""
+        try:
+            rows = self._conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM articles GROUP BY status"
+            ).fetchall()
+            counts = {str(r["status"]): int(r["cnt"]) for r in rows}
+            return ArticleCounts(
+                pending=counts.get("pending", 0),
+                delivered=counts.get("delivered", 0),
+                ignored=counts.get("ignored", 0),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_articles_by_status failed: {exc}") from exc
+
+    def get_token_usage_since(self, since: datetime) -> list[ModelTokenUsage]:
+        """Return aggregated token counts per model for issues created at or after `since`."""
+        try:
+            rows = self._conn.execute(
+                "SELECT model, COALESCE(SUM(input_tokens), 0) AS in_tok, "
+                "COALESCE(SUM(output_tokens), 0) AS out_tok "
+                "FROM issues WHERE created_at >= ? GROUP BY model ORDER BY model ASC",
+                (since.isoformat(),),
+            ).fetchall()
+            return [
+                ModelTokenUsage(
+                    model=str(r["model"]),
+                    input_tokens=int(r["in_tok"]),
+                    output_tokens=int(r["out_tok"]),
+                )
+                for r in rows
+            ]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_token_usage_since failed: {exc}") from exc
+
+    def prune_article_text(self, older_than: datetime) -> int:
+        """Null out article.text older than `older_than` while keeping rows and hashes."""
+        try:
+            cur = self._conn.execute(
+                "UPDATE articles SET text = NULL WHERE discovered_at < ? AND text IS NOT NULL",
+                (older_than.isoformat(),),
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"prune_article_text failed: {exc}") from exc
+
+    def create_issue(
+        self,
+        *,
+        run_id: int,
+        created_at: datetime,
+        stories: list[Story],
+        provider: str,
+        model: str,
+        prompt_version: str,
+        input_tokens: int,
+        output_tokens: int,
+        account_id: int = 1,
+        request_id: str | None = None,
+    ) -> Issue:
+        """Create an Issue, its Story rows, and mark covered articles delivered."""
+        try:
+            cur = self._conn.execute(
+                """
+                INSERT INTO issues (
+                    run_id, created_at, story_count, provider, model,
+                    prompt_version, input_tokens, output_tokens, account_id, request_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    created_at.isoformat(),
+                    len(stories),
+                    provider,
+                    model,
+                    prompt_version,
+                    input_tokens,
+                    output_tokens,
+                    account_id,
+                    request_id,
+                ),
+            )
+            issue_id = int(cur.lastrowid or 0)
+            for pos, story in enumerate(stories):
+                s_cur = self._conn.execute(
+                    """
+                    INSERT INTO stories (
+                        issue_id, position, kind, headline, category,
+                        tldr, key_points_json, primary_article_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        issue_id,
+                        pos,
+                        story.kind,
+                        story.headline,
+                        story.category,
+                        story.tldr,
+                        json.dumps(story.key_points),
+                        story.primary_article_id,
+                    ),
+                )
+                story_id = int(s_cur.lastrowid or 0)
+                if story.covered_article_ids:
+                    placeholders = ",".join("?" for _ in story.covered_article_ids)
+                    self._conn.execute(
+                        f"UPDATE articles SET status = 'delivered', issue_id = ?, story_id = ? "  # noqa: S608
+                        f"WHERE id IN ({placeholders})",
+                        [issue_id, story_id, *story.covered_article_ids],
+                    )
+            return Issue(
+                id=issue_id,
+                run_id=run_id,
+                created_at=created_at,
+                story_count=len(stories),
+                provider=provider,
+                model=model,
+                prompt_version=prompt_version,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                account_id=account_id,
+                request_id=request_id,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_issue failed: {exc}") from exc
+
+    def get_issue(self, issue_id: int) -> IssueView | None:
+        """Return IssueView for issue_id, or None if not found."""
+        try:
+            row = self._conn.execute("SELECT * FROM issues WHERE id = ?", (issue_id,)).fetchone()
+            if row is None:
+                return None
+            issue = _row_to_issue(row)
+            story_rows = self._conn.execute(
+                "SELECT * FROM stories WHERE issue_id = ? ORDER BY position ASC",
+                (issue_id,),
+            ).fetchall()
+            article_rows = self._conn.execute(
+                "SELECT * FROM articles WHERE issue_id = ?",
+                (issue_id,),
+            ).fetchall()
+            articles_by_id = {int(r["id"]): _row_to_article(r) for r in article_rows}
+            feeds_by_id = {f.id: f for f in self.list_feeds()}
+            stories: list[Story] = []
+            for sr in story_rows:
+                sid = int(sr["id"])
+                covered = [int(ar["id"]) for ar in article_rows if ar["story_id"] == sid] or [
+                    int(sr["primary_article_id"])
+                ]
+                stories.append(
+                    Story(
+                        headline=str(sr["headline"]),
+                        category=str(sr["category"]),
+                        tldr=str(sr["tldr"]),
+                        key_points=json.loads(str(sr["key_points_json"])),
+                        primary_article_id=int(sr["primary_article_id"]),
+                        covered_article_ids=covered,
+                        kind=cast(ClusterKind, sr["kind"]),
+                    )
+                )
+            return IssueView(
+                issue=issue,
+                stories=stories,
+                articles_by_id=articles_by_id,
+                feeds_by_id=feeds_by_id,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_issue failed: {exc}") from exc
+
+    def list_issues(
+        self,
+        *,
+        account_id: int | None = None,
+        request_id: str | None = None,
+    ) -> list[Issue]:
+        """Return issues ordered newest first, optionally filtered by account/request."""
+        try:
+            clauses: list[str] = []
+            params: list[object] = []
+            if account_id is not None:
+                clauses.append("account_id = ?")
+                params.append(account_id)
+            if request_id is not None:
+                clauses.append("request_id = ?")
+                params.append(request_id)
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = self._conn.execute(
+                f"SELECT * FROM issues{where} ORDER BY created_at DESC",  # noqa: S608
+                params,
+            ).fetchall()
+            return [_row_to_issue(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_issues failed: {exc}") from exc
+
+    def mark_issue_opened(self, issue_id: int, opened_at: datetime) -> None:
+        """Set opened_at if currently NULL."""
+        try:
+            self._conn.execute(
+                "UPDATE issues SET opened_at = ? WHERE id = ? AND opened_at IS NULL",
+                (opened_at.isoformat(), issue_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"mark_issue_opened failed: {exc}") from exc
+
+    def prune_old_issues(self, keep_latest: int) -> int:
+        """Delete issues & stories beyond the newest `keep_latest`, keeping article memory."""
+        if keep_latest < 1:
+            return 0
+        try:
+            rows = self._conn.execute(
+                "SELECT id FROM issues ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?",
+                (keep_latest,),
+            ).fetchall()
+            old_ids = [int(r["id"]) for r in rows]
+            if not old_ids:
+                return 0
+            placeholders = ",".join("?" for _ in old_ids)
+            self._conn.execute(
+                f"UPDATE articles SET issue_id = NULL, story_id = NULL "  # noqa: S608
+                f"WHERE issue_id IN ({placeholders})",
+                old_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM stories WHERE issue_id IN ({placeholders})",  # noqa: S608
+                old_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM issues WHERE id IN ({placeholders})",  # noqa: S608
+                old_ids,
+            )
+            return len(old_ids)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"prune_old_issues failed: {exc}") from exc

@@ -1,0 +1,163 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = true %}
+{% set active_tab = "settings" %}
+{% block title %}Settings — {{ site_title }}{% endblock %}
+
+{% block sidebar %}
+  <div class="sidebar-header">
+    <span>Settings</span>
+    <label for="drawer-toggle" style="cursor:pointer;">✕</label>
+  </div>
+  <ul class="sidebar-list">
+    {% for sec in sections %}
+      <li>
+        <a href="/settings?section={{ sec.id }}" class="sidebar-link {% if section == sec.id %}active{% endif %}">
+          {% if sec.id == "feeds" %}
+            Feeds ({{ config.feeds|length }})
+          {% elif sec.id == "backups" %}
+            Config Backups ({{ backups|length }})
+          {% else %}
+            {{ sec.nav_label }}
+          {% endif %}
+        </a>
+      </li>
+    {% endfor %}
+  </ul>
+{% endblock %}
+
+{% block content %}
+  <div class="container-wide">
+    {% if read_only %}
+      <div class="banner banner-err">Config file is mounted read-only; settings cannot be saved from the UI.</div>
+    {% endif %}
+    {% if message %}
+      <div class="banner banner-ok">{{ message }}</div>
+    {% endif %}
+    {% if error %}
+      <div class="banner banner-err"><strong>Error:</strong> {{ error }}</div>
+    {% endif %}
+
+    {% if section == "feeds" %}
+      <section class="card">
+        <h1 style="margin-top:0;">Feeds ({{ config.feeds|length }})</h1>
+        {% if config.feeds %}
+          <ul style="list-style:none; padding:0; margin:0 0 1.25rem;">
+            {% for feed in config.feeds %}
+              <li style="padding: 0.65rem 0; border-bottom: 1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                <div>
+                  <strong>{{ feed.name }}</strong> <span class="badge badge-idle">{{ feed.category }}</span>
+                  {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
+                  <div class="meta">{{ feed.url }}</div>
+                </div>
+                <form method="post" action="/settings/feeds/delete">
+                  <input type="hidden" name="url" value="{{ feed.url }}">
+                  <button type="submit" {% if read_only %}disabled{% endif %}>Remove</button>
+                </form>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="meta">No feeds configured.</p>
+        {% endif %}
+
+        <h2>Add Feed</h2>
+        <form method="post" action="/settings/feeds/add">
+          <div class="form-grid">
+            <div class="field"><label>Name <input type="text" name="name" required></label></div>
+            <div class="field"><label>Category <input type="text" name="category" value="General"></label></div>
+          </div>
+          <div class="field"><label>RSS/Atom URL <input type="url" name="url" required></label></div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
+              <input type="checkbox" name="full_content_in_rss" value="1" style="width:auto;">
+              Full article already in RSS (skip website fetch)
+            </label>
+          </div>
+          <button type="submit" class="btn-primary" {% if read_only %}disabled{% endif %}>Add Feed</button>
+        </form>
+      </section>
+
+    {% elif section == "backups" %}
+      <section class="card">
+        <h1 style="margin-top:0;">Config Backups</h1>
+        {% if backups %}
+          <ul style="list-style:none; padding:0; margin:0;">
+            {% for b in backups %}
+              <li style="padding:0.55rem 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                <code>{{ b }}</code>
+                <form method="post" action="/settings/backups/restore" style="margin:0;">
+                  <input type="hidden" name="filename" value="{{ b }}">
+                  <button type="submit" {% if read_only %}disabled{% endif %}>Restore</button>
+                </form>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="meta">No backups yet. A timestamped backup is saved to <code>config/history/</code> on every settings change.</p>
+        {% endif %}
+      </section>
+
+    {% else %}
+      {% for sec in sections %}
+        {% if sec.id == section and sec.kind == "fields" %}
+          <section class="card">
+            <h1 style="margin-top:0;">{{ sec.title }}</h1>
+            <form method="post" action="/settings/update">
+              <input type="hidden" name="section" value="{{ sec.id }}">
+              <div class="form-grid">
+                {% for f in sec.fields %}
+                  {% if f.kind in ["text", "number", "float", "select"] %}
+                    {% set cur_val = get_config_value(config, f.config_path) %}
+                    <div class="field">
+                      <label>{{ f.label }}
+                        {% if f.kind == "select" %}
+                          <select name="{{ f.name }}">
+                            {% for opt in f.options %}
+                              <option value="{{ opt }}" {% if cur_val == opt %}selected{% endif %}>{{ opt }}</option>
+                            {% endfor %}
+                          </select>
+                        {% elif f.kind in ["number", "float"] %}
+                          <input type="number" name="{{ f.name }}" value="{{ cur_val }}"
+                            {% if f.step is not none %}step="{{ f.step }}"{% endif %}
+                            {% if f.min_value is not none %}min="{{ f.min_value }}"{% endif %}
+                            {% if f.max_value is not none %}max="{{ f.max_value }}"{% endif %}
+                            {% if f.required %}required{% endif %}>
+                        {% else %}
+                          <input type="text" name="{{ f.name }}" value="{{ cur_val }}" {% if f.required %}required{% endif %}>
+                        {% endif %}
+                      </label>
+                    </div>
+                  {% endif %}
+                {% endfor %}
+              </div>
+              {% for f in sec.fields %}
+                {% set cur_val = get_config_value(config, f.config_path) %}
+                {% if f.kind == "checkbox" %}
+                  <div class="field">
+                    <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
+                      <input type="checkbox" name="{{ f.name }}" value="1" {% if cur_val %}checked{% endif %} style="width:auto;">
+                      {{ f.label }}
+                    </label>
+                  </div>
+                {% elif f.kind == "lines" %}
+                  <div class="field">
+                    <label>{{ f.label }}
+                      <textarea name="{{ f.name }}" rows="{{ f.rows }}">{{ cur_val | join("\n") }}</textarea>
+                    </label>
+                  </div>
+                {% elif f.kind == "textarea" %}
+                  <div class="field">
+                    <label>{{ f.label }}
+                      <textarea name="{{ f.name }}" rows="{{ f.rows }}">{{ cur_val or f.default_placeholder }}</textarea>
+                    </label>
+                  </div>
+                {% endif %}
+              {% endfor %}
+              <button type="submit" class="btn-primary" {% if read_only %}disabled{% endif %}>Save {{ sec.nav_label }}</button>
+            </form>
+          </section>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+  </div>
+{% endblock %}

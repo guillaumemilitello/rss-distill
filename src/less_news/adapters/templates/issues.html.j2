@@ -1,0 +1,20 @@
+{% extends "base.html.j2" %}
+{% block title %}Archive — {{ site_title }}{% endblock %}
+{% block content %}
+  <h1>Archive</h1>
+  {% if not issues %}
+    <p class="meta">No issues yet.</p>
+  {% else %}
+    <ul>
+      {% for issue in issues %}
+        <li>
+          {% if issue.opened_at is none %}<strong>●</strong> {% endif %}
+          <a href="/issues/{{ issue.id }}">
+            Issue #{{ issue.id }} — {{ issue.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+          </a>
+          <span class="meta">({{ issue.story_count }} stories)</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+{% endblock %}

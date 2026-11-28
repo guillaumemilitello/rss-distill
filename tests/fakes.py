@@ -1,0 +1,664 @@
+"""Test doubles implementing less_news ports."""
+
+from collections.abc import Callable, Coroutine
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+
+from less_news.config import AppConfig
+from less_news.domain import (
+    Account,
+    ArchiveView,
+    Article,
+    ArticleCounts,
+    CompressionContext,
+    CompressionResult,
+    DedupeResult,
+    DiagnosticsView,
+    Extraction,
+    Feed,
+    FeedEntry,
+    HeaderStatus,
+    HttpResponse,
+    Issue,
+    IssueView,
+    LLMRequest,
+    LLMResponse,
+    LLMTask,
+    ModelTokenUsage,
+    NewArticle,
+    ParsedFeed,
+    Run,
+    RunStatus,
+    RunTrigger,
+    SettingSection,
+    StageStat,
+    Story,
+)
+from less_news.ports import HttpError, LLMOutputError, LLMProvider
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class FixedClock:
+    """Advanceable UTC clock for deterministic tests."""
+
+    def __init__(self, initial: datetime | None = None) -> None:
+        self._now = initial or datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        """Return the current fixed UTC datetime."""
+        return self._now
+
+    def advance(self, **kwargs: float) -> datetime:
+        """Advance the clock by a timedelta."""
+        self._now = self._now + timedelta(**kwargs)
+        return self._now
+
+
+class FakeHttpClient:
+    """In-memory HttpClient backed by a URL -> HttpResponse | Exception map."""
+
+    def __init__(self, responses: dict[str, HttpResponse | Exception] | None = None) -> None:
+        self._responses: dict[str, HttpResponse | Exception] = responses or {}
+
+    def get(self, url: str, headers: dict[str, str] | None = None) -> HttpResponse:
+        """Return configured response or raise HttpError."""
+        if url not in self._responses:
+            raise HttpError(f"No fake response configured for {url}")
+        result = self._responses[url]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class FakeFeedParser:
+    """Stub FeedParser returning a preconfigured ParsedFeed."""
+
+    def __init__(self, feed: ParsedFeed | None = None) -> None:
+        self._feed = feed or ParsedFeed(title="Fake Feed", entries=[])
+
+    def parse(self, body: bytes, base_url: str) -> ParsedFeed:
+        """Return the configured ParsedFeed."""
+        return self._feed
+
+
+class FakeExtractor:
+    """Stub ContentExtractor returning entry summary or a fixed string."""
+
+    def __init__(self, method: str = "fake") -> None:
+        self._method = method
+
+    def extract(self, entry: FeedEntry, http: Any) -> Extraction:
+        """Return Extraction from entry content/summary."""
+        text = entry.content or entry.summary or entry.title
+        return Extraction(text=text, method=self._method)
+
+
+class NoopDeduplicator:
+    """Deduplicator that treats every candidate as unique."""
+
+    def dedupe(self, candidates: list[Article], recent: list[Article]) -> DedupeResult:
+        """Return single-item groups and no repeats."""
+        return DedupeResult(groups=[[a.id] for a in candidates], repeat_ids=[])
+
+
+class FakeLLMProvider:
+    """Scripted LLMProvider for deterministic tests."""
+
+    name: str = "fake"
+
+    def __init__(
+        self,
+        responses: list[BaseModel | Exception] | None = None,
+        *,
+        model: str = "fake-model",
+    ) -> None:
+        self._responses = list(responses or [])
+        self._model = model
+        self.calls: list[LLMRequest[Any]] = []
+
+    def generate(self, req: LLMRequest[T]) -> LLMResponse[T]:
+        """Pop the next scripted response or raise."""
+        self.calls.append(req)
+        if not self._responses:
+            raise LLMOutputError("FakeLLMProvider has no more scripted responses")
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        if not isinstance(item, req.output_schema):
+            raise LLMOutputError(
+                f"Scripted response {type(item).__name__} "
+                f"does not match {req.output_schema.__name__}"
+            )
+        return LLMResponse(
+            output=item,
+            provider=self.name,
+            model=self._model,
+            input_tokens=10,
+            output_tokens=10,
+        )
+
+
+class FakeModelRouter:
+    """ModelRouter returning a single configured LLMProvider."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+
+    def for_task(self, task: LLMTask) -> LLMProvider:
+        """Return the configured provider."""
+        return self._provider
+
+
+class FakeCompressor:
+    """Stub Compressor turning each article into a passthrough-like Story."""
+
+    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult:
+        """Return one Story per article."""
+        stories = [
+            Story(
+                headline=a.title,
+                category="General",
+                tldr=a.summary or a.title,
+                key_points=[],
+                primary_article_id=a.id,
+                covered_article_ids=[a.id],
+                kind="new",
+            )
+            for a in batch
+        ]
+        return CompressionResult(
+            stories=stories,
+            uncovered_ids=[],
+            repeat_ids=[],
+            models_used="fake/fake-model",
+            prompt_version="v1",
+            input_tokens=0,
+            output_tokens=0,
+        )
+
+
+class FakeRepository:
+    """In-memory Repository for unit and contract tests."""
+
+    def __init__(self) -> None:
+        self._accounts: dict[int, Account] = {
+            1: Account(
+                id=1,
+                slug="default",
+                display_name="Default",
+                created_at=datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+            )
+        }
+        self._feeds: dict[int, Feed] = {}
+        self._articles: dict[int, Article] = {}
+        self._issues: dict[int, Issue] = {}
+        self._issue_stories: dict[int, list[Story]] = {}
+        self._runs: dict[int, Run] = {}
+        self._next_id = 2
+
+    def _alloc_id(self) -> int:
+        val = self._next_id
+        self._next_id += 1
+        return val
+
+    @contextmanager
+    def transaction(self) -> Any:
+        """No-op transaction context manager."""
+        yield
+
+    def upsert_account(self, slug: str, display_name: str, created_at: datetime) -> Account:
+        """Insert or update an account by slug."""
+        for acc in self._accounts.values():
+            if acc.slug == slug:
+                updated = acc.model_copy(update={"display_name": display_name})
+                self._accounts[acc.id] = updated
+                return updated
+        acc_id = self._alloc_id()
+        acc = Account(id=acc_id, slug=slug, display_name=display_name, created_at=created_at)
+        self._accounts[acc_id] = acc
+        return acc
+
+    def get_account(self, slug: str) -> Account | None:
+        """Return an account by slug, or None."""
+        for acc in self._accounts.values():
+            if acc.slug == slug:
+                return acc
+        return None
+
+    def list_accounts(self) -> list[Account]:
+        """Return all accounts ordered by id."""
+        return sorted(self._accounts.values(), key=lambda a: a.id)
+
+    def upsert_feed(self, url: str, name: str, category: str) -> Feed:
+        """Insert or update a feed by URL."""
+        for feed in self._feeds.values():
+            if feed.url == url:
+                updated = feed.model_copy(update={"name": name, "category": category})
+                self._feeds[feed.id] = updated
+                return updated
+        feed_id = self._alloc_id()
+        feed = Feed(id=feed_id, url=url, name=name, category=category)
+        self._feeds[feed_id] = feed
+        return feed
+
+    def list_feeds(self) -> list[Feed]:
+        """Return all feeds."""
+        return list(self._feeds.values())
+
+    def update_feed_fetch(
+        self,
+        feed_id: int,
+        *,
+        etag: str | None,
+        last_modified: str | None,
+        bootstrapped: bool,
+        consecutive_failures: int,
+        last_error: str | None,
+        last_checked_at: datetime,
+    ) -> None:
+        """Update feed fetch metadata."""
+        feed = self._feeds[feed_id]
+        self._feeds[feed_id] = feed.model_copy(
+            update={
+                "etag": etag,
+                "last_modified": last_modified,
+                "bootstrapped": bootstrapped,
+                "consecutive_failures": consecutive_failures,
+                "last_error": last_error,
+                "last_checked_at": last_checked_at,
+            }
+        )
+
+    def is_article_known(self, feed_id: int, guid: str, url_hash: str) -> bool:
+        """Check if an article is already known by url_hash or (feed_id, guid)."""
+        return any(
+            a.url_hash == url_hash or (a.feed_id == feed_id and a.guid == guid)
+            for a in self._articles.values()
+        )
+
+    def insert_articles(self, articles: list[NewArticle]) -> list[Article]:
+        """Insert new articles, skipping duplicates."""
+        inserted: list[Article] = []
+        for item in articles:
+            if self.is_article_known(item.feed_id, item.guid, item.url_hash):
+                continue
+            art_id = self._alloc_id()
+            art = Article(
+                id=art_id,
+                feed_id=item.feed_id,
+                guid=item.guid,
+                canonical_url=item.canonical_url,
+                url_hash=item.url_hash,
+                title=item.title,
+                summary=item.summary,
+                rss_content=item.rss_content,
+                published_at=item.published_at,
+                discovered_at=item.discovered_at,
+                status=item.status,
+                ignore_reason=item.ignore_reason,
+            )
+            self._articles[art_id] = art
+            inserted.append(art)
+        return inserted
+
+    def list_pending_articles(self, limit: int) -> list[Article]:
+        """Return pending articles newest first."""
+        pending = [a for a in self._articles.values() if a.status == "pending"]
+        pending.sort(key=lambda a: a.discovered_at, reverse=True)
+        return pending[:limit]
+
+    def list_recent_delivered_articles(self, since: datetime) -> list[Article]:
+        """Return delivered articles discovered at or after `since`."""
+        return [
+            a
+            for a in self._articles.values()
+            if a.status == "delivered" and a.discovered_at >= since
+        ]
+
+    def update_article_extraction(
+        self,
+        article_id: int,
+        *,
+        text: str | None,
+        extraction_method: str | None,
+        attempts: int,
+    ) -> None:
+        """Update extracted text and attempts."""
+        art = self._articles[article_id]
+        self._articles[article_id] = art.model_copy(
+            update={"text": text, "extraction_method": extraction_method, "attempts": attempts}
+        )
+
+    def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
+        """Mark articles as ignored."""
+        for art_id in article_ids:
+            art = self._articles[art_id]
+            self._articles[art_id] = art.model_copy(
+                update={"status": "ignored", "ignore_reason": reason}
+            )
+
+    def increment_article_attempts(self, article_ids: list[int]) -> None:
+        """Increment attempts on articles."""
+        for art_id in article_ids:
+            art = self._articles[art_id]
+            self._articles[art_id] = art.model_copy(update={"attempts": art.attempts + 1})
+
+    def create_run(
+        self,
+        trigger: RunTrigger,
+        started_at: datetime,
+        *,
+        account_id: int = 1,
+        request_id: str | None = None,
+    ) -> Run:
+        """Create a new running Run record."""
+        run_id = self._alloc_id()
+        run = Run(
+            id=run_id,
+            trigger=trigger,
+            started_at=started_at,
+            status="running",
+            account_id=account_id,
+            request_id=request_id,
+        )
+        self._runs[run_id] = run
+        return run
+
+    def finish_run(
+        self,
+        run_id: int,
+        *,
+        finished_at: datetime,
+        status: RunStatus,
+        feeds_ok: int,
+        feeds_failed: int,
+        new_articles: int,
+        llm_input_tokens: int,
+        error: str | None,
+    ) -> None:
+        """Finish a Run record."""
+        run = self._runs[run_id]
+        self._runs[run_id] = run.model_copy(
+            update={
+                "finished_at": finished_at,
+                "status": status,
+                "feeds_ok": feeds_ok,
+                "feeds_failed": feeds_failed,
+                "new_articles": new_articles,
+                "llm_input_tokens": llm_input_tokens,
+                "error": error,
+            }
+        )
+
+    def list_runs(
+        self,
+        limit: int = 10,
+        *,
+        account_id: int | None = None,
+        request_id: str | None = None,
+    ) -> list[Run]:
+        """Return recent runs newest first, optionally filtered by account/request."""
+        runs = list(self._runs.values())
+        if account_id is not None:
+            runs = [r for r in runs if r.account_id == account_id]
+        if request_id is not None:
+            runs = [r for r in runs if r.request_id == request_id]
+        ordered = sorted(runs, key=lambda r: (r.started_at, r.id), reverse=True)
+        return ordered[:limit]
+
+    def get_last_successful_run(self) -> Run | None:
+        """Return latest 'ok' or 'partial' run."""
+        ok_runs = [r for r in self._runs.values() if r.status in ("ok", "partial")]
+        if not ok_runs:
+            return None
+        ok_runs.sort(key=lambda r: (r.finished_at or r.started_at, r.id), reverse=True)
+        return ok_runs[0]
+
+    def recover_stale_runs(self, now: datetime) -> int:
+        """Mark any 'running' runs as 'failed'."""
+        recovered = 0
+        for rid, run in list(self._runs.items()):
+            if run.status == "running":
+                self._runs[rid] = run.model_copy(
+                    update={
+                        "status": "failed",
+                        "finished_at": now,
+                        "error": "Recovered stale run on startup",
+                    }
+                )
+                recovered += 1
+        return recovered
+
+    def prune_old_runs(self, keep_latest: int) -> int:
+        """Delete old runs not referenced by issues beyond `keep_latest`."""
+        if keep_latest < 1:
+            return 0
+        referenced = {iss.run_id for iss in self._issues.values()}
+        ordered = self.list_runs(limit=len(self._runs) + 1)
+        removed = 0
+        for run in ordered[keep_latest:]:
+            if run.id not in referenced:
+                self._runs.pop(run.id, None)
+                removed += 1
+        return removed
+
+    def list_recent_articles(self, limit: int = 50) -> list[Article]:
+        """Return recent articles newest first."""
+        ordered = sorted(
+            self._articles.values(), key=lambda a: (a.discovered_at, a.id), reverse=True
+        )
+        return ordered[:limit]
+
+    def count_articles_by_status(self) -> ArticleCounts:
+        """Return article counts grouped by status."""
+        return ArticleCounts(
+            pending=sum(1 for a in self._articles.values() if a.status == "pending"),
+            delivered=sum(1 for a in self._articles.values() if a.status == "delivered"),
+            ignored=sum(1 for a in self._articles.values() if a.status == "ignored"),
+        )
+
+    def get_token_usage_since(self, since: datetime) -> list[ModelTokenUsage]:
+        """Return token usage per model since `since`."""
+        totals: dict[str, tuple[int, int]] = {}
+        for issue in self._issues.values():
+            if issue.created_at >= since:
+                prev_in, prev_out = totals.get(issue.model, (0, 0))
+                totals[issue.model] = (prev_in + issue.input_tokens, prev_out + issue.output_tokens)
+        return [
+            ModelTokenUsage(model=m, input_tokens=in_tok, output_tokens=out_tok)
+            for m, (in_tok, out_tok) in sorted(totals.items())
+        ]
+
+    def prune_article_text(self, older_than: datetime) -> int:
+        """Null out text on articles older than `older_than`."""
+        pruned = 0
+        for aid, art in list(self._articles.items()):
+            if art.discovered_at < older_than and art.text is not None:
+                self._articles[aid] = art.model_copy(update={"text": None})
+                pruned += 1
+        return pruned
+
+    def close(self) -> None:
+        """No-op close for FakeRepository."""
+        return None
+
+    def create_issue(
+        self,
+        *,
+        run_id: int,
+        created_at: datetime,
+        stories: list[Story],
+        provider: str,
+        model: str,
+        prompt_version: str,
+        input_tokens: int,
+        output_tokens: int,
+        account_id: int = 1,
+        request_id: str | None = None,
+    ) -> Issue:
+        """Create an Issue and mark covered articles delivered."""
+        issue_id = self._alloc_id()
+        issue = Issue(
+            id=issue_id,
+            run_id=run_id,
+            created_at=created_at,
+            story_count=len(stories),
+            provider=provider,
+            model=model,
+            prompt_version=prompt_version,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            account_id=account_id,
+            request_id=request_id,
+        )
+        self._issues[issue_id] = issue
+        self._issue_stories[issue_id] = list(stories)
+        for story in stories:
+            for art_id in story.covered_article_ids:
+                if art_id in self._articles:
+                    self._articles[art_id] = self._articles[art_id].model_copy(
+                        update={"status": "delivered", "issue_id": issue_id}
+                    )
+        return issue
+
+    def get_issue(self, issue_id: int) -> IssueView | None:
+        """Return IssueView or None."""
+        issue = self._issues.get(issue_id)
+        if issue is None:
+            return None
+        stories = self._issue_stories[issue_id]
+        articles_by_id = {
+            art_id: self._articles[art_id]
+            for story in stories
+            for art_id in story.covered_article_ids
+            if art_id in self._articles
+        }
+        return IssueView(issue=issue, stories=stories, articles_by_id=articles_by_id)
+
+    def list_issues(
+        self,
+        *,
+        account_id: int | None = None,
+        request_id: str | None = None,
+    ) -> list[Issue]:
+        """Return issues newest first, optionally filtered by account/request."""
+        issues = list(self._issues.values())
+        if account_id is not None:
+            issues = [i for i in issues if i.account_id == account_id]
+        if request_id is not None:
+            issues = [i for i in issues if i.request_id == request_id]
+        return sorted(issues, key=lambda i: i.created_at, reverse=True)
+
+    def mark_issue_opened(self, issue_id: int, opened_at: datetime) -> None:
+        """Set opened_at if not already set."""
+        issue = self._issues[issue_id]
+        if issue.opened_at is None:
+            self._issues[issue_id] = issue.model_copy(update={"opened_at": opened_at})
+
+    def prune_old_issues(self, keep_latest: int) -> int:
+        """Delete issues beyond the newest `keep_latest`."""
+        ordered = self.list_issues()
+        to_drop = ordered[keep_latest:]
+        for issue in to_drop:
+            self._issues.pop(issue.id, None)
+            self._issue_stories.pop(issue.id, None)
+        return len(to_drop)
+
+
+class FakeRenderer:
+    """Stub Renderer returning repr-like HTML."""
+
+    def render_issue(
+        self,
+        view: IssueView | None,
+        *,
+        issues: list[Issue] | None = None,
+        max_issues_retained: int = 10,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render an IssueView."""
+        _ = (max_issues_retained, header_status)
+        if view is None:
+            return f"<html><body>No issues ({len(issues or [])})</body></html>"
+        return f"<html><body>Issue {view.issue.id} ({len(view.stories)} stories)</body></html>"
+
+    def render_archive(self, view: ArchiveView) -> str:
+        """Render an ArchiveView."""
+        return f"<html><body>Archive ({len(view.issues)} issues)</body></html>"
+
+    def render_processing(
+        self,
+        stages: list[StageStat],
+        *,
+        message: str | None = None,
+        latest_issue_id: int | None = None,
+        is_running: bool = False,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render Processing."""
+        _ = (message, latest_issue_id, is_running, header_status)
+        return f"<html><body>Processing ({len(stages)} stages)</body></html>"
+
+    def render_settings(
+        self,
+        config: AppConfig,
+        *,
+        section: str = "feeds",
+        sections: list[SettingSection] | None = None,
+        message: str | None = None,
+        error: str | None = None,
+        backups: list[str] | None = None,
+        read_only: bool = False,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render Settings."""
+        _ = (sections, message, error, backups, read_only, header_status)
+        return f"<html><body>Settings ({section}, {len(config.feeds)} feeds)</body></html>"
+
+    def render_diagnostics(
+        self,
+        view: DiagnosticsView,
+        *,
+        level_filter: str = "ALL",
+        query: str = "",
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render Diagnostics."""
+        _ = (level_filter, query, header_status)
+        return f"<html><body>Diagnostics ({len(view.logs)} logs)</body></html>"
+
+    def render_login(self, *, error: str | None = None) -> str:
+        """Render Login."""
+        _ = error
+        return "<html><body>Login</body></html>"
+
+
+class ManualScheduler:
+    """Scheduler driven manually via tick() in tests."""
+
+    def __init__(self) -> None:
+        self._job: Callable[[], Coroutine[Any, Any, None]] | None = None
+        self._running = False
+        self._next_run: datetime | None = None
+
+    def start(self, job: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Store the job and mark started."""
+        self._job = job
+        self._running = True
+
+    def stop(self) -> None:
+        """Mark stopped."""
+        self._running = False
+
+    def next_run_at(self) -> datetime | None:
+        """Return next scheduled run time."""
+        return self._next_run
+
+    async def tick(self) -> None:
+        """Run the registered job once if started."""
+        if self._running and self._job is not None:
+            await self._job()

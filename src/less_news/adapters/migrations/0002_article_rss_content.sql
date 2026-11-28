@@ -1,0 +1,1 @@
+ALTER TABLE articles ADD COLUMN rss_content TEXT NOT NULL DEFAULT '';

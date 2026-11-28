@@ -1,0 +1,62 @@
+[
+  {
+    "id": 1,
+    "title": "Open-weight coding model 4.0 released with 256k context",
+    "summary": "A new open-weight coding model ships with Apache 2.0 weights and a 256k token context window.",
+    "text": "The research lab announced OpenCode 4.0 today under an Apache 2.0 license. Benchmarks show 78% on SWE-bench Verified and native tool calling across 256k tokens."
+  },
+  {
+    "id": 2,
+    "title": "Apache-licensed OpenCode 4.0 brings 256k context for developers",
+    "summary": "Developers can run OpenCode 4.0 locally with 256k context and improved tool calling.",
+    "text": "OpenCode 4.0 is now available on Hugging Face and Ollama. The 32B parameter release targets local workstation inference with quantized weights."
+  },
+  {
+    "id": 3,
+    "title": "Major cloud provider reports 2-hour DNS outage in US-East",
+    "summary": "A configuration push caused elevated DNS resolution errors across us-east-1.",
+    "text": "Yesterday's two-hour DNS disruption in us-east-1 was traced to an automated route-table update. Services have fully recovered and a postmortem is scheduled."
+  },
+  {
+    "id": 4,
+    "title": "SQLite 3.50 adds faster WAL checkpointing for concurrent readers",
+    "summary": "The latest SQLite release improves write-ahead log checkpoint throughput.",
+    "text": "SQLite 3.50 introduces incremental WAL frame batching, reducing tail latency for single-writer multi-reader embedded applications."
+  },
+  {
+    "id": 5,
+    "title": "Python 3.14 beta ships experimental tail-call interpreter",
+    "summary": "CPython 3.14 beta enables faster dispatch on supported compilers.",
+    "text": "The Python core team published the first beta of 3.14 featuring an opt-in tail-call interpreter showing 8-12% speedups on macro benchmarks."
+  },
+  {
+    "id": 6,
+    "title": "Home NAS vendors adopt 10GbE and NVMe caching as standard",
+    "summary": "New 4-bay NAS units ship with dual 10GbE ports and M.2 NVMe slots.",
+    "text": "Several storage makers unveiled 2026 prosumer NAS hardware pairing low-power ARM/x86 CPUs with dual 10GbE networking and Docker app support."
+  },
+  {
+    "id": 7,
+    "title": "Rust 1.90 stabilizes async closures in standard library",
+    "summary": "Async closures are now stable on the Rust 2024 edition.",
+    "text": "Rust 1.90 marks a major ergonomics milestone for async Rust by stabilizing async Fn traits and closures without boxed futures."
+  },
+  {
+    "id": 8,
+    "title": "European Grid Operators test 400MWh iron-air battery installation",
+    "summary": "Multi-day iron-air storage enters grid-scale pilot testing.",
+    "text": "A 400MWh iron-air battery facility began commissioning this week to buffer multi-day wind lulls at lower capital cost than lithium-ion."
+  },
+  {
+    "id": 9,
+    "title": "Ruff 0.12 introduces faster type-aware lint rules",
+    "summary": "Astral's Ruff linter adds cross-file type inference checks.",
+    "text": "Ruff 0.12 expands its static analysis engine with optional type-aware rules while keeping sub-second runs on medium repositories."
+  },
+  {
+    "id": 10,
+    "title": "Linux 6.18 LTS improves Btrfs RAID5/6 write-hole mitigation",
+    "summary": "New extent-tree journaling reduces RAID5/6 corruption risk on power loss.",
+    "text": "Linux 6.18 LTS includes hardened stripe-tree logging for Btrfs RAID5/6 arrays, improving crash consistency for home servers."
+  }
+]

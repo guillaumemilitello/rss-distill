@@ -1,0 +1,71 @@
+server:
+  host: "127.0.0.1"
+  port: 8080
+  db_path: "data/less_news.db"
+
+reader:
+  title: "Less News"
+  output_language: "en"
+  refresh_interval_minutes: 360
+  bootstrap_items_per_feed: 8
+  max_age_hours: 48
+  max_articles_per_batch: 40
+  max_batches_per_run: 2
+  max_chars_per_article: 6000
+  min_words: 120
+
+llm:
+  enabled: true
+  orchestration: "multi_stage"
+
+  models:
+    fast:
+      provider: "gemini"
+      model: "gemini-3.8-flash"
+      api_key_env: "GEMINI_API_KEY"
+      temperature: 0.1
+      max_output_tokens: 4096
+      timeout_seconds: 60
+      thinking_level: "low"
+    strong:
+      provider: "gemini"
+      model: "gemini-4-hydrogen"
+      api_key_env: "GEMINI_API_KEY"
+      temperature: 0.2
+      max_output_tokens: 8192
+      timeout_seconds: 90
+      thinking_level: "low"
+
+  routing:
+    triage: ["fast", "strong"]
+    compress: ["strong", "fast"]
+
+  retry_attempts: 2
+  compress_chunk_size: 10
+  triage_lead_chars: 250
+  prompt_max_chars_per_article: 2500
+  daily_input_token_budget: 500000
+  pricing_per_million:
+    "gemini-3.8-flash": { input: 0.0, output: 0.0 }
+    "gemini-4-hydrogen": { input: 0.0, output: 0.0 }
+
+extraction:
+  strategies: ["rss_content", "trafilatura", "bs4", "rss_summary"]
+
+dedupe:
+  strategy: "shingle"
+  title_similarity_threshold: 0.6
+  recent_window_hours: 72
+
+filters:
+  blocked_keywords: ["sponsored", "promo code", "daily deals"]
+
+feeds:
+  - name: "Ars Technica"
+    url: "https://feeds.arstechnica.com/arstechnica/index"
+    category: "Tech"
+    full_content_in_rss: false
+  - name: "Simon Willison"
+    url: "https://simonwillison.net/atom/everything/"
+    category: "AI & Dev"
+    full_content_in_rss: true

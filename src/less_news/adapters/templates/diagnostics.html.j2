@@ -1,0 +1,113 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = false %}
+{% set active_tab = "diagnostics" %}
+{% block title %}Diagnostics — {{ site_title }}{% endblock %}
+
+{% block content %}
+  <div class="container-wide">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+      <div>
+        <h1 style="margin:0;">NAS Diagnostics</h1>
+        <p class="meta" style="margin:0.2rem 0 0;">Live logs, storage retention, run history, and article filter audit.</p>
+      </div>
+      <a href="/diagnostics/logs.txt?level={{ level_filter }}&q={{ query }}" class="btn">Download Logs (.txt)</a>
+    </div>
+
+    <div class="metrics-grid">
+      <div class="metric-box">
+        <div class="metric-label">SQLite DB</div>
+        <div class="metric-value">{{ "%.1f"|format(view.db_size_bytes / 1024) }} KB</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">Log File</div>
+        <div class="metric-value">{{ "%.1f"|format(view.log_file_size_bytes / 1024) }} KB</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">Articles</div>
+        <div class="metric-value">{{ view.article_counts.delivered }} del / {{ view.article_counts.pending }} pend / {{ view.article_counts.ignored }} ign</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">Log Level</div>
+        <div class="metric-value">{{ view.log_level }}</div>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2 style="margin-top:0;">Live Ring-Buffer Logs ({{ view.logs|length }})</h2>
+      <form method="get" action="/diagnostics" class="inline-actions" style="margin-bottom:0.75rem;">
+        <select name="level" style="width:auto; min-width:120px;">
+          {% for lvl in ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"] %}
+            <option value="{{ lvl }}" {% if level_filter == lvl %}selected{% endif %}>{{ lvl }}</option>
+          {% endfor %}
+        </select>
+        <input type="text" name="q" value="{{ query }}" placeholder="Filter logs..." style="flex:1; min-width:160px;">
+        <button type="submit" class="btn-primary">Filter</button>
+      </form>
+      <div style="max-height:320px; overflow:auto; font-family:monospace; font-size:0.8rem; background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:0.6rem;">
+        {% if view.logs %}
+          {% for log in view.logs %}
+            <div style="padding:0.15rem 0; border-bottom:1px solid var(--border);">
+              <span class="meta">{{ log.timestamp }}</span>
+              <span class="badge {% if log.level == 'ERROR' %}badge-error{% elif log.level == 'WARNING' %}badge-warning{% else %}badge-idle{% endif %}">{{ log.level }}</span>
+              <span>{{ log.logger }}:</span>
+              <span>{{ log.message }}</span>
+            </div>
+          {% endfor %}
+        {% else %}
+          <span class="meta">No matching log entries in ring buffer.</span>
+        {% endif %}
+      </div>
+    </section>
+
+    <details class="card" open>
+      <summary style="cursor:pointer; font-weight:700; font-size:1.05rem;">Recent Runs ({{ view.runs|length }})</summary>
+      <div style="overflow-x:auto; margin-top:0.75rem;">
+        <table style="width:100%; border-collapse:collapse; font-size:0.86rem;">
+          <thead>
+            <tr style="text-align:left; border-bottom:1px solid var(--border);">
+              <th style="padding:0.4rem;">ID</th><th>Trigger</th><th>Status</th><th>Feeds</th><th>New</th><th>Tokens</th><th>Error</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in view.runs %}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:0.4rem;">#{{ r.id }}</td>
+                <td>{{ r.trigger }}</td>
+                <td><span class="badge {% if r.status == 'ok' %}badge-done{% elif r.status == 'partial' %}badge-warning{% elif r.status == 'failed' %}badge-error{% else %}badge-running{% endif %}">{{ r.status }}</span></td>
+                <td>{{ r.feeds_ok }} / {{ r.feeds_failed }}</td>
+                <td>{{ r.new_articles }}</td>
+                <td>{{ r.llm_input_tokens }}</td>
+                <td class="meta">{{ r.error or "" }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary style="cursor:pointer; font-weight:700; font-size:1.05rem;">Recent Articles Filter &amp; Status Audit ({{ view.recent_articles|length }})</summary>
+      <div style="overflow-x:auto; margin-top:0.75rem;">
+        <table style="width:100%; border-collapse:collapse; font-size:0.84rem;">
+          <thead>
+            <tr style="text-align:left; border-bottom:1px solid var(--border);">
+              <th style="padding:0.4rem;">ID</th><th>Status</th><th>Reason</th><th>Method</th><th>Attempts</th><th>Title</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for a in view.recent_articles %}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:0.4rem;">{{ a.id }}</td>
+                <td>{{ a.status }}</td>
+                <td class="meta">{{ a.ignore_reason or "" }}</td>
+                <td class="meta">{{ a.extraction_method or "" }}</td>
+                <td>{{ a.attempts }}</td>
+                <td>{{ a.title }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+{% endblock %}

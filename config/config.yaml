@@ -1,0 +1,91 @@
+server:
+  host: "127.0.0.1"
+  port: 8080
+  db_path: "data/less_news.db"
+
+reader:
+  title: "Less News"
+  output_language: "en"
+  refresh_interval_minutes: 360
+  bootstrap_items_per_feed: 8
+  max_age_hours: 48
+  max_articles_per_batch: 40
+  max_batches_per_run: 2
+  max_chars_per_article: 6000
+  min_words: 120
+
+llm:
+  enabled: true
+  orchestration: "multi_stage"
+
+  models:
+    lite:
+      provider: "gemini"
+      model: "gemini-3.5-flash-lite"
+      api_key_env: "GEMINI_API_KEY"
+      temperature: 0.1
+      max_output_tokens: 4096
+      timeout_seconds: 25
+    fast:
+      provider: "gemini"
+      model: "gemini-3.5-flash"
+      api_key_env: "GEMINI_API_KEY"
+      temperature: 0.2
+      max_output_tokens: 4096
+      timeout_seconds: 35
+    strong:
+      provider: "gemini"
+      model: "gemini-4-hydrogen"
+      api_key_env: "GEMINI_API_KEY"
+      temperature: 0.2
+      max_output_tokens: 8192
+      timeout_seconds: 60
+      thinking_level: "low"
+
+  routing:
+    triage: ["lite", "fast"]
+    compress: ["fast", "strong"]
+
+  retry_attempts: 2
+  compress_chunk_size: 10
+  triage_lead_chars: 250
+  prompt_max_chars_per_article: 2500
+  daily_input_token_budget: 500000
+  pricing_per_million:
+    "gemini-3.5-flash-lite": { input: 0.0, output: 0.0 }
+    "gemini-3.5-flash": { input: 0.0, output: 0.0 }
+    "gemini-4-hydrogen": { input: 0.0, output: 0.0 }
+
+extraction:
+  strategies: ["rss_content", "trafilatura", "bs4", "rss_summary"]
+
+dedupe:
+  strategy: "shingle"
+  title_similarity_threshold: 0.6
+  recent_window_hours: 72
+
+filters:
+  blocked_keywords: ["sponsored", "promo code", "daily deals"]
+
+feeds:
+  - name: "Engadget"
+    url: "https://www.engadget.com/rss.xml"
+    category: "Tech"
+  - name: "How-To Geek"
+    url: "https://www.howtogeek.com/feed/"
+    category: "Tech"
+  - name: "RaceFans"
+    url: "https://www.racefans.net/feed/"
+    category: "Motorsport"
+  - name: "DirtFish"
+    url: "https://www.dirtfish.com/feed/"
+    category: "Motorsport"
+  - name: "La Presse"
+    url: "https://www.lapresse.ca/actualites/rss"
+    category: "News"
+  - name: "MTL Blog"
+    url: "https://www.mtlblog.com/feeds/feed.rss"
+    category: "News"
+  - name: "XV de France"
+    url: "https://www.rugbyrama.fr/xv-de-france/rss.xml"
+    category: "Sports"

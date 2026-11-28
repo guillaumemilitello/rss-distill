@@ -1,0 +1,41 @@
+"""Pure URL canonicalization and hashing."""
+
+import hashlib
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+_TRACKING_EXACT = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref"})
+
+
+def _is_tracking_param(key: str) -> bool:
+    lower = key.lower()
+    return lower.startswith("utm_") or lower in _TRACKING_EXACT
+
+
+def canonicalize_url(url: str) -> str:
+    """Normalize a URL by stripping tracking params, www., fragment, and trailing slash."""
+    parsed = urlparse(url.strip())
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+
+    path = parsed.path
+    if path.endswith("/") and len(path) > 1:
+        path = path.rstrip("/")
+    elif path == "/":
+        path = ""
+
+    filtered_params = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if not _is_tracking_param(k)
+    ]
+    filtered_params.sort(key=lambda item: (item[0], item[1]))
+    query = urlencode(filtered_params)
+
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def hash_url(canonical_url: str) -> str:
+    """Return the SHA-256 hex digest of a canonical URL."""
+    return hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()

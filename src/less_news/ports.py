@@ -13,6 +13,8 @@ from less_news.domain import (
     ArchiveView,
     Article,
     ArticleCounts,
+    ArticleImage,
+    ArticlesView,
     CompressionContext,
     CompressionResult,
     DedupeResult,
@@ -190,7 +192,29 @@ class Repository(Protocol):
 
     def insert_articles(self, articles: list[NewArticle]) -> list[Article]: ...
 
+    def get_article(self, article_id: int) -> Article | None: ...
+
     def list_pending_articles(self, limit: int) -> list[Article]: ...
+
+    def list_articles_in_range(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        feed_id: int | None = None,
+        only_unextracted: bool = False,
+        only_uncompressed: bool = False,
+        include_ignored: bool = True,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Article]: ...
+
+    def count_articles_by_feed(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> dict[int, tuple[int, int, int]]: ...
 
     def list_recent_delivered_articles(self, since: datetime) -> list[Article]: ...
 
@@ -198,9 +222,33 @@ class Repository(Protocol):
         self,
         article_id: int,
         *,
-        text: str | None,
+        extracted_text: str | None,
         extraction_method: str | None,
         attempts: int,
+        image_url: str | None = None,
+    ) -> None: ...
+
+    def save_article_image(
+        self,
+        article_id: int,
+        *,
+        source_url: str,
+        content_type: str,
+        data: bytes,
+    ) -> None: ...
+
+    def get_article_image(self, article_id: int) -> ArticleImage | None: ...
+
+    def update_article_compression(
+        self,
+        article_id: int,
+        *,
+        compressed_text: str,
+        compressed_at: datetime,
+        provider: str,
+        model: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
     ) -> None: ...
 
     def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None: ...
@@ -295,6 +343,20 @@ class Renderer(Protocol):
     ) -> str: ...
 
     def render_archive(self, view: ArchiveView) -> str: ...
+
+    def render_reading(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str: ...
+
+    def render_articles(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str: ...
 
     def render_processing(
         self,

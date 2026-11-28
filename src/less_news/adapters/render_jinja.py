@@ -8,6 +8,7 @@ from less_news.config import AppConfig
 from less_news.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYSTEM
 from less_news.domain import (
     ArchiveView,
+    ArticlesView,
     DiagnosticsView,
     HeaderStatus,
     Issue,
@@ -56,6 +57,38 @@ class JinjaRenderer:
     def render_archive(self, view: ArchiveView) -> str:
         """Render the Reading view with the archive list."""
         return self.render_issue(None, issues=view.issues)
+
+    def render_reading(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render the all-articles Reading page."""
+        template = self._env.get_template("reading.html.j2")
+        return template.render(
+            site_title=self._title,
+            articles=view.articles,
+            feeds_by_id=view.feeds_by_id,
+            header_status=header_status,
+        )
+
+    def render_articles(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render the lazy-loaded Articles explorer page."""
+        template = self._env.get_template("articles.html.j2")
+        return template.render(
+            site_title=self._title,
+            feed_summaries=view.feed_summaries,
+            from_ts=view.from_ts,
+            to_ts=view.to_ts,
+            preset=view.preset,
+            header_status=header_status,
+        )
 
     def render_processing(
         self,

@@ -1,9 +1,11 @@
-"""Pure URL canonicalization and hashing."""
+"""Pure URL canonicalization, hashing, and deterministic UUID generation."""
 
 import hashlib
+import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 _TRACKING_EXACT = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref"})
+LESS_NEWS_UUID_NAMESPACE = uuid.UUID("7f3b5c1a-4e2d-4c8a-9b1f-2a6e8d0c3f51")
 
 
 def _is_tracking_param(key: str) -> bool:
@@ -39,3 +41,8 @@ def canonicalize_url(url: str) -> str:
 def hash_url(canonical_url: str) -> str:
     """Return the SHA-256 hex digest of a canonical URL."""
     return hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
+
+
+def article_uuid(canonical_url: str) -> str:
+    """Return a deterministic UUIDv5 derived from the canonical article URL."""
+    return str(uuid.uuid5(LESS_NEWS_UUID_NAMESPACE, canonical_url))

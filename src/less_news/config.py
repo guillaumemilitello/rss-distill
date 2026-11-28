@@ -115,11 +115,13 @@ class LLMConfig(ConfigModel):
 
 
 class ExtractionConfig(ConfigModel):
-    """Content extraction strategy order."""
+    """Content extraction strategy order and image fetching settings."""
 
     strategies: list[str] = Field(
         default_factory=lambda: ["rss_content", "trafilatura", "bs4", "rss_summary"]
     )
+    fetch_images: bool = True
+    max_image_bytes: int = Field(default=1_048_576, ge=10_240, le=10_485_760)
 
     @field_validator("strategies")
     @classmethod
@@ -225,6 +227,9 @@ class FeedConfig(ConfigModel):
     category: str = "General"
     full_content_in_rss: bool = False
     blocked_keywords: list[str] = Field(default_factory=list)
+    compress_provider: str | None = None
+    compress_model: str | None = None
+    compress_prompt: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -233,6 +238,17 @@ class FeedConfig(ConfigModel):
         parsed = urlparse(value)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(f"Feed URL must be http(s) with a valid host: '{value}'")
+        return value
+
+    @field_validator("compress_provider")
+    @classmethod
+    def validate_compress_provider(cls, value: str | None) -> str | None:
+        """Ensure optional per-feed compress_provider is known when set."""
+        if value is None or value == "":
+            return None
+        if value not in KNOWN_LLM_PROVIDERS:
+            known = ", ".join(sorted(KNOWN_LLM_PROVIDERS))
+            raise ValueError(f"Unknown LLM provider '{value}'. Known providers: {known}")
         return value
 
 

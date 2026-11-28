@@ -8,10 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import cast
 
+from less_news.core.canonical import article_uuid
 from less_news.domain import (
     Account,
     Article,
     ArticleCounts,
+    ArticleImage,
     ArticleStatus,
     ClusterKind,
     Feed,
@@ -58,11 +60,21 @@ def _row_to_article(row: sqlite3.Row) -> Article:
         guid=str(row["guid"]),
         canonical_url=str(row["canonical_url"]),
         url_hash=str(row["url_hash"]),
+        uuid=str(row["uuid"]),
         title=str(row["title"]),
         summary=str(row["summary"]),
         rss_content=str(row["rss_content"]),
-        text=row["text"],
+        rss_text=str(row["rss_text"]),
+        image_url=row["image_url"],
+        has_image=bool(row["has_image"]),
+        extracted_text=row["extracted_text"],
         extraction_method=row["extraction_method"],
+        compressed_text=row["compressed_text"],
+        compressed_at=_parse_dt(row["compressed_at"]),
+        compression_provider=row["compression_provider"],
+        compression_model=row["compression_model"],
+        compression_input_tokens=int(row["compression_input_tokens"] or 0),
+        compression_output_tokens=int(row["compression_output_tokens"] or 0),
         published_at=_parse_dt(row["published_at"]),
         discovered_at=datetime.fromisoformat(str(row["discovered_at"])),
         status=cast(ArticleStatus, row["status"]),
@@ -146,15 +158,32 @@ class SqliteRepository:
         self._conn.close()
 
     def _run_migrations(self) -> None:
-        current_version = int(self._conn.execute("PRAGMA user_version;").fetchone()[0])
-        migration_files = sorted(_MIGRATIONS_DIR.glob("*.sql"))
-        for mig_file in migration_files:
-            version = int(mig_file.stem.split("_", 1)[0])
-            if version > current_version:
-                sql = mig_file.read_text(encoding="utf-8")
-                self._conn.executescript(sql)
-                self._conn.execute(f"PRAGMA user_version = {version};")
-                current_version = version
+        with self.transaction():
+            current_version = int(self._conn.execute("PRAGMA user_version;").fetchone()[0])
+            migration_files = sorted(_MIGRATIONS_DIR.glob("*.sql"))
+            for mig_file in migration_files:
+                version = int(mig_file.stem.split("_", 1)[0])
+                if version > current_version:
+                    sql = mig_file.read_text(encoding="utf-8")
+                    for stmt in sql.split(";"):
+                        cleaned = stmt.strip()
+                        if cleaned:
+                            self._conn.execute(cleaned)
+                    if version == 4:
+                        self._backfill_article_uuids()
+                    self._conn.execute(f"PRAGMA user_version = {version};")
+                    current_version = version
+
+    def _backfill_article_uuids(self) -> None:
+        rows = self._conn.execute(
+            "SELECT id, canonical_url FROM articles WHERE uuid = '' OR uuid IS NULL"
+        ).fetchall()
+        for row in rows:
+            self._conn.execute(
+                "UPDATE articles SET uuid = ? WHERE id = ?",
+                (article_uuid(str(row["canonical_url"])), int(row["id"])),
+            )
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_articles_uuid ON articles(uuid);")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -278,21 +307,27 @@ class SqliteRepository:
         inserted: list[Article] = []
         try:
             for item in articles:
+                art_uuid = item.uuid or article_uuid(item.canonical_url)
+                rss_text = item.rss_text or item.rss_content or item.summary
                 cur = self._conn.execute(
                     """
                     INSERT OR IGNORE INTO articles (
-                        feed_id, guid, canonical_url, url_hash, title, summary, rss_content,
-                        published_at, discovered_at, status, ignore_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        feed_id, guid, canonical_url, url_hash, uuid, title, summary,
+                        rss_content, rss_text, image_url, published_at, discovered_at,
+                        status, ignore_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.feed_id,
                         item.guid,
                         item.canonical_url,
                         item.url_hash,
+                        art_uuid,
                         item.title,
                         item.summary,
                         item.rss_content,
+                        rss_text,
+                        item.image_url,
                         item.published_at.isoformat() if item.published_at else None,
                         item.discovered_at.isoformat(),
                         item.status,
@@ -308,6 +343,16 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"insert_articles failed: {exc}") from exc
 
+    def get_article(self, article_id: int) -> Article | None:
+        """Return a single article by id, or None if not found."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM articles WHERE id = ?", (article_id,)
+            ).fetchone()
+            return _row_to_article(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_article failed: {exc}") from exc
+
     def list_pending_articles(self, limit: int) -> list[Article]:
         """Return pending articles ordered newest first."""
         try:
@@ -319,6 +364,83 @@ class SqliteRepository:
             return [_row_to_article(r) for r in rows]
         except sqlite3.Error as exc:
             raise RepositoryError(f"list_pending_articles failed: {exc}") from exc
+
+    def list_articles_in_range(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        feed_id: int | None = None,
+        only_unextracted: bool = False,
+        only_uncompressed: bool = False,
+        include_ignored: bool = True,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Article]:
+        """Return articles matching optional timestamp, feed, and processing filters."""
+        try:
+            clauses: list[str] = []
+            params: list[object] = []
+            if from_ts is not None:
+                clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                params.append(from_ts.isoformat())
+            if to_ts is not None:
+                clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                params.append(to_ts.isoformat())
+            if feed_id is not None:
+                clauses.append("feed_id = ?")
+                params.append(feed_id)
+            if only_unextracted:
+                clauses.append("extracted_text IS NULL")
+            if only_uncompressed:
+                clauses.append("compressed_text IS NULL")
+            if not include_ignored:
+                clauses.append("status != 'ignored'")
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.extend([limit, offset])
+            rows = self._conn.execute(
+                f"SELECT * FROM articles{where} "  # noqa: S608
+                f"ORDER BY COALESCE(published_at, discovered_at) DESC, id DESC LIMIT ? OFFSET ?",
+                params,
+            ).fetchall()
+            return [_row_to_article(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_articles_in_range failed: {exc}") from exc
+
+    def count_articles_by_feed(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> dict[int, tuple[int, int, int]]:
+        """Return {feed_id: (total, extracted_count, compressed_count)} within optional range."""
+        try:
+            clauses: list[str] = []
+            params: list[object] = []
+            if from_ts is not None:
+                clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                params.append(from_ts.isoformat())
+            if to_ts is not None:
+                clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                params.append(to_ts.isoformat())
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = self._conn.execute(
+                f"SELECT feed_id, COUNT(*) AS total, "  # noqa: S608
+                f"SUM(CASE WHEN extracted_text IS NOT NULL THEN 1 ELSE 0 END) AS extracted_cnt, "
+                f"SUM(CASE WHEN compressed_text IS NOT NULL THEN 1 ELSE 0 END) AS compressed_cnt "
+                f"FROM articles{where} GROUP BY feed_id",
+                params,
+            ).fetchall()
+            return {
+                int(r["feed_id"]): (
+                    int(r["total"]),
+                    int(r["extracted_cnt"] or 0),
+                    int(r["compressed_cnt"] or 0),
+                )
+                for r in rows
+            }
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_articles_by_feed failed: {exc}") from exc
 
     def list_recent_delivered_articles(self, since: datetime) -> list[Article]:
         """Return delivered articles discovered at or after `since`."""
@@ -336,22 +458,103 @@ class SqliteRepository:
         self,
         article_id: int,
         *,
-        text: str | None,
+        extracted_text: str | None,
         extraction_method: str | None,
         attempts: int,
+        image_url: str | None = None,
     ) -> None:
-        """Update extracted text, method, and attempt count."""
+        """Update extracted text, method, attempt count, and optional image_url."""
         try:
             self._conn.execute(
                 """
                 UPDATE articles
-                SET text = ?, extraction_method = ?, attempts = ?
+                SET extracted_text = ?, extraction_method = ?, attempts = ?,
+                    image_url = COALESCE(?, image_url)
                 WHERE id = ?
                 """,
-                (text, extraction_method, attempts, article_id),
+                (extracted_text, extraction_method, attempts, image_url, article_id),
             )
         except sqlite3.Error as exc:
             raise RepositoryError(f"update_article_extraction failed: {exc}") from exc
+
+    def save_article_image(
+        self,
+        article_id: int,
+        *,
+        source_url: str,
+        content_type: str,
+        data: bytes,
+    ) -> None:
+        """Persist binary image data for an article and mark has_image=1."""
+        try:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO article_images (
+                    article_id, source_url, content_type, data, size_bytes
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (article_id, source_url, content_type, sqlite3.Binary(data), len(data)),
+            )
+            self._conn.execute(
+                "UPDATE articles SET image_url = ?, has_image = 1 WHERE id = ?",
+                (source_url, article_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"save_article_image failed: {exc}") from exc
+
+    def get_article_image(self, article_id: int) -> ArticleImage | None:
+        """Return persisted binary image for an article, or None if absent."""
+        try:
+            row = self._conn.execute(
+                "SELECT article_id, source_url, content_type, data, size_bytes "
+                "FROM article_images WHERE article_id = ?",
+                (article_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return ArticleImage(
+                article_id=int(row["article_id"]),
+                source_url=str(row["source_url"]),
+                content_type=str(row["content_type"]),
+                data=bytes(row["data"]),
+                size_bytes=int(row["size_bytes"]),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_article_image failed: {exc}") from exc
+
+    def update_article_compression(
+        self,
+        article_id: int,
+        *,
+        compressed_text: str,
+        compressed_at: datetime,
+        provider: str,
+        model: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        """Persist per-article compressed text, metadata, and token usage."""
+        try:
+            self._conn.execute(
+                """
+                UPDATE articles
+                SET compressed_text = ?, compressed_at = ?,
+                    compression_provider = ?, compression_model = ?,
+                    compression_input_tokens = ?, compression_output_tokens = ?
+                WHERE id = ?
+                """,
+                (
+                    compressed_text,
+                    compressed_at.isoformat(),
+                    provider,
+                    model,
+                    input_tokens,
+                    output_tokens,
+                    article_id,
+                ),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_article_compression failed: {exc}") from exc
 
     def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
         """Mark articles as ignored with a reason."""
@@ -560,10 +763,20 @@ class SqliteRepository:
             raise RepositoryError(f"get_token_usage_since failed: {exc}") from exc
 
     def prune_article_text(self, older_than: datetime) -> int:
-        """Null out article.text older than `older_than` while keeping rows and hashes."""
+        """Null out article.extracted_text and delete old image blobs while keeping rows."""
         try:
+            self._conn.execute(
+                "DELETE FROM article_images "
+                "WHERE article_id IN (SELECT id FROM articles WHERE discovered_at < ?)",
+                (older_than.isoformat(),),
+            )
+            self._conn.execute(
+                "UPDATE articles SET has_image = 0 WHERE discovered_at < ? AND has_image = 1",
+                (older_than.isoformat(),),
+            )
             cur = self._conn.execute(
-                "UPDATE articles SET text = NULL WHERE discovered_at < ? AND text IS NOT NULL",
+                "UPDATE articles SET extracted_text = NULL "
+                "WHERE discovered_at < ? AND extracted_text IS NOT NULL",
                 (older_than.isoformat(),),
             )
             return int(cur.rowcount)

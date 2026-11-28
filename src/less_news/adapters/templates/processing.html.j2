@@ -58,6 +58,20 @@
               </div>
             {% endif %}
             <form method="post" action="/processing/run/{{ st.stage }}">
+              {% if st.requires_time_range %}
+                <div class="form-grid" style="margin-bottom:0.75rem;">
+                  <div class="field" style="margin-bottom:0;">
+                    <label>From (UTC, optional)
+                      <input type="datetime-local" name="from_ts">
+                    </label>
+                  </div>
+                  <div class="field" style="margin-bottom:0;">
+                    <label>To (UTC, optional)
+                      <input type="datetime-local" name="to_ts">
+                    </label>
+                  </div>
+                </div>
+              {% endif %}
               <button type="submit" {% if is_running %}disabled{% endif %}>Run {{ st.title }}</button>
             </form>
           </div>

@@ -2,12 +2,14 @@
 
 import logging
 import threading
-from datetime import UTC, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
-from less_news.config import AppConfig
-from less_news.core.canonical import canonicalize_url, hash_url
-from less_news.core.compression import PROMPT_VERSION
+from less_news.config import AppConfig, FeedConfig
+from less_news.core.canonical import article_uuid, canonicalize_url, hash_url
+from less_news.core.compression import PROMPT_VERSION, compress_single_article
 from less_news.core.filters import classify_entry, is_after_target_day
+from less_news.core.images import fetch_article_image
 from less_news.core.ranking import TopicRanker
 from less_news.domain import (
     Article,
@@ -31,6 +33,7 @@ from less_news.ports import (
     FeedParser,
     HttpClient,
     HttpError,
+    LLMProvider,
     Ranker,
     Repository,
 )
@@ -153,9 +156,12 @@ def _fetch_and_ingest_feed(
                 guid=entry.guid,
                 canonical_url=canon,
                 url_hash=u_hash,
+                uuid=article_uuid(canon),
                 title=entry.title,
                 summary=entry.summary,
                 rss_content=entry.content,
+                rss_text=entry.content or entry.summary,
+                image_url=entry.image_url,
                 published_at=entry.published_at,
                 discovered_at=now,
                 status=status,
@@ -259,12 +265,26 @@ def extract_stage(
     http: HttpClient,
     extractor: ContentExtractor,
     repo: Repository,
+    from_ts: datetime | None = None,
+    to_ts: datetime | None = None,
     run_id: int = 0,
 ) -> list[Article]:
-    """Step 2: Extract full article text for pending articles not yet extracted."""
+    """Step 2: Extract full article text for unextracted articles in [from_ts, to_ts]."""
     max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
-    pending = repo.list_pending_articles(limit=max_total)
-    logger.info("run_id=%d stage=extract pending=%d", run_id, len(pending))
+    pending = repo.list_articles_in_range(
+        from_ts=from_ts,
+        to_ts=to_ts,
+        only_unextracted=True,
+        include_ignored=False,
+        limit=max_total,
+    )
+    logger.info(
+        "run_id=%d stage=extract pending=%d from_ts=%s to_ts=%s",
+        run_id,
+        len(pending),
+        from_ts.isoformat() if from_ts else None,
+        to_ts.isoformat() if to_ts else None,
+    )
 
     full_rss_urls = {f.url for f in config.feeds if f.full_content_in_rss}
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
@@ -275,7 +295,7 @@ def extract_stage(
         feed_name = (
             feeds_by_id[art.feed_id].name if art.feed_id in feeds_by_id else str(art.feed_id)
         )
-        if art.text is not None:
+        if art.extracted_text is not None:
             logger.info(
                 "run_id=%d stage=extract article_id=%d feed=%r status=cached "
                 "method=%s chars=%d title=%r",
@@ -283,7 +303,7 @@ def extract_stage(
                 art.id,
                 feed_name,
                 art.extraction_method,
-                len(art.text),
+                len(art.extracted_text),
                 art.title,
             )
             extracted.append(art)
@@ -295,9 +315,11 @@ def extract_stage(
             title=art.title,
             summary=art.summary,
             content=art.rss_content,
+            image_url=art.image_url,
             published_at=art.published_at,
         )
         res = extractor.extract(entry, http)
+        resolved_image_url = res.image_url or art.image_url
         logger.info(
             "run_id=%d stage=extract article_id=%d feed=%r method=%s chars=%d "
             "rss_only=%s guid=%r title=%r url=%s",
@@ -313,20 +335,129 @@ def extract_stage(
         )
         repo.update_article_extraction(
             art.id,
-            text=res.text,
+            extracted_text=res.text,
             extraction_method=res.method,
             attempts=art.attempts + 1,
+            image_url=resolved_image_url,
         )
+        has_image = art.has_image
+        if config.extraction.fetch_images and resolved_image_url and not has_image:
+            fetched = fetch_article_image(
+                resolved_image_url,
+                http,
+                max_bytes=config.extraction.max_image_bytes,
+            )
+            if fetched is not None:
+                content_type, data = fetched
+                repo.save_article_image(
+                    art.id,
+                    source_url=resolved_image_url,
+                    content_type=content_type,
+                    data=data,
+                )
+                has_image = True
         extracted.append(
             art.model_copy(
                 update={
-                    "text": res.text,
+                    "extracted_text": res.text,
                     "extraction_method": res.method,
                     "attempts": art.attempts + 1,
+                    "image_url": resolved_image_url,
+                    "has_image": has_image,
                 }
             )
         )
     return extracted
+
+
+def compress_articles_stage(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    from_ts: datetime | None = None,
+    to_ts: datetime | None = None,
+    run_id: int = 0,
+) -> tuple[list[Article], int]:
+    """Step 3: Compress each uncompressed article in [from_ts, to_ts] using per-feed settings."""
+    max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
+    candidates = repo.list_articles_in_range(
+        from_ts=from_ts,
+        to_ts=to_ts,
+        only_uncompressed=True,
+        include_ignored=False,
+        limit=max_total,
+    )
+    logger.info(
+        "run_id=%d stage=compress_articles candidates=%d from_ts=%s to_ts=%s",
+        run_id,
+        len(candidates),
+        from_ts.isoformat() if from_ts else None,
+        to_ts.isoformat() if to_ts else None,
+    )
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
+
+    compressed: list[Article] = []
+    total_input_tokens = 0
+    for art in candidates:
+        feed = feeds_by_id.get(art.feed_id)
+        feed_cfg = feed_cfg_by_url.get(feed.url) if feed else None
+        provider = (
+            provider_resolver(
+                feed_cfg.compress_provider if feed_cfg else None,
+                feed_cfg.compress_model if feed_cfg else None,
+            )
+            if provider_resolver is not None
+            else None
+        )
+        prompt = (
+            feed_cfg.compress_prompt
+            if feed_cfg and feed_cfg.compress_prompt
+            else config.llm.compress_system_prompt
+        )
+        comp_text, prov_name, model_name, in_tok, out_tok = compress_single_article(
+            art,
+            provider=provider,
+            system_prompt=prompt,
+            output_language=config.reader.output_language,
+            max_chars_per_article=config.llm.prompt_max_chars_per_article,
+        )
+        now = clock.now()
+        repo.update_article_compression(
+            art.id,
+            compressed_text=comp_text,
+            compressed_at=now,
+            provider=prov_name,
+            model=model_name,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+        )
+        total_input_tokens += in_tok
+        compressed.append(
+            art.model_copy(
+                update={
+                    "compressed_text": comp_text,
+                    "compressed_at": now,
+                    "compression_provider": prov_name,
+                    "compression_model": model_name,
+                    "compression_input_tokens": in_tok,
+                    "compression_output_tokens": out_tok,
+                }
+            )
+        )
+        logger.info(
+            "run_id=%d stage=compress_article article_id=%d uuid=%s "
+            "provider=%s model=%s tokens_in=%d",
+            run_id,
+            art.id,
+            art.uuid,
+            prov_name,
+            model_name,
+            in_tok,
+        )
+    return compressed, total_input_tokens
 
 
 def rank_stage(
@@ -502,9 +633,11 @@ def run_once(
     compressor: Compressor,
     repo: Repository,
     ranker: Ranker | None = None,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     trigger: RunTrigger = "cli",
 ) -> tuple[Run, Issue | None] | None:
-    """Execute one full pipeline run (fetch -> extract -> rank -> compress)."""
+    """Execute one full pipeline run (fetch -> extract -> per-article compress)."""
+    _ = (deduplicator, compressor, ranker)
     if not _RUN_LOCK.acquire(blocking=False):
         logger.warning("stage=lock message='Another run is already in progress'")
         return None
@@ -521,23 +654,21 @@ def run_once(
                 repo=repo,
                 run_id=run.id,
             )
-            extracted = extract_stage(
+            extract_stage(
                 config=config,
                 http=http,
                 extractor=extractor,
                 repo=repo,
                 run_id=run.id,
             )
-            issue, total_input_tokens = compress_stage(
+            _compressed, total_input_tokens = compress_articles_stage(
                 config=config,
                 clock=clock,
-                deduplicator=deduplicator,
-                compressor=compressor,
                 repo=repo,
+                provider_resolver=provider_resolver,
                 run_id=run.id,
-                ranker=ranker,
-                extracted=extracted,
             )
+            issue: Issue | None = None
         except Exception as exc:
             logger.exception("run_id=%d stage=error error=%s", run.id, exc)
             repo.finish_run(

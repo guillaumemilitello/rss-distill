@@ -39,6 +39,7 @@ class FeedEntry(DomainModel):
     title: str
     summary: str = ""
     content: str = ""
+    image_url: str | None = None
     published_at: datetime | None = None
 
 
@@ -54,6 +55,7 @@ class Extraction(DomainModel):
 
     text: str
     method: str
+    image_url: str | None = None
 
 
 class Feed(DomainModel):
@@ -78,9 +80,12 @@ class NewArticle(DomainModel):
     guid: str
     canonical_url: str
     url_hash: str
+    uuid: str = ""
     title: str
     summary: str = ""
     rss_content: str = ""
+    rss_text: str = ""
+    image_url: str | None = None
     published_at: datetime | None = None
     discovered_at: datetime
     status: ArticleStatus = "pending"
@@ -95,11 +100,21 @@ class Article(DomainModel):
     guid: str
     canonical_url: str
     url_hash: str
+    uuid: str = ""
     title: str
     summary: str = ""
     rss_content: str = ""
-    text: str | None = None
+    rss_text: str = ""
+    image_url: str | None = None
+    has_image: bool = False
+    extracted_text: str | None = None
     extraction_method: str | None = None
+    compressed_text: str | None = None
+    compressed_at: datetime | None = None
+    compression_provider: str | None = None
+    compression_model: str | None = None
+    compression_input_tokens: int = 0
+    compression_output_tokens: int = 0
     published_at: datetime | None = None
     discovered_at: datetime
     status: ArticleStatus = "pending"
@@ -107,6 +122,23 @@ class Article(DomainModel):
     attempts: int = 0
     issue_id: int | None = None
     story_id: int | None = None
+
+
+class ArticleImage(DomainModel):
+    """Persisted binary image associated with an article."""
+
+    article_id: int
+    source_url: str
+    content_type: str
+    data: bytes
+    size_bytes: int
+
+
+class ArticleCompressionOutput(DomainModel):
+    """Structured output from single-article LLM compression."""
+
+    tldr: str
+    key_points: list[str]
 
 
 class StoryCluster(DomainModel):
@@ -271,6 +303,27 @@ class ArchiveView(DomainModel):
     issues: list[Issue]
 
 
+class FeedArticleSummary(DomainModel):
+    """Feed metadata paired with article counts for the Articles explorer."""
+
+    feed: Feed
+    article_count: int = 0
+    extracted_count: int = 0
+    compressed_count: int = 0
+
+
+class ArticlesView(DomainModel):
+    """View model for rendering the Reading or Articles page."""
+
+    articles: list[Article] = Field(default_factory=list)
+    feeds_by_id: dict[int, Feed] = Field(default_factory=dict)
+    feed_summaries: list[FeedArticleSummary] = Field(default_factory=list)
+    from_ts: datetime | None = None
+    to_ts: datetime | None = None
+    feed_id: int | None = None
+    preset: str = "all"
+
+
 class StageStat(DomainModel):
     """Status and metrics for a single vertical pipeline stage card."""
 
@@ -282,6 +335,7 @@ class StageStat(DomainModel):
     headline: str
     metrics: list[tuple[str, str]] = Field(default_factory=list)
     expanded: bool = True
+    requires_time_range: bool = False
 
 
 class ArticleCounts(DomainModel):

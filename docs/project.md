@@ -35,7 +35,7 @@ server:
 reader:
   title: "Less News"
   output_language: "en"
-  refresh_interval_minutes: 360        # 0 = manual only
+  refresh_interval_minutes: 30        # 0 = manual only
   bootstrap_items_per_feed: 3
   max_age_hours: 48
   max_articles_per_batch: 25
@@ -77,6 +77,8 @@ llm:
 
 extraction:
   strategies: ["rss_content", "trafilatura", "bs4", "rss_summary"]   # order = priority
+  fetch_images: true                   # download one lead image per article into SQLite
+  max_image_bytes: 1048576             # 1 MB cap per image
 
 dedupe:
   strategy: "shingle"
@@ -87,7 +89,7 @@ filters:
   blocked_keywords: ["sponsored", "promo code", "daily deals"]
 
 feeds:
-  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech" }
+  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech", compress_provider: "gemini", compress_model: "gemini-3.5-flash", compress_prompt: null }
   - { name: "Simon Willison", url: "https://simonwillison.net/atom/everything/",      category: "AI & Dev" }
 ```
 

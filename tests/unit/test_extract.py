@@ -77,6 +77,56 @@ def test_bs4_strategy_strips_nav_and_footer() -> None:
     assert "Copyright" not in res.text
 
 
+def test_bs4_strategy_extracts_og_image() -> None:
+    html = b"""<html><head><meta property="og:image" content="/og.png"></head>
+    <body><article><p>Body text here</p></article></body></html>"""
+    entry = FeedEntry(guid="1", url="https://example.com/post", title="Title")
+    http = FakeHttpClient(
+        {
+            "https://example.com/post": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=html,
+                final_url="https://example.com/post",
+            )
+        }
+    )
+    res = Bs4Strategy().try_extract(entry, http)
+    assert res is not None
+    assert res.image_url == "https://example.com/og.png"
+
+    html_img = b"""<html><body><article><img src="https://example.com/in-body.jpg"><p>Text</p></article></body></html>"""
+    http2 = FakeHttpClient(
+        {
+            "https://example.com/post": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=html_img,
+                final_url="https://example.com/post",
+            )
+        }
+    )
+    res2 = Bs4Strategy().try_extract(entry, http2)
+    assert res2 is not None
+    assert res2.image_url == "https://example.com/in-body.jpg"
+
+    html_link = b"""<html><head><link rel="image_src" href="https://example.com/link.png"></head>
+    <body><article><img src="data:image/png;base64,AAA"><p>Text</p></article></body></html>"""
+    http3 = FakeHttpClient(
+        {
+            "https://example.com/post": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=html_link,
+                final_url="https://example.com/post",
+            )
+        }
+    )
+    res3 = Bs4Strategy().try_extract(entry, http3)
+    assert res3 is not None
+    assert res3.image_url == "https://example.com/link.png"
+
+
 def test_rss_summary_strategy() -> None:
     entry = FeedEntry(
         guid="1",

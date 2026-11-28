@@ -48,7 +48,7 @@ def _load_golden_articles() -> list[Article]:
             url_hash=f"live-hash-{item['id']}",
             title=str(item["title"]),
             summary=str(item["summary"]),
-            text=str(item["text"]),
+            extracted_text=str(item["text"]),
             published_at=now,
             discovered_at=now,
         )

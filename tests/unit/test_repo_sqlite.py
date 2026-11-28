@@ -68,10 +68,12 @@ def test_article_status_transitions_and_queries(tmp_path: Path) -> None:
             ),
         ]
     )
-    repo.update_article_extraction(a1.id, text="Full text", extraction_method="bs4", attempts=1)
+    repo.update_article_extraction(
+        a1.id, extracted_text="Full text", extraction_method="bs4", attempts=1
+    )
     pending = repo.list_pending_articles(limit=10)
     assert [a.id for a in pending] == [a1.id, a2.id]
-    assert pending[0].text == "Full text"
+    assert pending[0].extracted_text == "Full text"
 
     repo.mark_articles_ignored([a2.id], "repeat")
     pending_after = repo.list_pending_articles(limit=10)

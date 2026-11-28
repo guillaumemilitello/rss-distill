@@ -95,10 +95,12 @@ def test_prune_old_article_text_and_preview_fixtures(tmp_path: Path) -> None:
             )
         ]
     )
-    repo.update_article_extraction(art.id, text="Long body", extraction_method="bs4", attempts=1)
+    repo.update_article_extraction(
+        art.id, extracted_text="Long body", extraction_method="bs4", attempts=1
+    )
     pruned_art, _pruned_runs = prune_old_article_text(repo, clock, days=30)
     assert pruned_art == 1
-    assert repo.list_pending_articles(10)[0].text is None
+    assert repo.list_pending_articles(10)[0].extracted_text is None
 
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()

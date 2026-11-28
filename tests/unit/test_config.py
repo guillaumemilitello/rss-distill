@@ -1,0 +1,100 @@
+"""Unit tests for configuration loading and validation."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from less_news.config import AppConfig, load_config, save_config
+
+
+def test_load_example_config() -> None:
+    cfg = load_config(Path("config/config.example.yaml"))
+    assert cfg.server.port == 8080
+    assert cfg.llm.orchestration == "multi_stage"
+    assert len(cfg.feeds) == 2
+
+
+def test_config_rejects_unknown_keys() -> None:
+    with pytest.raises(ValidationError):
+        AppConfig(unknown_key="nope")  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "ftp://example.com/feed.xml",
+        "not-a-url",
+        "http://",
+    ],
+)
+def test_config_rejects_bad_feed_urls(bad_url: str) -> None:
+    with pytest.raises(ValidationError):
+        AppConfig(feeds=[{"name": "Bad", "url": bad_url}])
+
+
+def test_config_rejects_duplicate_feed_urls() -> None:
+    with pytest.raises(ValidationError):
+        AppConfig(
+            feeds=[
+                {"name": "A", "url": "https://example.com/rss"},
+                {"name": "B", "url": "https://example.com/rss"},
+            ]
+        )
+
+
+def test_config_rejects_unknown_provider() -> None:
+    with pytest.raises(ValidationError, match="Unknown LLM provider"):
+        AppConfig(
+            llm={
+                "models": {
+                    "fast": {"provider": "unknown_ai", "model": "x"},
+                }
+            }
+        )
+
+
+def test_config_rejects_unknown_routing_profile() -> None:
+    with pytest.raises(ValidationError, match="unknown model profile"):
+        AppConfig(
+            llm={
+                "models": {},
+                "routing": {"triage": ["missing"]},
+            }
+        )
+
+
+def test_config_rejects_unknown_extraction_strategy() -> None:
+    with pytest.raises(ValidationError, match="Unknown extraction strategy"):
+        AppConfig(extraction={"strategies": ["magic_ai"]})
+
+
+def test_config_rejects_unknown_dedupe_strategy() -> None:
+    with pytest.raises(ValidationError, match="Unknown dedupe strategy"):
+        AppConfig(dedupe={"strategy": "magic"})
+
+
+def test_config_rejects_invalid_blocked_regex() -> None:
+    with pytest.raises(ValidationError, match="Invalid regex"):
+        AppConfig(filters={"blocked_regex": ["[unclosed"]})
+
+
+def test_save_config_writes_and_backs_up_history(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    cfg1 = AppConfig(reader={"title": "First"})
+    assert save_config(cfg1, cfg_path) is None
+    assert cfg_path.exists()
+
+    cfg2 = AppConfig(reader={"title": "Second"})
+    backup = save_config(cfg2, cfg_path)
+    assert backup is not None
+    assert backup.exists()
+    assert load_config(cfg_path).reader.title == "Second"
+
+
+def test_env_var_overrides_yaml_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("server:\n  db_path: 'from_yaml.db'\n", encoding="utf-8")
+    monkeypatch.setenv("LESS_NEWS__SERVER__DB_PATH", "from_env.db")
+    cfg = load_config(cfg_path)
+    assert cfg.server.db_path == "from_env.db"

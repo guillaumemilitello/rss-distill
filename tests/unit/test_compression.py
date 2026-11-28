@@ -1,0 +1,197 @@
+"""Unit tests for LLM compression validation, SinglePassCompressor, and MultiStageCompressor."""
+
+from datetime import UTC, datetime
+
+from less_news.core.compression import (
+    MultiStageCompressor,
+    SinglePassCompressor,
+    validate_compression_output,
+)
+from less_news.domain import (
+    Article,
+    CompressionContext,
+    CompressionOutput,
+    Story,
+    StoryCluster,
+    TriageOutput,
+)
+from less_news.ports import LLMBudgetExceeded, LLMOutputError, LLMUnavailableError
+from tests.fakes import FakeLLMProvider, FakeModelRouter
+
+
+def _art(aid: int, *, attempts: int = 0) -> Article:
+    return Article(
+        id=aid,
+        feed_id=1,
+        guid=f"g{aid}",
+        canonical_url=f"https://example.com/{aid}",
+        url_hash=f"h{aid}",
+        title=f"Article {aid}",
+        summary=f"Summary {aid}",
+        discovered_at=datetime(2026, 1, 10, 12, 0, tzinfo=UTC),
+        attempts=attempts,
+    )
+
+
+def test_validate_compression_output_drops_unknown_dupes_and_adds_other() -> None:
+    batch = [_art(1), _art(2), _art(3)]
+    out = CompressionOutput(
+        stories=[
+            Story(
+                headline="S1",
+                category="Tech",
+                tldr="TLDR 1",
+                key_points=["a", "b", "c", "d", "e", "f"],
+                primary_article_id=1,
+                covered_article_ids=[1, 999],
+                kind="new",
+            ),
+            Story(
+                headline="Repeat",
+                category="Tech",
+                tldr="Repeat",
+                key_points=[],
+                primary_article_id=2,
+                covered_article_ids=[1, 2],
+                kind="repeat_of_previous",
+            ),
+        ]
+    )
+    stories, uncovered, repeats = validate_compression_output(out, batch)
+    assert len(stories) == 2
+    assert stories[0].covered_article_ids == [1]
+    assert len(stories[0].key_points) == 5
+    assert repeats == [2]
+    assert uncovered == [3]
+    assert stories[1].category == "Other headlines"
+
+
+def test_single_pass_compressor_bisects_on_output_error() -> None:
+    batch = [_art(i) for i in range(1, 11)]
+    left_out = CompressionOutput(
+        stories=[
+            Story(
+                headline="Left",
+                category="Tech",
+                tldr="Left",
+                key_points=[],
+                primary_article_id=1,
+                covered_article_ids=[1, 2, 3, 4, 5],
+                kind="new",
+            )
+        ]
+    )
+    right_out = CompressionOutput(
+        stories=[
+            Story(
+                headline="Right",
+                category="Tech",
+                tldr="Right",
+                key_points=[],
+                primary_article_id=6,
+                covered_article_ids=[6, 7, 8, 9, 10],
+                kind="new",
+            )
+        ]
+    )
+    provider = FakeLLMProvider([LLMOutputError("too big"), left_out, right_out])
+    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
+    res = comp.compress(batch, CompressionContext())
+    assert len(res.stories) == 2
+    assert len(provider.calls) == 3
+
+
+def test_multi_stage_compressor_filters_repeats_and_clusters() -> None:
+    batch = [_art(1), _art(2), _art(3)]
+    triage = TriageOutput(
+        clusters=[
+            StoryCluster(
+                category="Tech",
+                primary_article_id=1,
+                covered_article_ids=[1, 2],
+                kind="new",
+            ),
+            StoryCluster(
+                category="Tech",
+                primary_article_id=3,
+                covered_article_ids=[3],
+                kind="repeat_of_previous",
+            ),
+        ]
+    )
+    compress = CompressionOutput(
+        stories=[
+            Story(
+                headline="Clustered Story",
+                category="Tech",
+                tldr="TLDR",
+                key_points=["p1"],
+                primary_article_id=1,
+                covered_article_ids=[1],
+                kind="new",
+            )
+        ]
+    )
+    provider = FakeLLMProvider([triage, compress])
+    comp = MultiStageCompressor(FakeModelRouter(provider))
+    res = comp.compress(batch, CompressionContext(category="Tech", dedupe_groups=[[1, 2]]))
+    assert res.repeat_ids == [3]
+    assert len(res.stories) == 1
+    assert res.stories[0].covered_article_ids == [1, 2]
+    assert "[1]" in provider.calls[1].user
+    assert "Source #2" in provider.calls[1].user
+    assert "[2]" not in provider.calls[1].user
+    assert "[3]" not in provider.calls[1].user
+
+
+def test_single_pass_compressor_chunks_large_batches() -> None:
+    batch = [_art(1), _art(2), _art(3)]
+    out1 = CompressionOutput(
+        stories=[
+            Story(
+                headline="Chunk 1",
+                category="Tech",
+                tldr="TLDR 1",
+                key_points=[],
+                primary_article_id=1,
+                covered_article_ids=[1, 2],
+                kind="new",
+            )
+        ]
+    )
+    out2 = CompressionOutput(
+        stories=[
+            Story(
+                headline="Chunk 2",
+                category="Tech",
+                tldr="TLDR 2",
+                key_points=[],
+                primary_article_id=3,
+                covered_article_ids=[3],
+                kind="new",
+            )
+        ]
+    )
+    provider = FakeLLMProvider([out1, out2])
+    comp = SinglePassCompressor(FakeModelRouter(provider), chunk_size=2)
+    res = comp.compress(batch, CompressionContext(dedupe_groups=[[1, 2], [3]]))
+    assert len(res.stories) == 2
+    assert len(provider.calls) == 2
+
+
+def test_single_pass_defers_under_3_attempts_and_passthroughs_at_3() -> None:
+    batch = [_art(1, attempts=1), _art(2, attempts=3)]
+    provider = FakeLLMProvider([LLMUnavailableError("503")])
+    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
+    res = comp.compress(batch, CompressionContext(category="Tech"))
+    assert res.deferred_ids == [1]
+    assert [s.primary_article_id for s in res.stories] == [2]
+
+
+def test_single_pass_budget_exceeded_falls_back_immediately() -> None:
+    batch = [_art(1, attempts=0), _art(2, attempts=1)]
+    provider = FakeLLMProvider([LLMBudgetExceeded("cap reached")])
+    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
+    res = comp.compress(batch, CompressionContext(category="Tech"))
+    assert res.deferred_ids == []
+    assert len(res.stories) == 2

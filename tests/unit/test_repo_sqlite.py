@@ -1,0 +1,163 @@
+"""Unit tests for SqliteRepository migrations, rollback, and status transitions."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from less_news.adapters.repo_sqlite import SqliteRepository
+from less_news.domain import NewArticle
+
+
+def test_migrations_are_idempotent(tmp_path: Path) -> None:
+    db_path = tmp_path / "app.db"
+    repo1 = SqliteRepository(db_path)
+    repo1.upsert_feed("https://example.com/rss", "Example", "Tech")
+    repo1.close()
+
+    repo2 = SqliteRepository(db_path)
+    feeds = repo2.list_feeds()
+    assert len(feeds) == 1
+    assert feeds[0].name == "Example"
+    repo2.close()
+
+
+def test_transaction_rollback_on_error(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    with pytest.raises(RuntimeError, match="boom"), repo.transaction():
+        repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+        raise RuntimeError("boom")
+    assert repo.list_feeds() == []
+    repo.close()
+
+
+def test_article_status_transitions_and_queries(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    now = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+    feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+    repo.update_feed_fetch(
+        feed.id,
+        etag='"abc"',
+        last_modified="Mon, 01 Jan 2026 00:00:00 GMT",
+        bootstrapped=True,
+        consecutive_failures=0,
+        last_error=None,
+        last_checked_at=now,
+    )
+    updated_feed = repo.list_feeds()[0]
+    assert updated_feed.bootstrapped is True
+    assert updated_feed.etag == '"abc"'
+
+    [a1, a2] = repo.insert_articles(
+        [
+            NewArticle(
+                feed_id=feed.id,
+                guid="g1",
+                canonical_url="https://example.com/1",
+                url_hash="h1",
+                title="One",
+                discovered_at=now,
+            ),
+            NewArticle(
+                feed_id=feed.id,
+                guid="g2",
+                canonical_url="https://example.com/2",
+                url_hash="h2",
+                title="Two",
+                discovered_at=now - timedelta(hours=1),
+            ),
+        ]
+    )
+    repo.update_article_extraction(a1.id, text="Full text", extraction_method="bs4", attempts=1)
+    pending = repo.list_pending_articles(limit=10)
+    assert [a.id for a in pending] == [a1.id, a2.id]
+    assert pending[0].text == "Full text"
+
+    repo.mark_articles_ignored([a2.id], "repeat")
+    pending_after = repo.list_pending_articles(limit=10)
+    assert [a.id for a in pending_after] == [a1.id]
+    assert repo.list_recent_delivered_articles(now - timedelta(hours=24)) == []
+    repo.close()
+
+
+def test_prune_old_issues_keeps_article_memory(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    now = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
+    feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+    run = repo.create_run("cli", now)
+    for i in range(1, 4):
+        [art] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid=f"g{i}",
+                    canonical_url=f"https://example.com/{i}",
+                    url_hash=f"h{i}",
+                    title=f"Title {i}",
+                    discovered_at=now + timedelta(minutes=i),
+                )
+            ]
+        )
+        repo.create_issue(
+            run_id=run.id,
+            created_at=now + timedelta(minutes=i),
+            stories=[],
+            provider="fake",
+            model="fake",
+            prompt_version="v1",
+            input_tokens=0,
+            output_tokens=0,
+        )
+        assert repo.is_article_known(feed.id, art.guid, art.url_hash)
+
+    pruned = repo.prune_old_issues(keep_latest=2)
+    assert pruned == 1
+    assert len(repo.list_issues()) == 2
+    assert repo.is_article_known(feed.id, "g1", "h1")
+    repo.close()
+
+
+def test_migration_0003_seeds_default_account_and_sets_busy_timeout(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    timeout = int(repo._conn.execute("PRAGMA busy_timeout;").fetchone()[0])
+    assert timeout == 15000
+    version = int(repo._conn.execute("PRAGMA user_version;").fetchone()[0])
+    assert version >= 3
+    default_acc = repo.get_account("default")
+    assert default_acc is not None
+    assert default_acc.id == 1
+    repo.close()
+
+
+def test_migration_0003_upgrades_populated_v2_database(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    mig_dir = Path("src/less_news/adapters/migrations")
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.executescript((mig_dir / "0001_init.sql").read_text(encoding="utf-8"))
+    conn.executescript((mig_dir / "0002_article_rss_content.sql").read_text(encoding="utf-8"))
+    conn.execute("PRAGMA user_version = 2;")
+    conn.execute(
+        "INSERT INTO runs (trigger, started_at, status) "
+        "VALUES ('cli', '2026-01-01T00:00:00+00:00', 'ok')"
+    )
+    conn.execute(
+        "INSERT INTO issues (run_id, created_at, story_count, provider, model, prompt_version, "
+        "input_tokens, output_tokens) "
+        "VALUES (1, '2026-01-01T00:00:00+00:00', 0, 'fake', 'm', 'v1', 0, 0)"
+    )
+    conn.commit()
+    conn.close()
+
+    repo = SqliteRepository(db_path)
+    runs = repo.list_runs()
+    issues = repo.list_issues()
+    assert len(runs) == 1
+    assert runs[0].account_id == 1
+    assert runs[0].request_id is None
+    assert len(issues) == 1
+    assert issues[0].account_id == 1
+    assert issues[0].request_id is None
+    repo.close()

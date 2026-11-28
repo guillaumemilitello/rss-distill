@@ -1,0 +1,415 @@
+"""Configuration loading and validation for less_news."""
+
+import os
+import re
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+
+KNOWN_LLM_PROVIDERS = frozenset({"gemini", "fake"})
+KNOWN_EXTRACTION_STRATEGIES = frozenset({"rss_content", "trafilatura", "bs4", "rss_summary"})
+KNOWN_DEDUPE_STRATEGIES = frozenset({"shingle"})
+
+
+class ConfigModel(BaseModel):
+    """Base config model rejecting unknown keys."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ServerConfig(ConfigModel):
+    """HTTP server and database path settings."""
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8080, ge=1, le=65535)
+    db_path: str = "data/less_news.db"
+
+
+class ReaderConfig(ConfigModel):
+    """Reader and pipeline batching settings."""
+
+    title: str = "Less News"
+    output_language: str = "en"
+    refresh_interval_minutes: int = Field(default=360, ge=0)
+    bootstrap_items_per_feed: int = Field(default=3, ge=1)
+    max_age_hours: int = Field(default=48, ge=1)
+    max_articles_per_batch: int = Field(default=25, ge=1)
+    max_batches_per_run: int = Field(default=2, ge=1)
+    max_chars_per_article: int = Field(default=6000, ge=100)
+    min_words: int = Field(default=120, ge=0)
+    max_issues_retained: int = Field(default=10, ge=1, le=200)
+
+
+class ModelProfileConfig(ConfigModel):
+    """Configuration for a named LLM model profile."""
+
+    provider: str
+    model: str
+    api_key_env: str = "GEMINI_API_KEY"
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    max_output_tokens: int = Field(default=8192, ge=1)
+    timeout_seconds: int = Field(default=60, ge=1)
+    thinking_level: Literal["minimal", "low", "medium", "high"] | None = None
+    thinking_budget: int | None = Field(default=None, ge=0)
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str) -> str:
+        """Ensure provider is registered."""
+        if value not in KNOWN_LLM_PROVIDERS:
+            known = ", ".join(sorted(KNOWN_LLM_PROVIDERS))
+            raise ValueError(f"Unknown LLM provider '{value}'. Known providers: {known}")
+        return value
+
+
+class RoutingConfig(ConfigModel):
+    """Ordered profile names per LLM task."""
+
+    triage: list[str] = Field(default_factory=list)
+    compress: list[str] = Field(default_factory=list)
+
+
+class PricingConfig(ConfigModel):
+    """Token pricing per million tokens."""
+
+    input: float = Field(default=0.0, ge=0.0)
+    output: float = Field(default=0.0, ge=0.0)
+
+
+class LLMConfig(ConfigModel):
+    """LLM orchestration, model profiles, routing, and budget settings."""
+
+    enabled: bool = True
+    orchestration: Literal["multi_stage", "single_pass", "passthrough"] = "multi_stage"
+    models: dict[str, ModelProfileConfig] = Field(default_factory=dict)
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
+    retry_attempts: int = Field(default=2, ge=1)
+    compress_chunk_size: int = Field(default=10, ge=1)
+    triage_lead_chars: int = Field(default=200, ge=50)
+    prompt_max_chars_per_article: int = Field(default=3000, ge=200)
+    triage_system_prompt: str | None = None
+    compress_system_prompt: str | None = None
+    daily_input_token_budget: int = Field(default=500000, ge=0)
+    pricing_per_million: dict[str, PricingConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_routing_profiles(self) -> "LLMConfig":
+        """Ensure all routed profile names exist in models."""
+        for task_name, route in (
+            ("triage", self.routing.triage),
+            ("compress", self.routing.compress),
+        ):
+            for profile_name in route:
+                if profile_name not in self.models:
+                    raise ValueError(
+                        f"Routing '{task_name}' references unknown model profile '{profile_name}'"
+                    )
+        return self
+
+
+class ExtractionConfig(ConfigModel):
+    """Content extraction strategy order."""
+
+    strategies: list[str] = Field(
+        default_factory=lambda: ["rss_content", "trafilatura", "bs4", "rss_summary"]
+    )
+
+    @field_validator("strategies")
+    @classmethod
+    def validate_strategies(cls, value: list[str]) -> list[str]:
+        """Ensure all extraction strategies are known."""
+        if not value:
+            raise ValueError("extraction.strategies must not be empty")
+        for strategy in value:
+            if strategy not in KNOWN_EXTRACTION_STRATEGIES:
+                known = ", ".join(sorted(KNOWN_EXTRACTION_STRATEGIES))
+                raise ValueError(
+                    f"Unknown extraction strategy '{strategy}'. Known strategies: {known}"
+                )
+        return value
+
+
+class DedupeConfig(ConfigModel):
+    """Deduplication strategy and thresholds."""
+
+    strategy: str = "shingle"
+    title_similarity_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+    recent_window_hours: int = Field(default=72, ge=1)
+
+    @field_validator("strategy")
+    @classmethod
+    def validate_strategy(cls, value: str) -> str:
+        """Ensure dedupe strategy is known."""
+        if value not in KNOWN_DEDUPE_STRATEGIES:
+            known = ", ".join(sorted(KNOWN_DEDUPE_STRATEGIES))
+            raise ValueError(f"Unknown dedupe strategy '{value}'. Known strategies: {known}")
+        return value
+
+
+class FiltersConfig(ConfigModel):
+    """4-tier topic/keyword preference rules (always, more, less, never)."""
+
+    always_keywords: list[str] = Field(default_factory=list)
+    always_regex: list[str] = Field(default_factory=list)
+    more_keywords: list[str] = Field(default_factory=list)
+    more_regex: list[str] = Field(default_factory=list)
+    less_keywords: list[str] = Field(default_factory=list)
+    less_regex: list[str] = Field(default_factory=list)
+    never_keywords: list[str] = Field(default_factory=list)
+    never_regex: list[str] = Field(default_factory=list)
+
+    # Legacy aliases kept synced for backwards compatibility
+    blocked_keywords: list[str] = Field(default_factory=list)
+    blocked_regex: list[str] = Field(default_factory=list)
+    interest_keywords: list[str] = Field(default_factory=list)
+    interest_regex: list[str] = Field(default_factory=list)
+
+    @field_validator(
+        "always_regex",
+        "more_regex",
+        "less_regex",
+        "never_regex",
+        "blocked_regex",
+        "interest_regex",
+    )
+    @classmethod
+    def validate_regexes(cls, value: list[str]) -> list[str]:
+        """Ensure all regex patterns compile cleanly."""
+        for pattern in value:
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex '{pattern}': {exc}") from exc
+        return value
+
+    def effective_never_keywords(self) -> list[str]:
+        """Return merged never_keywords and blocked_keywords."""
+        return list(dict.fromkeys([*self.never_keywords, *self.blocked_keywords]))
+
+    def effective_never_regex(self) -> list[str]:
+        """Return merged never_regex and blocked_regex."""
+        return list(dict.fromkeys([*self.never_regex, *self.blocked_regex]))
+
+    def effective_more_keywords(self) -> list[str]:
+        """Return merged more_keywords and interest_keywords."""
+        return list(dict.fromkeys([*self.more_keywords, *self.interest_keywords]))
+
+    def effective_more_regex(self) -> list[str]:
+        """Return merged more_regex and interest_regex."""
+        return list(dict.fromkeys([*self.more_regex, *self.interest_regex]))
+
+
+class RankingConfig(ConfigModel):
+    """Deterministic 4-tier topic ranking weights (always, more, less, coverage)."""
+
+    always_weight: float = Field(default=100.0, ge=0.0)
+    coverage_weight: float = Field(default=3.0, ge=0.0)
+    more_weight: float = Field(default=2.0, ge=0.0)
+    less_weight: float = Field(default=1.5, ge=0.0)
+    interest_weight: float = Field(default=2.0, ge=0.0)
+    lead_score_threshold: float = Field(default=3.0, ge=0.0)
+
+
+class FeedConfig(ConfigModel):
+    """Single RSS/Atom feed subscription."""
+
+    name: str
+    url: str
+    category: str = "General"
+    full_content_in_rss: bool = False
+    blocked_keywords: list[str] = Field(default_factory=list)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        """Ensure feed URL uses http or https and has a netloc."""
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Feed URL must be http(s) with a valid host: '{value}'")
+        return value
+
+
+class _YamlDictSource(PydanticBaseSettingsSource):
+    """Settings source backed by a pre-loaded YAML dict (lower priority than env vars)."""
+
+    def __init__(self, settings_cls: type[BaseSettings], data: dict[str, Any]) -> None:
+        super().__init__(settings_cls)
+        self._data = data
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        return self._data.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._data)
+
+
+_PENDING_YAML_DATA: dict[str, Any] = {}
+
+
+class RetentionConfig(ConfigModel):
+    """Bounded retention policies for database rows, text, and config backups."""
+
+    prune_text_after_days: int = Field(default=30, ge=0)
+    max_runs_retained: int = Field(default=200, ge=10)
+    max_config_backups: int = Field(default=20, ge=1, le=200)
+
+
+class LoggingConfig(ConfigModel):
+    """Structured logging, rotation, and in-memory diagnostics ring buffer."""
+
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    file_path: str | None = "data/logs/less_news.log"
+    max_bytes: int = Field(default=5_000_000, ge=100_000)
+    backup_count: int = Field(default=3, ge=0, le=20)
+    ring_buffer_size: int = Field(default=500, ge=50, le=5000)
+
+
+class AppConfig(BaseSettings):
+    """Top-level application configuration."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="LESS_NEWS__",
+        env_nested_delimiter="__",
+        extra="forbid",
+    )
+
+    server: ServerConfig = Field(default_factory=ServerConfig)
+    reader: ReaderConfig = Field(default_factory=ReaderConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
+    dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
+    filters: FiltersConfig = Field(default_factory=FiltersConfig)
+    ranking: RankingConfig = Field(default_factory=RankingConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    feeds: list[FeedConfig] = Field(default_factory=list)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Precedence: explicit init kwargs > LESS_NEWS__* env vars > YAML file > defaults."""
+        return (
+            init_settings,
+            env_settings,
+            _YamlDictSource(settings_cls, _PENDING_YAML_DATA),
+            file_secret_settings,
+        )
+
+    @field_validator("feeds")
+    @classmethod
+    def validate_unique_feed_urls(cls, value: list[FeedConfig]) -> list[FeedConfig]:
+        """Ensure feed URLs are unique."""
+        seen: set[str] = set()
+        for feed in value:
+            if feed.url in seen:
+                raise ValueError(f"Duplicate feed URL: '{feed.url}'")
+            seen.add(feed.url)
+        return value
+
+
+def resolve_config_path(path: Path | None = None) -> Path:
+    """Resolve config path from explicit arg, LESS_NEWS_CONFIG env var, or default."""
+    if path is not None:
+        return path
+    env_path = os.environ.get("LESS_NEWS_CONFIG")
+    return Path(env_path) if env_path else Path("config/config.yaml")
+
+
+def load_config(path: Path | None = None) -> AppConfig:
+    """Load configuration from YAML file with LESS_NEWS__* env var overrides."""
+    load_dotenv()
+    config_path = resolve_config_path(path)
+    raw: dict[str, Any] = {}
+    if config_path.exists():
+        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if loaded is not None:
+            if not isinstance(loaded, dict):
+                raise ValueError(f"Config file '{config_path}' must contain a YAML mapping")
+            raw = loaded
+    _PENDING_YAML_DATA.clear()
+    _PENDING_YAML_DATA.update(raw)
+    try:
+        return AppConfig()
+    finally:
+        _PENDING_YAML_DATA.clear()
+
+
+def is_config_writable(path: Path) -> bool:
+    """Return True if config file (or its parent directory if absent) is writable."""
+    if path.exists():
+        return os.access(path, os.W_OK) and os.access(path.parent, os.W_OK)
+    parent = path.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    return os.access(parent, os.W_OK)
+
+
+def ensure_config_file(path: Path | None = None) -> Path:
+    """Create a starter config.yaml if missing and parent is writable."""
+    config_path = resolve_config_path(path)
+    if config_path.exists():
+        return config_path
+    example_path = Path("config/config.example.yaml")
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        if example_path.exists() and config_path.resolve() != example_path.resolve():
+            shutil.copy2(example_path, config_path)
+        else:
+            dumped = yaml.safe_dump(
+                AppConfig().model_dump(mode="json"),
+                sort_keys=False,
+                allow_unicode=True,
+            )
+            config_path.write_text(dumped, encoding="utf-8")
+    except OSError:
+        return config_path
+    return config_path
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    tmp_path = target.with_name(f".{target.name}.tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    tmp_path.replace(target)
+
+
+def save_config(
+    config: AppConfig,
+    path: Path | None = None,
+    *,
+    now: datetime | None = None,
+) -> Path | None:
+    """Validate, atomically write config.yaml, and rotate backups in history/."""
+    validated = AppConfig.model_validate(config.model_dump())
+    config_path = resolve_config_path(path)
+    backup_path: Path | None = None
+    if config_path.exists():
+        history_dir = config_path.parent / "history"
+        history_dir.mkdir(parents=True, exist_ok=True)
+        stamp = (now or datetime(1970, 1, 1, tzinfo=UTC)).astimezone(UTC)
+        ts = stamp.strftime("%Y%m%dT%H%M%SZ")
+        backup_path = history_dir / f"config.{ts}.yaml"
+        shutil.copy2(config_path, backup_path)
+        all_backups = sorted(history_dir.glob("config.*.yaml"), reverse=True)
+        for old_backup in all_backups[validated.retention.max_config_backups :]:
+            old_backup.unlink(missing_ok=True)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    dumped = yaml.safe_dump(
+        validated.model_dump(mode="json"),
+        sort_keys=False,
+        allow_unicode=True,
+    )
+    _atomic_write_text(config_path, dumped)
+    return backup_path

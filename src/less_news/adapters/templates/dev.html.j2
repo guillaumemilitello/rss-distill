@@ -1,0 +1,53 @@
+{% extends "base.html.j2" %}
+{% block title %}Developer Mode — {{ site_title }}{% endblock %}
+{% block content %}
+  <h1>Developer Mode</h1>
+  {% if message %}
+    <p class="card"><strong>{{ message }}</strong></p>
+  {% endif %}
+
+  <section class="card">
+    <h2>Pipeline Steps</h2>
+    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+      {% for step, label in [
+        ("fetch", "1. Fetch"),
+        ("extract", "2. Extract"),
+        ("dedupe", "3. Dedupe"),
+        ("rank", "4. Rank"),
+        ("compress", "5. Compress"),
+        ("render", "6. Render"),
+        ("run-once", "Run All")
+      ] %}
+        <form method="post" action="/dev/run/{{ step }}" style="display:inline;">
+          <button type="submit">{{ label }}</button>
+        </form>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% if rendered_preview %}
+    <section class="card">
+      <h2>Rendered Preview</h2>
+      <iframe srcdoc="{{ rendered_preview }}" style="width:100%; height:420px; border:1px solid var(--border); background:var(--bg);"></iframe>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Logs ({{ logs|length }})</h2>
+    <form method="get" action="/dev" style="margin-bottom: 0.75rem;">
+      <label>Level:
+        <select name="level">
+          {% for lvl in ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"] %}
+            <option value="{{ lvl }}" {% if level_filter == lvl %}selected{% endif %}>{{ lvl }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="margin-left: 0.75rem;">Filter:
+        <input type="text" name="q" value="{{ query_filter }}" placeholder="stage=fetch, article_id=...">
+      </label>
+      <button type="submit">Apply</button>
+    </form>
+    <pre style="overflow-x:auto; font-size:0.8rem; max-height:420px;">{% for line in logs %}{{ line }}
+{% endfor %}</pre>
+  </section>
+{% endblock %}

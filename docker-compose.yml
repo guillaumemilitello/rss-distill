@@ -1,0 +1,26 @@
+services:
+  less-news:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    image: less-news:${GIT_SHA:-dev}
+    platform: linux/amd64
+    container_name: less-news
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - .env
+    volumes:
+      # Local mounts first; on Synology NAS map /volume1/docker/less-news/{config,data,logs}
+      - ./config:/app/config
+      - ./data:/app/data
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

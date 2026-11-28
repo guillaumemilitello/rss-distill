@@ -19,6 +19,9 @@ dependencies = [
     "jinja2>=3.1",
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    "grpcio>=1.66",
+    "grpcio-health-checking>=1.66",
+    "protobuf>=5.27",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +31,12 @@ gemini = [
 
 [project.scripts]
 less-news = "less_news.cli:main"
+less-news-fetch = "less_news.services.entrypoints:run_fetch"
+less-news-extract = "less_news.services.entrypoints:run_extract"
+less-news-rank = "less_news.services.entrypoints:run_rank"
+less-news-compress = "less_news.services.entrypoints:run_compress"
+less-news-scheduler = "less_news.services.entrypoints:run_scheduler"
+less-news-web = "less_news.services.entrypoints:run_web"
 
 [dependency-groups]
 dev = [
@@ -38,6 +47,8 @@ dev = [
     "mypy>=1.11",
     "import-linter>=2.1",
     "types-PyYAML>=6.0",
+    "grpcio-tools>=1.66",
+    "types-protobuf>=5.27",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -47,7 +58,7 @@ packages = ["src/less_news"]
 target-version = "py312"
 line-length = 100
 src = ["src", "tests"]
-extend-exclude = ["*.md"]
+extend-exclude = ["*.md", "src/less_news/grpc_gen/*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "T20", "PTH", "DTZ"]
@@ -62,8 +73,12 @@ plugins = ["pydantic.mypy"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["feedparser.*", "trafilatura.*"]
+module = ["feedparser.*", "trafilatura.*", "grpc", "grpc.*", "grpc_health.*", "less_news.grpc_gen.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["less_news.grpc_gen.*"]
+ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -74,6 +89,7 @@ markers = [
 
 [tool.coverage.run]
 source = ["src/less_news"]
+omit = ["src/less_news/grpc_gen/*"]
 branch = false
 
 [tool.coverage.report]
@@ -104,4 +120,5 @@ forbidden_modules = [
     "jinja2",
     "fastapi",
     "uvicorn",
+    "grpc",
 ]

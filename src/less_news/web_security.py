@@ -17,6 +17,7 @@ from less_news.domain import (
 from less_news.logging_config import get_recent_logs
 from less_news.pipeline import is_run_in_progress
 from less_news.ports import RepositoryError
+from less_news.version import get_git_sha
 
 SESSION_COOKIE_NAME = "less_news_session"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -125,6 +126,7 @@ def build_health_status(container: AppContainer) -> HealthStatus:
         next_run_at=container.scheduler.next_run_at(),
         failing_feeds=failing_summaries,
         active_llm=active_llm_label(container.config),
+        git_sha=get_git_sha(),
     )
 
 

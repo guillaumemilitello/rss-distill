@@ -95,6 +95,7 @@ def create_app(
     *,
     config_path: Path | None = None,
     close_repo_on_shutdown: bool = True,
+    enable_scheduler: bool = True,
 ) -> FastAPI:
     """Create the FastAPI application wired to the given AppContainer."""
     expected_token = validate_server_security(container.config.server.host)
@@ -108,18 +109,22 @@ def create_app(
         recovered = cur.repository.recover_stale_runs(cur.clock.now())
         if recovered:
             logger.warning("stage=startup recovered_stale_runs=%d", recovered)
-        if should_catch_up(cur.repository, cur.clock, cur.config.reader.refresh_interval_minutes):
-            logger.info("stage=startup action=catch_up_run")
-            _spawn_background_run(cur, "startup")
+        if enable_scheduler:
+            if should_catch_up(
+                cur.repository, cur.clock, cur.config.reader.refresh_interval_minutes
+            ):
+                logger.info("stage=startup action=catch_up_run")
+                _spawn_background_run(cur, "startup")
 
-        async def _scheduled_job() -> None:
-            await asyncio.to_thread(_run_pipeline_sync, state["container"], "schedule")
+            async def _scheduled_job() -> None:
+                await asyncio.to_thread(_run_pipeline_sync, state["container"], "schedule")
 
-        cur.scheduler.start(_scheduled_job)
+            cur.scheduler.start(_scheduled_job)
         try:
             yield
         finally:
-            cur.scheduler.stop()
+            if enable_scheduler:
+                cur.scheduler.stop()
             if close_repo_on_shutdown:
                 state["container"].repository.close()
 

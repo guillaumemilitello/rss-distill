@@ -43,16 +43,56 @@
         {% if config.feeds %}
           <ul style="list-style:none; padding:0; margin:0 0 1.25rem;">
             {% for feed in config.feeds %}
-              <li style="padding: 0.65rem 0; border-bottom: 1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-                <div>
-                  <strong>{{ feed.name }}</strong> <span class="badge badge-idle">{{ feed.category }}</span>
-                  {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
-                  <div class="meta">{{ feed.url }}</div>
+              <li style="padding: 0.75rem 0; border-bottom: 1px solid var(--border);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                  <div>
+                    <strong>{{ feed.name }}</strong> <span class="badge badge-idle">{{ feed.category }}</span>
+                    {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
+                    {% if feed.compress_provider or feed.compress_model %}
+                      <span class="badge badge-pending">{{ feed.compress_provider or "default" }}/{{ feed.compress_model or "default" }}</span>
+                    {% endif %}
+                    {% if feed.compress_prompt %}
+                      <span class="badge badge-running">Custom prompt</span>
+                    {% endif %}
+                    <div class="meta">{{ feed.url }}</div>
+                  </div>
+                  <form method="post" action="/settings/feeds/delete" style="margin:0;">
+                    <input type="hidden" name="url" value="{{ feed.url }}">
+                    <button type="submit" {% if read_only %}disabled{% endif %}>Remove</button>
+                  </form>
                 </div>
-                <form method="post" action="/settings/feeds/delete">
-                  <input type="hidden" name="url" value="{{ feed.url }}">
-                  <button type="submit" {% if read_only %}disabled{% endif %}>Remove</button>
-                </form>
+                <details style="margin-top:0.45rem;">
+                  <summary class="meta" style="cursor:pointer; font-weight:600;">Edit feed &amp; LLM settings</summary>
+                  <form method="post" action="/settings/feeds/update" style="margin-top:0.55rem;">
+                    <input type="hidden" name="original_url" value="{{ feed.url }}">
+                    <div class="form-grid">
+                      <div class="field"><label>Name <input type="text" name="name" value="{{ feed.name }}" required></label></div>
+                      <div class="field"><label>Category <input type="text" name="category" value="{{ feed.category }}"></label></div>
+                      <div class="field">
+                        <label>Compress Provider
+                          <select name="compress_provider">
+                            <option value="" {% if not feed.compress_provider %}selected{% endif %}>Default (global)</option>
+                            <option value="gemini" {% if feed.compress_provider == "gemini" %}selected{% endif %}>gemini</option>
+                            <option value="fake" {% if feed.compress_provider == "fake" %}selected{% endif %}>fake</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div class="field"><label>Compress Model <input type="text" name="compress_model" value="{{ feed.compress_model or '' }}" placeholder="e.g. gemini-3.5-flash"></label></div>
+                    </div>
+                    <div class="field">
+                      <label>Custom Compress Prompt (optional)
+                        <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt">{{ feed.compress_prompt or '' }}</textarea>
+                      </label>
+                    </div>
+                    <div class="field">
+                      <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
+                        <input type="checkbox" name="full_content_in_rss" value="1" {% if feed.full_content_in_rss %}checked{% endif %} style="width:auto;">
+                        Full article already in RSS (skip website fetch)
+                      </label>
+                    </div>
+                    <button type="submit" {% if read_only %}disabled{% endif %}>Save Feed</button>
+                  </form>
+                </details>
               </li>
             {% endfor %}
           </ul>
@@ -65,8 +105,23 @@
           <div class="form-grid">
             <div class="field"><label>Name <input type="text" name="name" required></label></div>
             <div class="field"><label>Category <input type="text" name="category" value="General"></label></div>
+            <div class="field">
+              <label>Compress Provider
+                <select name="compress_provider">
+                  <option value="">Default (global)</option>
+                  <option value="gemini">gemini</option>
+                  <option value="fake">fake</option>
+                </select>
+              </label>
+            </div>
+            <div class="field"><label>Compress Model <input type="text" name="compress_model" placeholder="e.g. gemini-3.5-flash"></label></div>
           </div>
           <div class="field"><label>RSS/Atom URL <input type="url" name="url" required></label></div>
+          <div class="field">
+            <label>Custom Compress Prompt (optional)
+              <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt"></textarea>
+            </label>
+          </div>
           <div class="field">
             <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
               <input type="checkbox" name="full_content_in_rss" value="1" style="width:auto;">

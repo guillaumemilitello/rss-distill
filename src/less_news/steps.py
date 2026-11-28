@@ -2,12 +2,17 @@
 
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from less_news.container import AppContainer
 from less_news.domain import RunTrigger, StageStat, StageStatus
-from less_news.pipeline import compress_stage, extract_stage, fetch_stage, rank_stage
+from less_news.pipeline import (
+    compress_articles_stage,
+    extract_stage,
+    fetch_stage,
+    rank_stage,
+)
 
 
 @dataclass(frozen=True)
@@ -27,10 +32,18 @@ class PipelineStep(Protocol):
     step_number: int
     title: str
     description: str
+    requires_time_range: bool
 
     def inspect(self, container: AppContainer) -> StageStat: ...
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult: ...
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult: ...
 
 
 class FetchStep:
@@ -40,6 +53,7 @@ class FetchStep:
     step_number = 1
     title = "Fetch RSS Feeds"
     description = "Fetch configured feeds with ETag/Last-Modified and save new articles."
+    requires_time_range = False
 
     def inspect(self, container: AppContainer) -> StageStat:
         feeds = container.repository.list_feeds()
@@ -61,8 +75,15 @@ class FetchStep:
             expanded=True,
         )
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult:
-        _ = trigger
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult:
+        _ = (trigger, from_ts, to_ts)
         t0 = time.monotonic()
         ok, failed, new_cnt = fetch_stage(
             config=container.config,
@@ -106,11 +127,12 @@ class ExtractStep:
     name = "extract"
     step_number = 2
     title = "Extract Full Articles"
-    description = "Run configured extraction strategies on pending articles."
+    description = "Run configured extraction strategies on unextracted articles in time range."
+    requires_time_range = True
 
     def inspect(self, container: AppContainer) -> StageStat:
         pending = container.repository.list_pending_articles(limit=200)
-        extracted_cnt = sum(1 for a in pending if a.text is not None)
+        extracted_cnt = sum(1 for a in pending if a.extracted_text is not None)
         unextracted_cnt = len(pending) - extracted_cnt
         status: StageStatus = (
             "done"
@@ -134,9 +156,17 @@ class ExtractStep:
                 ("Waiting", str(unextracted_cnt)),
             ],
             expanded=unextracted_cnt > 0,
+            requires_time_range=self.requires_time_range,
         )
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult:
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult:
         _ = trigger
         t0 = time.monotonic()
         extracted = extract_stage(
@@ -144,10 +174,14 @@ class ExtractStep:
             http=container.http,
             extractor=container.extractor,
             repo=container.repository,
+            from_ts=from_ts,
+            to_ts=to_ts,
         )
         elapsed = f"{time.monotonic() - t0:.1f}s"
         avg_chars = (
-            int(sum(len(a.text or "") for a in extracted) / len(extracted)) if extracted else 0
+            int(sum(len(a.extracted_text or "") for a in extracted) / len(extracted))
+            if extracted
+            else 0
         )
         stat = StageStat(
             stage=self.name,
@@ -162,6 +196,7 @@ class ExtractStep:
                 ("Duration", elapsed),
             ],
             expanded=True,
+            requires_time_range=self.requires_time_range,
         )
         payload = [a.model_dump(mode="json") for a in extracted]
         return StepResult(
@@ -172,12 +207,13 @@ class ExtractStep:
 
 
 class DedupeStep:
-    """Step 3: Deduplicate candidates against each other and recent delivered articles."""
+    """Step (deferred): Deduplicate candidates against each other and recent delivered articles."""
 
     name = "dedupe"
-    step_number = 3
+    step_number = 4
     title = "Deduplicate"
     description = "Group same-event candidates and filter repeats from the recent window."
+    requires_time_range = True
 
     def inspect(self, container: AppContainer) -> StageStat:
         pending = container.repository.list_pending_articles(limit=200)
@@ -204,8 +240,15 @@ class DedupeStep:
             expanded=False,
         )
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult:
-        _ = trigger
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult:
+        _ = (trigger, from_ts, to_ts)
         t0 = time.monotonic()
         max_total = (
             container.config.reader.max_articles_per_batch
@@ -239,12 +282,13 @@ class DedupeStep:
 
 
 class RankStep:
-    """Step 4: Rank and filter pending articles using 4-tier regex rules."""
+    """Step (deferred): Rank and filter pending articles using 4-tier regex rules."""
 
     name = "rank"
-    step_number = 4
+    step_number = 5
     title = "Rank & Filter (4-Tier Regex)"
     description = "Score and group articles per category using always/more/less/never rules."
+    requires_time_range = True
 
     def inspect(self, container: AppContainer) -> StageStat:
         pending = container.repository.list_pending_articles(limit=200)
@@ -272,8 +316,15 @@ class RankStep:
             expanded=False,
         )
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult:
-        _ = trigger
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult:
+        _ = (trigger, from_ts, to_ts)
         t0 = time.monotonic()
         briefing, _survivors, _recent = rank_stage(
             config=container.config,
@@ -307,45 +358,57 @@ class RankStep:
 
 
 class CompressStep:
-    """Step 5: Compress pending articles with LLM/passthrough and create an Issue."""
+    """Step 3: Compress each extracted article using per-feed prompt/model/provider."""
 
     name = "compress"
-    step_number = 5
-    title = "Compress & Render Issue"
-    description = "Run compression across ranked categories and persist an Issue."
+    step_number = 3
+    title = "Compress Articles"
+    description = "Compress each uncompressed article in the selected time range."
+    requires_time_range = True
 
     def inspect(self, container: AppContainer) -> StageStat:
-        issues = container.repository.list_issues()
-        latest = issues[0] if issues else None
+        recent = container.repository.list_articles_in_range(include_ignored=False, limit=200)
+        compressed_cnt = sum(1 for a in recent if a.compressed_text is not None)
+        waiting_cnt = len(recent) - compressed_cnt
+        status: StageStatus = (
+            "done" if (recent and waiting_cnt == 0) else ("pending" if waiting_cnt > 0 else "idle")
+        )
+        badge = (
+            "Done" if (recent and waiting_cnt == 0) else ("Pending" if waiting_cnt > 0 else "Idle")
+        )
         return StageStat(
             stage=self.name,
             step_number=self.step_number,
             title=self.title,
-            status="done" if latest else "idle",
-            badge_text="Done" if latest else "Idle",
-            headline=(
-                f"Issue #{latest.id} · {latest.story_count} stories"
-                if latest
-                else "No issues generated yet"
-            ),
+            status=status,
+            badge_text=badge,
+            headline=f"{compressed_cnt}/{len(recent)} compressed · {waiting_cnt} waiting",
             metrics=[
-                ("Issues Stored", f"{len(issues)} / {container.config.reader.max_issues_retained}"),
-                ("Last Tokens In", str(latest.input_tokens) if latest else "0"),
-                ("Mode", container.config.llm.orchestration),
+                ("Compressed", str(compressed_cnt)),
+                ("Waiting", str(waiting_cnt)),
+                ("LLM Enabled", "Yes" if container.config.llm.enabled else "Passthrough"),
             ],
             expanded=True,
+            requires_time_range=self.requires_time_range,
         )
 
-    def run(self, container: AppContainer, *, trigger: RunTrigger = "manual") -> StepResult:
+    def run(
+        self,
+        container: AppContainer,
+        *,
+        trigger: RunTrigger = "manual",
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> StepResult:
         t0 = time.monotonic()
         run = container.repository.create_run(trigger, container.clock.now())
-        issue, tokens = compress_stage(
+        compressed, tokens = compress_articles_stage(
             config=container.config,
             clock=container.clock,
-            deduplicator=container.deduplicator,
-            compressor=container.compressor,
             repo=container.repository,
-            ranker=container.ranker,
+            provider_resolver=container.compress_provider_resolver,
+            from_ts=from_ts,
+            to_ts=to_ts,
             run_id=run.id,
         )
         container.repository.finish_run(
@@ -363,27 +426,26 @@ class CompressStep:
             stage=self.name,
             step_number=self.step_number,
             title=self.title,
-            status="done" if issue else "idle",
-            badge_text="DONE" if issue else "NO NEW",
+            status="done" if compressed else "idle",
+            badge_text="DONE" if compressed else "NO NEW",
             headline=(
-                f"Issue #{issue.id} · {issue.story_count} stories · {elapsed}"
-                if issue
-                else f"No new pending articles ({elapsed})"
+                f"{len(compressed)} articles compressed · {elapsed}"
+                if compressed
+                else f"No uncompressed articles ({elapsed})"
             ),
             metrics=[
-                ("Issue", f"#{issue.id}" if issue else "None"),
-                ("Stories", str(issue.story_count) if issue else "0"),
+                ("Compressed", str(len(compressed))),
                 ("Input Tokens", str(tokens)),
                 ("Duration", elapsed),
             ],
             expanded=True,
+            requires_time_range=self.requires_time_range,
         )
-        issue_view = container.repository.get_issue(issue.id) if issue else None
-        payload = issue_view.model_dump(mode="json") if issue_view else None
+        payload = [a.model_dump(mode="json") for a in compressed]
         msg = (
-            f"Compress complete: Issue #{issue.id}"
-            if issue
-            else "Compress complete: no new articles"
+            f"Compress complete: {len(compressed)} articles compressed ({elapsed})"
+            if compressed
+            else "Compress complete: no uncompressed articles"
         )
         return StepResult(stat=stat, message=msg, payload=payload)
 
@@ -391,11 +453,11 @@ class CompressStep:
 PIPELINE_STEPS: tuple[PipelineStep, ...] = (
     FetchStep(),
     ExtractStep(),
-    DedupeStep(),
-    RankStep(),
     CompressStep(),
 )
-_STEPS_BY_NAME: dict[str, PipelineStep] = {step.name: step for step in PIPELINE_STEPS}
+_STEPS_BY_NAME: dict[str, PipelineStep] = {
+    step.name: step for step in (*PIPELINE_STEPS, DedupeStep(), RankStep())
+}
 
 
 def get_step(name: str) -> PipelineStep | None:

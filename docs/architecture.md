@@ -291,6 +291,7 @@ flowchart TD
 ```mermaid
 erDiagram
     FEEDS ||--o{ ARTICLES : publishes
+    ARTICLES ||--o| ARTICLE_IMAGES : caches
     ISSUES ||--o{ STORIES : contains
     ISSUES ||--o{ ARTICLES : delivers
     STORIES ||--o{ ARTICLES : covers
@@ -314,10 +315,19 @@ erDiagram
         string guid
         string canonical_url
         string url_hash UK
+        string uuid UK
         string title
         string summary
-        string text
+        string rss_content
+        string rss_text
+        string image_url
+        bool has_image
+        string extracted_text
         string extraction_method
+        string compressed_text
+        string compressed_at
+        string compression_provider
+        string compression_model
         string published_at
         string discovered_at
         string status "pending|delivered|ignored"
@@ -325,6 +335,13 @@ erDiagram
         int attempts
         int issue_id FK
         int story_id FK
+    }
+    ARTICLE_IMAGES {
+        int article_id PK
+        string source_url
+        string content_type
+        blob data
+        int size_bytes
     }
     ISSUES {
         int id PK
@@ -374,15 +391,18 @@ erDiagram
 ## 7. Web UI (`web.py`)
 | Route | Method | Behaviour |
 | :--- | :--- | :--- |
-| `/` | GET | Redirects to the latest Issue, or an empty state with "Refresh now". |
+| `/` | GET | Reading view displaying all ingested articles (title, link, feed, compressed text). |
+| `/articles` | GET | Articles Explorer with UTC date/time filtering, collapsible feeds, and lazy-loaded article details. |
+| `/api/articles` | GET | JSON list of article headers for a feed and `[from_ts, to_ts]` range (paginated). |
+| `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `compressed_text`, `image_url`, `has_image`, etc.). |
+| `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |
 | `/issues/{id}` | GET | Issue page. Sets `opened_at` if it is null. |
 | `/refresh` | POST | Starts a background run if none is running. Redirects with `303`. |
 | `/healthz` | GET | JSON: last run, failing feeds, active provider/model. |
 
 - **Header**: last/next run, "Refresh now" (disabled while a run is in progress), failing feeds in `<details>`, active `provider:model`.
-- **Issue page**: cards (headline, category, TL;DR, bullets, primary link, "Also covered by"). "Update" label for follow-ups, "Not summarized" label for passthrough cards. "Other headlines" at the bottom.
-- **Constraints**: zero JS, about 150 lines of embedded CSS, dark mode, `68ch`. Autoescape on. LLM/feed text is never marked `|safe`.
+- **Constraints**: zero JS frameworks (minimal dependency-free vanilla JS only for `/articles` lazy loading), embedded CSS, dark mode, `72ch`. Autoescape on; lazy-loaded DOM uses safe `textContent`. LLM/feed text is never marked `|safe`.
 - **Security**: binds `127.0.0.1`. A non-loopback bind requires `LESS_NEWS_TOKEN`.
 - **Scheduler**: the `Scheduler` port is started in the FastAPI lifespan. On startup, a run happens if the last successful run is older than the interval. Runs execute in a thread behind a lock. A stale `running` row is marked `failed` on startup. uvicorn runs with 1 worker.
 

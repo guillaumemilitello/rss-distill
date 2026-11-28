@@ -1,18 +1,22 @@
 """Compressor implementations (Passthrough, SinglePass, MultiStage)."""
 
+import json
 import logging
 
 from less_news.core.compression_validation import (
+    ARTICLE_COMPRESS_SYSTEM,
     COMPRESS_SYSTEM,
     PROMPT_VERSION,
     TRIAGE_SYSTEM,
     format_compress_user,
+    format_single_article_user,
     format_triage_user,
     validate_compression_output,
     validate_triage_output,
 )
 from less_news.domain import (
     Article,
+    ArticleCompressionOutput,
     CompressionContext,
     CompressionOutput,
     CompressionResult,
@@ -20,7 +24,13 @@ from less_news.domain import (
     Story,
     TriageOutput,
 )
-from less_news.ports import LLMBudgetExceeded, LLMError, LLMOutputError, ModelRouter
+from less_news.ports import (
+    LLMBudgetExceeded,
+    LLMError,
+    LLMOutputError,
+    LLMProvider,
+    ModelRouter,
+)
 
 __all__ = [
     "PROMPT_VERSION",
@@ -43,7 +53,7 @@ class PassthroughCompressor:
             Story(
                 headline=article.title,
                 category=context.category or "General",
-                tldr=(article.summary or article.text or article.title)[:400],
+                tldr=(article.summary or article.extracted_text or article.title)[:400],
                 key_points=[],
                 primary_article_id=article.id,
                 covered_article_ids=[article.id],
@@ -288,21 +298,23 @@ class MultiStageCompressor:
                 cluster_by_primary[pid] = cluster.covered_article_ids
                 cluster_groups.append(cluster.covered_article_ids)
                 if len(cluster.covered_article_ids) > 1:
-                    base_body = (primary_art.text or primary_art.summary or primary_art.title)[
-                        : self._max_chars_per_article
-                    ]
+                    base_body = (
+                        primary_art.extracted_text or primary_art.summary or primary_art.title
+                    )[: self._max_chars_per_article]
                     extra_lines: list[str] = []
                     for sec_id in cluster.covered_article_ids:
                         if sec_id != pid and sec_id in by_id:
                             sec = by_id[sec_id]
-                            sec_lead = (sec.summary or sec.text or "")[: self._triage_lead_chars]
+                            sec_lead = (sec.summary or sec.extracted_text or "")[
+                                : self._triage_lead_chars
+                            ]
                             extra_lines.append(f"- Source #{sec.id} ({sec.title}): {sec_lead}")
                     if extra_lines:
                         merged_text = (
                             f"{base_body}\nRelated cluster sources (merge into this story):\n"
                             + "\n".join(extra_lines)
                         )
-                        primary_art = primary_art.model_copy(update={"text": merged_text})
+                        primary_art = primary_art.model_copy(update={"extracted_text": merged_text})
                 primary_articles.append(primary_art)
         if not primary_articles:
             return CompressionResult(
@@ -356,3 +368,51 @@ class MultiStageCompressor:
             input_tokens=triage_resp.input_tokens + stage_b.input_tokens,
             output_tokens=triage_resp.output_tokens + stage_b.output_tokens,
         )
+
+
+def compress_single_article(
+    article: Article,
+    *,
+    provider: LLMProvider | None,
+    system_prompt: str | None = None,
+    output_language: str = "en",
+    max_chars_per_article: int = 3000,
+) -> tuple[str, str, str, int, int]:
+    """Compress one article with optional LLM provider, falling back to passthrough text.
+
+    Returns (compressed_text, provider_name, model_name, input_tokens, output_tokens).
+    """
+    fallback = (article.extracted_text or article.rss_text or article.summary or article.title)[
+        :400
+    ]
+    if provider is None:
+        return fallback, "passthrough", "passthrough", 0, 0
+    req: LLMRequest[ArticleCompressionOutput] = LLMRequest(
+        task="compress",
+        system=(system_prompt or "").strip() or ARTICLE_COMPRESS_SYSTEM,
+        user=format_single_article_user(
+            article,
+            output_language=output_language,
+            max_chars_per_article=max_chars_per_article,
+        ),
+        output_schema=ArticleCompressionOutput,
+    )
+    try:
+        resp = provider.generate(req)
+        tldr = resp.output.tldr.strip()
+        key_points = [kp.strip() for kp in resp.output.key_points if kp.strip()][:5]
+        if not tldr and not key_points:
+            text = fallback
+        else:
+            text = json.dumps(
+                {"tldr": tldr or fallback, "key_points": key_points},
+                ensure_ascii=False,
+            )
+        return text, resp.provider, resp.model, resp.input_tokens, resp.output_tokens
+    except LLMError as exc:
+        logger.warning(
+            "stage=compress_article article_id=%d error=%r action=passthrough",
+            article.id,
+            str(exc),
+        )
+        return fallback, "passthrough", "passthrough", 0, 0

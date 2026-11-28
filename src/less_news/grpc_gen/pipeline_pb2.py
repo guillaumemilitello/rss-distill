@@ -24,21 +24,21 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0epipeline.proto\x12\x0cless_news.v2\"a\n\x0fRunStageRequest\x12\x12\n\nrequest_id\x18\x01 \x01(\t\x12\x14\n\x0c\x61\x63\x63ount_slug\x18\x02 \x01(\t\x12\x0f\n\x07trigger\x18\x03 \x01(\t\x12\x13\n\x0btarget_date\x18\x04 \x01(\t\"\xb0\x01\n\x10RunStageResponse\x12\n\n\x02ok\x18\x01 \x01(\x08\x12\r\n\x05stage\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x0f\n\x07message\x18\x04 \x01(\t\x12\x11\n\texit_code\x18\x05 \x01(\x05\x12\x12\n\nrequest_id\x18\x06 \x01(\t\x12\x12\n\naccount_id\x18\x07 \x01(\x03\x12\x0f\n\x07git_sha\x18\x08 \x01(\t\x12\x14\n\x0cmetrics_json\x18\t \x01(\t\"\x10\n\x0eVersionRequest\"L\n\x0fVersionResponse\x12\x0f\n\x07service\x18\x01 \x01(\t\x12\x0f\n\x07git_sha\x18\x02 \x01(\t\x12\x17\n\x0fpackage_version\x18\x03 \x01(\t2\xa4\x01\n\x0cStageService\x12I\n\x08RunStage\x12\x1d.less_news.v2.RunStageRequest\x1a\x1e.less_news.v2.RunStageResponse\x12I\n\nGetVersion\x12\x1c.less_news.v2.VersionRequest\x1a\x1d.less_news.v2.VersionResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0epipeline.proto\x12\x0cless_news.v2\"\x81\x01\n\x0fRunStageRequest\x12\x12\n\nrequest_id\x18\x01 \x01(\t\x12\x14\n\x0c\x61\x63\x63ount_slug\x18\x02 \x01(\t\x12\x0f\n\x07trigger\x18\x03 \x01(\t\x12\x13\n\x0btarget_date\x18\x04 \x01(\t\x12\x0f\n\x07\x66rom_ts\x18\x05 \x01(\t\x12\r\n\x05to_ts\x18\x06 \x01(\t\"\xb0\x01\n\x10RunStageResponse\x12\n\n\x02ok\x18\x01 \x01(\x08\x12\r\n\x05stage\x18\x02 \x01(\t\x12\x0e\n\x06status\x18\x03 \x01(\t\x12\x0f\n\x07message\x18\x04 \x01(\t\x12\x11\n\texit_code\x18\x05 \x01(\x05\x12\x12\n\nrequest_id\x18\x06 \x01(\t\x12\x12\n\naccount_id\x18\x07 \x01(\x03\x12\x0f\n\x07git_sha\x18\x08 \x01(\t\x12\x14\n\x0cmetrics_json\x18\t \x01(\t\"\x10\n\x0eVersionRequest\"L\n\x0fVersionResponse\x12\x0f\n\x07service\x18\x01 \x01(\t\x12\x0f\n\x07git_sha\x18\x02 \x01(\t\x12\x17\n\x0fpackage_version\x18\x03 \x01(\t2\xa4\x01\n\x0cStageService\x12I\n\x08RunStage\x12\x1d.less_news.v2.RunStageRequest\x1a\x1e.less_news.v2.RunStageResponse\x12I\n\nGetVersion\x12\x1c.less_news.v2.VersionRequest\x1a\x1d.less_news.v2.VersionResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'pipeline_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_RUNSTAGEREQUEST']._serialized_start=32
-  _globals['_RUNSTAGEREQUEST']._serialized_end=129
-  _globals['_RUNSTAGERESPONSE']._serialized_start=132
-  _globals['_RUNSTAGERESPONSE']._serialized_end=308
-  _globals['_VERSIONREQUEST']._serialized_start=310
-  _globals['_VERSIONREQUEST']._serialized_end=326
-  _globals['_VERSIONRESPONSE']._serialized_start=328
-  _globals['_VERSIONRESPONSE']._serialized_end=404
-  _globals['_STAGESERVICE']._serialized_start=407
-  _globals['_STAGESERVICE']._serialized_end=571
+  _globals['_RUNSTAGEREQUEST']._serialized_start=33
+  _globals['_RUNSTAGEREQUEST']._serialized_end=162
+  _globals['_RUNSTAGERESPONSE']._serialized_start=165
+  _globals['_RUNSTAGERESPONSE']._serialized_end=341
+  _globals['_VERSIONREQUEST']._serialized_start=343
+  _globals['_VERSIONREQUEST']._serialized_end=359
+  _globals['_VERSIONRESPONSE']._serialized_start=361
+  _globals['_VERSIONRESPONSE']._serialized_end=437
+  _globals['_STAGESERVICE']._serialized_start=440
+  _globals['_STAGESERVICE']._serialized_end=604
 # @@protoc_insertion_point(module_scope)

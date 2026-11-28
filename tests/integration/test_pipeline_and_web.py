@@ -57,7 +57,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         },
     )
 
-    # Run 1 creates an Issue even though one feed failed
+    # Run 1 fetches, extracts, and compresses articles even though one feed failed
     res1 = run_once(
         config=container.config,
         clock=container.clock,
@@ -67,6 +67,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         deduplicator=container.deduplicator,
         compressor=container.compressor,
         repo=container.repository,
+        provider_resolver=container.compress_provider_resolver,
         trigger="cli",
     )
     assert res1 is not None
@@ -74,11 +75,129 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     assert run1.status == "partial"
     assert run1.feeds_ok == 1
     assert run1.feeds_failed == 1
-    assert issue1 is not None
-    assert issue1.story_count == 1
+    assert issue1 is None
 
-    # Run 2 on the same fixtures creates NO Issue
+    articles = container.repository.list_articles_in_range()
+    assert len(articles) == 1
+    art = articles[0]
+    assert art.uuid != ""
+    assert art.compressed_text is not None
+
+    # Run 2 on the same fixtures inserts 0 new articles
     res2 = run_once(
+        config=container.config,
+        clock=container.clock,
+        http=container.http,
+        feed_parser=container.feed_parser,
+        extractor=container.extractor,
+        deduplicator=container.deduplicator,
+        compressor=container.compressor,
+        repo=container.repository,
+        provider_resolver=container.compress_provider_resolver,
+        trigger="cli",
+    )
+    assert res2 is not None
+    run2, _issue2 = res2
+    assert run2.new_articles == 0
+
+    # Web UI routes: Reading (/), Articles (/articles), and lazy-loading APIs
+    client = TestClient(create_app(container))
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "<script>alert(1)</script>" not in root_resp.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in root_resp.text
+    assert art.uuid in root_resp.text
+
+    articles_resp = client.get("/articles")
+    assert articles_resp.status_code == 200
+    assert "Articles Explorer" in articles_resp.text
+    assert "Good" in articles_resp.text
+
+    for preset in ("today", "24h", "7d", "all"):
+        assert client.get(f"/articles?preset={preset}").status_code == 200
+    assert (
+        client.get("/articles?from_ts=2026-01-01T00:00&to_ts=2026-12-31T23:59").status_code == 200
+    )
+
+    api_list = client.get(f"/api/articles?feed_id={art.feed_id}&limit=1&offset=0")
+    assert api_list.status_code == 200
+    assert len(api_list.json()["articles"]) == 1
+    assert api_list.json()["has_more"] is False
+
+    api_detail = client.get(f"/api/articles/{art.id}")
+    assert api_detail.status_code == 200
+    assert api_detail.json()["uuid"] == art.uuid
+    assert api_detail.json()["compressed_text"] == art.compressed_text
+    assert client.get("/api/articles/999999").status_code == 404
+    assert client.get(f"/api/articles/{art.id}/image").status_code == 404
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    container.repository.save_article_image(
+        art.id,
+        source_url="https://example.com/art.png",
+        content_type="image/png",
+        data=png_bytes,
+    )
+    img_resp = client.get(f"/api/articles/{art.id}/image")
+    assert img_resp.status_code == 200
+    assert img_resp.headers["content-type"] == "image/png"
+    assert img_resp.headers["x-content-type-options"] == "nosniff"
+    assert img_resp.content == png_bytes
+
+    proc_resp = client.post(
+        "/processing/run/extract",
+        data={"from_ts": "2026-01-01T00:00", "to_ts": "2026-12-31T23:59"},
+        follow_redirects=False,
+    )
+    assert proc_resp.status_code == 303
+
+    soup = BeautifulSoup(root_resp.text, "html.parser")
+    assert soup.find("h1") is not None
+
+
+def test_pipeline_downloads_and_stores_article_image(tmp_path: Path) -> None:
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    rss = b"""<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Img Feed</title>
+    <item>
+      <title>Img Story</title>
+      <link>https://example.com/img-story</link>
+      <guid>img-1</guid>
+      <media:content url="https://example.com/hero.png" medium="image" />
+      <description>Short summary</description>
+    </item>
+  </channel>
+</rss>"""
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "img.db")),
+        reader={"min_words": 1},
+        feeds=[FeedConfig(name="ImgFeed", url="https://example.com/img.xml", category="Tech")],
+    )
+    http = FakeHttpClient(
+        {
+            "https://example.com/img.xml": HttpResponse(
+                status_code=200, headers={}, body=rss, final_url="https://example.com/img.xml"
+            ),
+            "https://example.com/img-story": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=b"<html><body><article><p>Enough words here.</p></article></body></html>",
+                final_url="https://example.com/img-story",
+            ),
+            "https://example.com/hero.png": HttpResponse(
+                status_code=200,
+                headers={"content-type": "image/png"},
+                body=png_bytes,
+                final_url="https://example.com/hero.png",
+            ),
+        }
+    )
+    container = build_app(
+        cfg, overrides={"clock": FixedClock(), "http": http, "scheduler": ManualScheduler()}
+    )
+    run_once(
         config=container.config,
         clock=container.clock,
         http=container.http,
@@ -89,34 +208,12 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         repo=container.repository,
         trigger="cli",
     )
-    assert res2 is not None
-    _run2, issue2 = res2
-    assert issue2 is None
-
-    # Web UI routes
-    client = TestClient(create_app(container))
-    root_resp = client.get("/", follow_redirects=False)
-    assert root_resp.status_code == 302
-    assert root_resp.headers["location"] == f"/issues/{issue1.id}"
-
-    issue_resp = client.get(f"/issues/{issue1.id}")
-    assert issue_resp.status_code == 200
-    assert "<script>alert(1)</script>" not in issue_resp.text
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in issue_resp.text
-    assert "category-section" in issue_resp.text
-    assert "All sources in Tech" in issue_resp.text
-    assert "Sources (1)" in issue_resp.text
-
-    soup = BeautifulSoup(issue_resp.text, "html.parser")
-    assert soup.find("h1") is not None
-
-    opened_view = container.repository.get_issue(issue1.id)
-    assert opened_view is not None
-    assert opened_view.issue.opened_at is not None
-
-    archive_resp = client.get("/issues")
-    assert archive_resp.status_code == 200
-    assert f"Issue #{issue1.id}" in archive_resp.text
+    articles = container.repository.list_articles_in_range()
+    assert len(articles) == 1
+    assert articles[0].has_image is True
+    stored = container.repository.get_article_image(articles[0].id)
+    assert stored is not None
+    assert stored.data == png_bytes
 
 
 def test_full_content_in_rss_skips_article_http_fetch(tmp_path: Path) -> None:
@@ -173,13 +270,12 @@ def test_full_content_in_rss_skips_article_http_fetch(tmp_path: Path) -> None:
         trigger="cli",
     )
     assert res is not None
-    _run, issue = res
-    assert issue is not None
-    view = container.repository.get_issue(issue.id)
-    assert view is not None
-    article = next(iter(view.articles_by_id.values()))
+    _run, _issue = res
+    articles = container.repository.list_articles_in_range()
+    assert len(articles) == 1
+    article = articles[0]
     assert article.extraction_method == "rss_content"
-    assert "Full body already embedded in RSS feed." in (article.text or "")
+    assert "Full body already embedded in RSS feed." in (article.extracted_text or "")
 
 
 @pytest.mark.enable_socket  # FastAPI TestClient uses asyncio socketpair on Windows
@@ -198,11 +294,29 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
             "url": "https://example.com/rss.xml",
             "category": "Tech",
             "full_content_in_rss": "1",
+            "compress_provider": "fake",
+            "compress_model": "fake-model",
+            "compress_prompt": "Summarize briefly",
         },
         follow_redirects=False,
     )
     assert add_resp.status_code == 303
     assert "https://example.com/rss.xml" in client.get("/settings").text
+
+    edit_resp = client.post(
+        "/settings/feeds/update",
+        data={
+            "original_url": "https://example.com/rss.xml",
+            "name": "Example Updated",
+            "category": "AI",
+            "compress_provider": "fake",
+            "compress_model": "fake-v2",
+            "compress_prompt": "Updated prompt",
+        },
+        follow_redirects=False,
+    )
+    assert edit_resp.status_code == 303
+    assert "Example Updated" in client.get("/settings").text
 
     update_resp = client.post(
         "/settings/update",

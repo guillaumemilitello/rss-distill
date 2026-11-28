@@ -248,6 +248,24 @@
     }
     .metric-label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; }
     .metric-value { font-size: 1rem; font-weight: 700; margin-top: 0.1rem; }
+    .article-thumb {
+      width: 56px;
+      height: 40px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .article-hero-img {
+      display: block;
+      max-width: 100%;
+      max-height: 300px;
+      object-fit: contain;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      margin-bottom: 0.75rem;
+      background: var(--surface-alt);
+    }
 
     button, .btn {
       display: inline-flex;
@@ -266,7 +284,7 @@
     button:hover, .btn:hover { background: var(--surface-alt); text-decoration: none; }
     .btn-primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
     .btn-primary:hover { opacity: 0.92; background: var(--accent); }
-    input[type="text"], input[type="url"], input[type="number"], select, textarea {
+    input[type="text"], input[type="url"], input[type="number"], input[type="datetime-local"], select, textarea {
       width: 100%;
       padding: 0.55rem 0.7rem;
       border-radius: 8px;
@@ -381,6 +399,7 @@
     </div>
     <nav class="nav-tabs">
       <a href="/" class="nav-tab {% if active_tab == 'reading' %}active{% endif %}">Reading</a>
+      <a href="/articles" class="nav-tab {% if active_tab == 'articles' %}active{% endif %}">Articles</a>
       <a href="/processing" class="nav-tab {% if active_tab == 'processing' %}active{% endif %}">Processing</a>
       <a href="/settings" class="nav-tab {% if active_tab == 'settings' %}active{% endif %}">Settings</a>
       <a href="/diagnostics" class="nav-tab {% if active_tab == 'diagnostics' %}active{% endif %}">Diagnostics</a>

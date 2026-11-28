@@ -5,16 +5,20 @@ from typing import ClassVar as _ClassVar, Optional as _Optional
 DESCRIPTOR: _descriptor.FileDescriptor
 
 class RunStageRequest(_message.Message):
-    __slots__ = ("request_id", "account_slug", "trigger", "target_date")
+    __slots__ = ("request_id", "account_slug", "trigger", "target_date", "from_ts", "to_ts")
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_SLUG_FIELD_NUMBER: _ClassVar[int]
     TRIGGER_FIELD_NUMBER: _ClassVar[int]
     TARGET_DATE_FIELD_NUMBER: _ClassVar[int]
+    FROM_TS_FIELD_NUMBER: _ClassVar[int]
+    TO_TS_FIELD_NUMBER: _ClassVar[int]
     request_id: str
     account_slug: str
     trigger: str
     target_date: str
-    def __init__(self, request_id: _Optional[str] = ..., account_slug: _Optional[str] = ..., trigger: _Optional[str] = ..., target_date: _Optional[str] = ...) -> None: ...
+    from_ts: str
+    to_ts: str
+    def __init__(self, request_id: _Optional[str] = ..., account_slug: _Optional[str] = ..., trigger: _Optional[str] = ..., target_date: _Optional[str] = ..., from_ts: _Optional[str] = ..., to_ts: _Optional[str] = ...) -> None: ...
 
 class RunStageResponse(_message.Message):
     __slots__ = ("ok", "stage", "status", "message", "exit_code", "request_id", "account_id", "git_sha", "metrics_json")

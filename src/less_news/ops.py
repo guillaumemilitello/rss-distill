@@ -158,7 +158,7 @@ def _load_fixture_articles(fixtures_dir: Path, clock: Clock) -> list[Article]:
                             url_hash=f"preview-hash-{next_id}",
                             title=str(item.get("title") or f"Article {next_id}"),
                             summary=str(item.get("summary") or ""),
-                            text=str(item.get("text") or item.get("summary") or ""),
+                            extracted_text=str(item.get("text") or item.get("summary") or ""),
                             published_at=now,
                             discovered_at=now,
                         )
@@ -176,7 +176,7 @@ def _load_fixture_articles(fixtures_dir: Path, clock: Clock) -> list[Article]:
                         url_hash=f"preview-hash-{next_id}",
                         title=entry.title,
                         summary=entry.summary,
-                        text=entry.content or entry.summary or entry.title,
+                        extracted_text=entry.content or entry.summary or entry.title,
                         published_at=entry.published_at or now,
                         discovered_at=now,
                     )

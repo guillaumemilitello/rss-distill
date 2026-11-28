@@ -5,12 +5,19 @@ import logging
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote_plus
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from pydantic import ValidationError
 
 from less_news.config import (
@@ -22,7 +29,7 @@ from less_news.config import (
     save_config,
 )
 from less_news.container import AppContainer, rebuild_for_config
-from less_news.domain import RunTrigger, StageStat
+from less_news.domain import ArticlesView, FeedArticleSummary, RunTrigger, StageStat
 from less_news.logging_config import format_logs_text, set_log_level
 from less_news.pipeline import (
     acquire_run_lock,
@@ -59,6 +66,40 @@ async def _read_form(request: Request) -> dict[str, str]:
     return {k: v[0] for k, v in parsed.items() if v}
 
 
+def _parse_dt_input(raw: str | None) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _resolve_article_window(
+    from_raw: str | None,
+    to_raw: str | None,
+    preset: str | None,
+    now: datetime,
+) -> tuple[datetime | None, datetime | None, str]:
+    from_ts = _parse_dt_input(from_raw)
+    to_ts = _parse_dt_input(to_raw)
+    if from_ts is not None or to_ts is not None:
+        return from_ts, to_ts, "custom"
+    p = (preset or "all").lower()
+    if p == "today":
+        start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        return start, None, "today"
+    if p == "24h":
+        return now - timedelta(hours=24), None, "24h"
+    if p == "7d":
+        return now - timedelta(days=7), None, "7d"
+    return None, None, "all"
+
+
 def _run_pipeline_sync(container: AppContainer, trigger: RunTrigger) -> None:
     try:
         run_once(
@@ -71,6 +112,7 @@ def _run_pipeline_sync(container: AppContainer, trigger: RunTrigger) -> None:
             compressor=container.compressor,
             repo=container.repository,
             ranker=container.ranker,
+            provider_resolver=container.compress_provider_resolver,
             trigger=trigger,
         )
     except Exception as exc:
@@ -184,19 +226,122 @@ def create_app(
         _spawn_background_run(state["container"], "manual")
         return RedirectResponse(url=return_to, status_code=303)
 
-    @app.get("/", response_model=None)
-    def index() -> RedirectResponse | HTMLResponse:
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
         cur = state["container"]
-        issues = cur.repository.list_issues()[: cur.config.reader.max_issues_retained]
-        if issues:
-            return RedirectResponse(url=f"/issues/{issues[0].id}", status_code=302)
-        html = cur.renderer.render_issue(
-            None,
-            issues=[],
-            max_issues_retained=cur.config.reader.max_issues_retained,
+        articles = cur.repository.list_articles_in_range(limit=200)
+        feeds_by_id = {f.id: f for f in cur.repository.list_feeds()}
+        html = cur.renderer.render_reading(
+            ArticlesView(articles=articles, feeds_by_id=feeds_by_id),
             header_status=build_header_status(cur),
         )
         return HTMLResponse(content=html)
+
+    @app.get("/articles", response_class=HTMLResponse)
+    def get_articles(
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+        preset: str = "all",
+    ) -> HTMLResponse:
+        cur = state["container"]
+        resolved_from, resolved_to, resolved_preset = _resolve_article_window(
+            from_ts, to_ts, preset, cur.clock.now()
+        )
+        feeds = cur.repository.list_feeds()
+        counts = cur.repository.count_articles_by_feed(
+            from_ts=resolved_from,
+            to_ts=resolved_to,
+        )
+        summaries = [
+            FeedArticleSummary(
+                feed=f,
+                article_count=counts.get(f.id, (0, 0, 0))[0],
+                extracted_count=counts.get(f.id, (0, 0, 0))[1],
+                compressed_count=counts.get(f.id, (0, 0, 0))[2],
+            )
+            for f in feeds
+        ]
+        html = cur.renderer.render_articles(
+            ArticlesView(
+                feed_summaries=summaries,
+                feeds_by_id={f.id: f for f in feeds},
+                from_ts=resolved_from,
+                to_ts=resolved_to,
+                preset=resolved_preset,
+            ),
+            header_status=build_header_status(cur),
+        )
+        return HTMLResponse(content=html)
+
+    @app.get("/api/articles", response_model=None)
+    def api_list_articles(
+        feed_id: int | None = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> JSONResponse:
+        cur = state["container"]
+        safe_limit = max(1, min(limit, 200))
+        safe_offset = max(0, offset)
+        rows = cur.repository.list_articles_in_range(
+            from_ts=_parse_dt_input(from_ts),
+            to_ts=_parse_dt_input(to_ts),
+            feed_id=feed_id,
+            limit=safe_limit + 1,
+            offset=safe_offset,
+        )
+        has_more = len(rows) > safe_limit
+        items = [
+            {
+                "id": a.id,
+                "uuid": a.uuid,
+                "feed_id": a.feed_id,
+                "title": a.title,
+                "canonical_url": a.canonical_url,
+                "published_at": a.published_at.isoformat() if a.published_at else None,
+                "discovered_at": a.discovered_at.isoformat(),
+                "status": a.status,
+                "image_url": a.image_url,
+                "has_image": a.has_image,
+                "has_extracted": a.extracted_text is not None,
+                "has_compressed": a.compressed_text is not None,
+            }
+            for a in rows[:safe_limit]
+        ]
+        return JSONResponse(content={"articles": items, "has_more": has_more})
+
+    @app.get("/api/articles/{article_id}", response_model=None)
+    def api_get_article(article_id: int) -> JSONResponse:
+        cur = state["container"]
+        art = cur.repository.get_article(article_id)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Article not found")
+        payload = art.model_dump(mode="json")
+        cost_usd: float | None = None
+        if art.compression_model and art.compression_model in cur.config.llm.pricing_per_million:
+            pricing = cur.config.llm.pricing_per_million[art.compression_model]
+            cost_usd = (
+                art.compression_input_tokens * pricing.input
+                + art.compression_output_tokens * pricing.output
+            ) / 1_000_000
+        payload["compression_cost_usd"] = cost_usd
+        return JSONResponse(content=payload)
+
+    @app.get("/api/articles/{article_id}/image", response_model=None)
+    def api_get_article_image(article_id: int) -> Response:
+        cur = state["container"]
+        image = cur.repository.get_article_image(article_id)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Article image not found")
+        return Response(
+            content=image.data,
+            media_type=image.content_type,
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/issues", response_class=HTMLResponse)
     def list_issues() -> HTMLResponse:
@@ -245,7 +390,7 @@ def create_app(
         return HTMLResponse(content=html)
 
     @app.post("/processing/run/{step_name}", response_model=None)
-    def run_processing_step(step_name: str) -> RedirectResponse:
+    async def run_processing_step(step_name: str, request: Request) -> RedirectResponse:
         cur = state["container"]
         if step_name == "run-once":
             if not _spawn_background_run(cur, "manual"):
@@ -258,6 +403,9 @@ def create_app(
         step = get_step(step_name)
         if step is None:
             raise HTTPException(status_code=404, detail=f"Unknown step '{step_name}'")
+        form = await _read_form(request)
+        from_ts = _parse_dt_input(form.get("from_ts"))
+        to_ts = _parse_dt_input(form.get("to_ts"))
         if not acquire_run_lock():
             msg = "A pipeline task is already running"
             return RedirectResponse(url=f"/processing?msg={quote_plus(msg)}", status_code=303)
@@ -270,11 +418,12 @@ def create_app(
             badge_text="RUNNING",
             headline="Running in background…",
             expanded=True,
+            requires_time_range=step.requires_time_range,
         )
 
         def _run_step_bg(target: PipelineStep) -> None:
             try:
-                res = target.run(cur, trigger="manual")
+                res = target.run(cur, trigger="manual", from_ts=from_ts, to_ts=to_ts)
                 stage_overrides[target.name] = res.stat
             except Exception as exc:
                 logger.exception("stage=step_bg step=%s error=%s", target.name, exc)
@@ -286,6 +435,7 @@ def create_app(
                     badge_text="ERROR",
                     headline=f"Failed: {exc}",
                     expanded=True,
+                    requires_time_range=target.requires_time_range,
                 )
             finally:
                 release_run_lock()
@@ -348,6 +498,9 @@ def create_app(
                 url=form.get("url", "").strip(),
                 category=form.get("category", "General").strip() or "General",
                 full_content_in_rss=bool(form.get("full_content_in_rss")),
+                compress_provider=form.get("compress_provider", "").strip() or None,
+                compress_model=form.get("compress_model", "").strip() or None,
+                compress_prompt=form.get("compress_prompt", "").strip() or None,
             )
             updated = AppConfig.model_validate(
                 {
@@ -368,6 +521,42 @@ def create_app(
         _save_and_reload(updated)
         return RedirectResponse(url="/settings?section=feeds&msg=Feed+added", status_code=303)
 
+    @app.post("/settings/feeds/update", response_model=None)
+    async def update_feed(request: Request) -> RedirectResponse | HTMLResponse:
+        form = await _read_form(request)
+        orig_url = form.get("original_url", "").strip()
+        cur = state["container"]
+        try:
+            new_feeds: list[dict[str, Any]] = []
+            for feed in cur.config.feeds:
+                if feed.url == orig_url:
+                    updated_feed = FeedConfig(
+                        name=form.get("name", feed.name).strip() or feed.name,
+                        url=feed.url,
+                        category=form.get("category", feed.category).strip() or "General",
+                        full_content_in_rss=bool(form.get("full_content_in_rss")),
+                        blocked_keywords=feed.blocked_keywords,
+                        compress_provider=form.get("compress_provider", "").strip() or None,
+                        compress_model=form.get("compress_model", "").strip() or None,
+                        compress_prompt=form.get("compress_prompt", "").strip() or None,
+                    )
+                    new_feeds.append(updated_feed.model_dump())
+                else:
+                    new_feeds.append(feed.model_dump())
+            updated = AppConfig.model_validate({**cur.config.model_dump(), "feeds": new_feeds})
+        except ValidationError as exc:
+            html = cur.renderer.render_settings(
+                cur.config,
+                section="feeds",
+                error=str(exc),
+                backups=_list_backups(cfg_path),
+                read_only=not is_config_writable(cfg_path),
+                header_status=build_header_status(cur),
+            )
+            return HTMLResponse(content=html, status_code=400)
+        _save_and_reload(updated)
+        return RedirectResponse(url="/settings?section=feeds&msg=Feed+updated", status_code=303)
+
     @app.post("/settings/feeds/delete", response_model=None)
     async def delete_feed(request: Request) -> RedirectResponse:
         form = await _read_form(request)
@@ -386,6 +575,18 @@ def create_app(
         cur = state["container"]
         try:
             updated = apply_form_updates(cur.config, form, section_id=section_id)
+            if sec.id == "reader" and updated.reader.refresh_interval_minutes >= 1:
+                synced_jobs = [
+                    job.model_copy(
+                        update={"interval_minutes": updated.reader.refresh_interval_minutes}
+                    )
+                    if job.name == "ingest"
+                    else job
+                    for job in updated.scheduler.jobs
+                ]
+                updated = updated.model_copy(
+                    update={"scheduler": updated.scheduler.model_copy(update={"jobs": synced_jobs})}
+                )
         except (ValidationError, ValueError) as exc:
             html = cur.renderer.render_settings(
                 cur.config,

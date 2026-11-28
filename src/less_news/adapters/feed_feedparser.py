@@ -1,8 +1,10 @@
 """FeedparserParser adapter implementing the FeedParser port."""
 
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import feedparser
 
@@ -13,6 +15,71 @@ from less_news.ports import FeedParseError
 def _parse_struct_time(st: Any) -> datetime | None:
     if isinstance(st, time.struct_time):
         return datetime(st[0], st[1], st[2], st[3], st[4], st[5], tzinfo=UTC)
+    return None
+
+
+_IMG_SRC_RE = re.compile(r'<img\b[^>]*?\bsrc=["\']([^"\']+)["\']', re.IGNORECASE)
+
+
+def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
+    if not candidate:
+        return None
+    cleaned = candidate.strip()
+    if not cleaned or cleaned.startswith("data:"):
+        return None
+    resolved = urljoin(base_url, cleaned)
+    parsed = urlparse(resolved)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return resolved
+
+
+def _extract_entry_image_url(
+    raw: Any,
+    base_url: str,
+    content: str,
+    summary: str,
+) -> str | None:
+    for media in raw.get("media_content") or ():
+        if not isinstance(media, dict):
+            continue
+        m_type = str(media.get("type") or "").lower()
+        medium = str(media.get("medium") or "").lower()
+        if (medium == "image" or m_type.startswith("image/") or (not m_type and not medium)) and (
+            url := _normalize_image_url(str(media.get("url") or ""), base_url)
+        ):
+            return url
+
+    for thumb in raw.get("media_thumbnail") or ():
+        if isinstance(thumb, dict) and (
+            url := _normalize_image_url(str(thumb.get("url") or ""), base_url)
+        ):
+            return url
+
+    for enc in raw.get("enclosures") or ():
+        if (
+            isinstance(enc, dict)
+            and str(enc.get("type") or "").lower().startswith("image/")
+            and (
+                url := _normalize_image_url(str(enc.get("href") or enc.get("url") or ""), base_url)
+            )
+        ):
+            return url
+
+    for link in raw.get("links") or ():
+        if (
+            isinstance(link, dict)
+            and str(link.get("type") or "").lower().startswith("image/")
+            and (url := _normalize_image_url(str(link.get("href") or ""), base_url))
+        ):
+            return url
+
+    for html_blob in (content, summary):
+        if not html_blob:
+            continue
+        for match in _IMG_SRC_RE.finditer(html_blob):
+            if url := _normalize_image_url(match.group(1), base_url):
+                return url
     return None
 
 
@@ -39,6 +106,7 @@ class FeedparserParser:
             published_at = _parse_struct_time(
                 raw.get("published_parsed") or raw.get("updated_parsed")
             )
+            image_url = _extract_entry_image_url(raw, base_url, content, summary)
             entries.append(
                 FeedEntry(
                     guid=guid,
@@ -46,6 +114,7 @@ class FeedparserParser:
                     title=title,
                     summary=summary,
                     content=content,
+                    image_url=image_url,
                     published_at=published_at,
                 )
             )

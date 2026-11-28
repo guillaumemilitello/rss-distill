@@ -3,7 +3,7 @@
 import importlib
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -96,6 +96,7 @@ class AppContainer:
     repository: Repository
     renderer: Renderer
     scheduler: Scheduler
+    compress_provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None
 
 
 def _build_extractor(config: AppConfig) -> ContentExtractor:
@@ -186,6 +187,69 @@ def _build_compressor(config: AppConfig) -> Compressor:
     )
 
 
+def _build_compress_provider_resolver(
+    config: AppConfig,
+) -> Callable[[str | None, str | None], LLMProvider | None]:
+    tracker = DailyTokenTracker()
+    cache: dict[tuple[str | None, str | None], LLMProvider | None] = {}
+
+    def _default_provider() -> LLMProvider | None:
+        if not config.llm.enabled or config.llm.orchestration == "passthrough":
+            return None
+        providers = [
+            p
+            for name in config.llm.routing.compress
+            if (
+                p := _build_provider(
+                    config.llm.models[name],
+                    tracker,
+                    config.llm.daily_input_token_budget,
+                )
+            )
+            is not None
+        ]
+        if not providers:
+            return None
+        return RetryingProvider(
+            FallbackChainProvider(providers),
+            attempts=config.llm.retry_attempts,
+        )
+
+    def _resolve(provider_name: str | None, model_name: str | None) -> LLMProvider | None:
+        if not config.llm.enabled or config.llm.orchestration == "passthrough":
+            return None
+        key = (provider_name or None, model_name or None)
+        if key in cache:
+            return cache[key]
+        if not key[0] and not key[1]:
+            resolved = _default_provider()
+            cache[key] = resolved
+            return resolved
+        prov_name = key[0] or "gemini"
+        model_id = key[1]
+        if not model_id:
+            # Find first matching model in config.llm.models for this provider, else default
+            for prof in config.llm.models.values():
+                if prof.provider == prov_name:
+                    model_id = prof.model
+                    break
+        if not model_id:
+            resolved = _default_provider()
+            cache[key] = resolved
+            return resolved
+        profile = ModelProfileConfig(provider=prov_name, model=model_id)
+        built = _build_provider(profile, tracker, config.llm.daily_input_token_budget)
+        resolved = (
+            RetryingProvider(built, attempts=config.llm.retry_attempts)
+            if built is not None
+            else _default_provider()
+        )
+        cache[key] = resolved
+        return resolved
+
+    return _resolve
+
+
 def _build_deduplicator(config: AppConfig) -> Deduplicator:
     cls = load_symbol(DEDUPE_STRATEGIES[config.dedupe.strategy])
     return cls(threshold=config.dedupe.title_similarity_threshold)  # type: ignore[no-any-return]
@@ -242,6 +306,9 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         repository=repository,
         renderer=renderer,
         scheduler=scheduler,
+        compress_provider_resolver=ovr.get(
+            "compress_provider_resolver", _build_compress_provider_resolver(config)
+        ),
     )
 
 
@@ -257,4 +324,5 @@ def rebuild_for_config(container: AppContainer, new_config: AppConfig) -> AppCon
         ranker=_build_ranker(new_config),
         compressor=_build_compressor(new_config),
         renderer=JinjaRenderer(title=new_config.reader.title),
+        compress_provider_resolver=_build_compress_provider_resolver(new_config),
     )

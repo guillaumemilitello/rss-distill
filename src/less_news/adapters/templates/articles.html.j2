@@ -1,0 +1,310 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = false %}
+{% set active_tab = "articles" %}
+{% block title %}Articles — {{ site_title }}{% endblock %}
+
+{% block content %}
+  <div class="container-wide">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+      <div>
+        <h1 style="margin:0;">Articles Explorer</h1>
+        <p class="meta" style="margin:0.2rem 0 0;">Filter by UTC date &amp; time, expand a feed to lazy-load its articles, and expand any article to inspect all fields.</p>
+      </div>
+    </div>
+
+    <section class="card">
+      <form method="get" action="/articles">
+        <div class="form-grid">
+          <div class="field">
+            <label>From (UTC)
+              <input type="datetime-local" name="from_ts" value="{{ from_ts.strftime('%Y-%m-%dT%H:%M') if from_ts else '' }}">
+            </label>
+          </div>
+          <div class="field">
+            <label>To (UTC)
+              <input type="datetime-local" name="to_ts" value="{{ to_ts.strftime('%Y-%m-%dT%H:%M') if to_ts else '' }}">
+            </label>
+          </div>
+        </div>
+        <div class="inline-actions" style="margin-top:0;">
+          <button type="submit" class="btn-primary">Apply Filter</button>
+          <a href="/articles" class="btn">Clear</a>
+          <a href="/articles?preset=today" class="btn">Today</a>
+          <a href="/articles?preset=24h" class="btn">Last 24h</a>
+          <a href="/articles?preset=7d" class="btn">Last 7d</a>
+          <a href="/articles?preset=all" class="btn">All</a>
+        </div>
+      </form>
+    </section>
+
+    {% if feed_summaries %}
+      {% for fs in feed_summaries %}
+        <details class="category-section feed-lazy"
+                 data-feed-id="{{ fs.feed.id }}"
+                 data-from-ts="{{ from_ts.isoformat() if from_ts else '' }}"
+                 data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}">
+          <summary class="category-summary">
+            <span class="category-title">
+              <span class="category-chevron"></span>
+              {{ fs.feed.name }}
+              <span class="badge badge-idle">{{ fs.feed.category }}</span>
+            </span>
+            <span class="meta">
+              <span class="badge badge-running">{{ fs.article_count }} articles</span>
+              <span class="badge badge-pending">{{ fs.extracted_count }} extracted</span>
+              <span class="badge badge-done">{{ fs.compressed_count }} compressed</span>
+            </span>
+          </summary>
+          <div class="category-body feed-articles-body">
+            <p class="meta">Expand to load articles…</p>
+          </div>
+        </details>
+      {% endfor %}
+    {% else %}
+      <div class="card">
+        <p class="meta" style="margin:0;">No feeds or articles found for the selected time range.</p>
+      </div>
+    {% endif %}
+  </div>
+
+  <script>
+    (function () {
+      const PAGE_SIZE = 50;
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function renderFieldBox(label, value) {
+        const box = el("div", "metric-box");
+        box.appendChild(el("div", "metric-label", label));
+        const val = el("div", "meta", value === null || value === undefined || value === "" ? "—" : String(value));
+        val.style.wordBreak = "break-word";
+        val.style.color = "var(--fg)";
+        val.style.marginTop = "0.15rem";
+        box.appendChild(val);
+        return box;
+      }
+
+      function renderTextBlock(title, content) {
+        const wrap = el("div", "dropdown-box");
+        wrap.style.marginTop = "0.55rem";
+        const heading = el("div", "metric-label", title);
+        heading.style.marginBottom = "0.3rem";
+        wrap.appendChild(heading);
+        const body = el("div", null, content ? content : "—");
+        body.style.whiteSpace = "pre-wrap";
+        body.style.fontSize = "0.88rem";
+        wrap.appendChild(body);
+        return wrap;
+      }
+
+      async function loadArticleDetail(detailsEl) {
+        if (detailsEl.dataset.loaded === "1" || detailsEl.dataset.loading === "1") return;
+        detailsEl.dataset.loading = "1";
+        const body = detailsEl.querySelector(".article-detail-body");
+        body.textContent = "Loading article details…";
+        try {
+          const resp = await fetch(`/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const art = await resp.json();
+          body.textContent = "";
+
+          if (art.has_image) {
+            const hero = el("img", "article-hero-img");
+            hero.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
+            hero.alt = art.title || "";
+            hero.loading = "lazy";
+            hero.addEventListener("error", () => hero.remove());
+            body.appendChild(hero);
+          }
+
+          const grid = el("div", "metrics-grid");
+          grid.appendChild(renderFieldBox("ID", art.id));
+          grid.appendChild(renderFieldBox("UUID", art.uuid));
+          grid.appendChild(renderFieldBox("GUID", art.guid));
+          grid.appendChild(renderFieldBox("Status", art.status));
+          grid.appendChild(renderFieldBox("Ignore Reason", art.ignore_reason));
+          grid.appendChild(renderFieldBox("Attempts", art.attempts));
+          grid.appendChild(renderFieldBox("Published At", art.published_at));
+          grid.appendChild(renderFieldBox("Discovered At", art.discovered_at));
+          grid.appendChild(renderFieldBox("Extraction Method", art.extraction_method));
+          grid.appendChild(renderFieldBox("Compressed At", art.compressed_at));
+          grid.appendChild(renderFieldBox("Compression Provider", art.compression_provider));
+          grid.appendChild(renderFieldBox("Compression Model", art.compression_model));
+          grid.appendChild(
+            renderFieldBox(
+              "Tokens (In / Out)",
+              `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`,
+            )
+          );
+          const costLabel =
+            art.compression_cost_usd === null || art.compression_cost_usd === undefined
+              ? "—"
+              : `$${Number(art.compression_cost_usd).toFixed(6)}`;
+          grid.appendChild(renderFieldBox("Estimated Cost", costLabel));
+          grid.appendChild(renderFieldBox("URL Hash", art.url_hash));
+          grid.appendChild(renderFieldBox("Canonical URL", art.canonical_url));
+          grid.appendChild(renderFieldBox("Image URL", art.image_url));
+          grid.appendChild(renderFieldBox("Issue ID", art.issue_id));
+          grid.appendChild(renderFieldBox("Story ID", art.story_id));
+          body.appendChild(grid);
+
+          let parsedComp = null;
+          if (art.compressed_text && art.compressed_text.trim().startsWith("{")) {
+            try {
+              const obj = JSON.parse(art.compressed_text);
+              if (obj && (typeof obj.tldr === "string" || Array.isArray(obj.key_points))) {
+                parsedComp = obj;
+              }
+            } catch (_e) {
+              parsedComp = null;
+            }
+          }
+          if (parsedComp) {
+            body.appendChild(renderTextBlock("TL;DR", parsedComp.tldr || ""));
+            const kpWrap = el("div", "dropdown-box");
+            kpWrap.style.marginTop = "0.55rem";
+            const kpHeading = el("div", "metric-label", "Key Takeaways");
+            kpHeading.style.marginBottom = "0.3rem";
+            kpWrap.appendChild(kpHeading);
+            const ul = document.createElement("ul");
+            ul.style.margin = "0.2rem 0 0 1.15rem";
+            ul.style.padding = "0";
+            ul.style.fontSize = "0.88rem";
+            (parsedComp.key_points || []).forEach((pt) => {
+              const li = document.createElement("li");
+              li.textContent = String(pt);
+              li.style.marginBottom = "0.25rem";
+              ul.appendChild(li);
+            });
+            kpWrap.appendChild(ul);
+            body.appendChild(kpWrap);
+          } else {
+            body.appendChild(renderTextBlock("Compressed Text", art.compressed_text));
+          }
+          body.appendChild(renderTextBlock("Extracted Text", art.extracted_text));
+          body.appendChild(renderTextBlock("RSS Text (Default)", art.rss_text));
+          detailsEl.dataset.loaded = "1";
+        } catch (err) {
+          body.textContent = `Failed to load article: ${err.message}`;
+        } finally {
+          detailsEl.dataset.loading = "0";
+        }
+      }
+
+      function buildArticleCard(item) {
+        const card = el("details", "card article-lazy");
+        card.style.marginBottom = "0.65rem";
+        card.dataset.articleId = item.id;
+
+        const summary = el("summary");
+        summary.style.cursor = "pointer";
+        summary.style.display = "flex";
+        summary.style.justifyContent = "space-between";
+        summary.style.alignItems = "center";
+        summary.style.flexWrap = "wrap";
+        summary.style.gap = "0.4rem";
+
+        const left = el("span");
+        left.style.fontWeight = "600";
+        left.style.display = "inline-flex";
+        left.style.alignItems = "center";
+        left.style.gap = "0.55rem";
+        if (item.has_image) {
+          const thumb = el("img", "article-thumb");
+          thumb.src = `/api/articles/${encodeURIComponent(item.id)}/image`;
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          thumb.addEventListener("error", () => thumb.remove());
+          left.appendChild(thumb);
+        }
+        const link = el("a", null, item.title);
+        link.href = item.canonical_url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.addEventListener("click", (e) => e.stopPropagation());
+        left.appendChild(link);
+
+        const right = el("span", "meta");
+        right.style.display = "inline-flex";
+        right.style.gap = "0.35rem";
+        right.style.alignItems = "center";
+        right.appendChild(el("span", null, (item.published_at || item.discovered_at || "").slice(0, 16).replace("T", " ") + " UTC"));
+        right.appendChild(el("span", `badge ${item.status === "ignored" ? "badge-warning" : "badge-idle"}`, item.status));
+        if (item.has_extracted) right.appendChild(el("span", "badge badge-pending", "Extracted"));
+        if (item.has_compressed) right.appendChild(el("span", "badge badge-done", "Compressed"));
+
+        summary.appendChild(left);
+        summary.appendChild(right);
+        card.appendChild(summary);
+
+        const body = el("div", "article-detail-body");
+        body.style.marginTop = "0.75rem";
+        body.style.paddingTop = "0.65rem";
+        body.style.borderTop = "1px solid var(--border)";
+        body.textContent = "Expand to load full article data…";
+        card.appendChild(body);
+
+        card.addEventListener("toggle", () => {
+          if (card.open) loadArticleDetail(card);
+        });
+        return card;
+      }
+
+      async function loadFeedArticles(feedDetails, offset) {
+        const body = feedDetails.querySelector(".feed-articles-body");
+        const feedId = feedDetails.dataset.feedId;
+        const fromTs = feedDetails.dataset.fromTs || "";
+        const toTs = feedDetails.dataset.toTs || "";
+        if (offset === 0) {
+          body.textContent = "Loading articles…";
+        }
+        const params = new URLSearchParams({
+          feed_id: feedId,
+          offset: String(offset),
+          limit: String(PAGE_SIZE),
+        });
+        if (fromTs) params.set("from_ts", fromTs);
+        if (toTs) params.set("to_ts", toTs);
+        try {
+          const resp = await fetch(`/api/articles?${params.toString()}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (offset === 0) body.textContent = "";
+          const existingBtn = body.querySelector(".load-more-btn");
+          if (existingBtn) existingBtn.remove();
+
+          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
+            body.appendChild(el("p", "meta", "No articles in this feed for the selected range."));
+            feedDetails.dataset.loaded = "1";
+            return;
+          }
+          for (const item of data.articles) {
+            body.appendChild(buildArticleCard(item));
+          }
+          if (data.has_more) {
+            const moreBtn = el("button", "load-more-btn", "Load more articles");
+            moreBtn.type = "button";
+            moreBtn.addEventListener("click", () => loadFeedArticles(feedDetails, offset + PAGE_SIZE));
+            body.appendChild(moreBtn);
+          }
+          feedDetails.dataset.loaded = "1";
+        } catch (err) {
+          if (offset === 0) body.textContent = `Failed to load articles: ${err.message}`;
+        }
+      }
+
+      document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
+        feedEl.addEventListener("toggle", () => {
+          if (feedEl.open && feedEl.dataset.loaded !== "1") {
+            loadFeedArticles(feedEl, 0);
+          }
+        });
+      });
+    })();
+  </script>
+{% endblock %}

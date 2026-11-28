@@ -111,7 +111,7 @@ class RepositoryContract:
             ]
         )
         repo.update_article_extraction(
-            art.id, text="Full body", extraction_method="bs4", attempts=1
+            art.id, extracted_text="Full body", extraction_method="bs4", attempts=1
         )
         repo.increment_article_attempts([art.id])
         pending = repo.list_pending_articles(10)
@@ -130,7 +130,48 @@ class RepositoryContract:
         pruned = repo.prune_article_text(t1)
         assert pruned == 1
         assert repo.is_article_known(feed.id, "g-ops", "hash-ops")
-        assert repo.list_pending_articles(10)[0].text is None
+        assert repo.list_pending_articles(10)[0].extracted_text is None
+
+    def test_save_get_and_prune_article_image(self, repo: Repository) -> None:
+        t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        t1 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+        [art] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-img",
+                    canonical_url="https://example.com/img",
+                    url_hash="hash-img",
+                    title="Img Title",
+                    discovered_at=t0,
+                )
+            ]
+        )
+        assert repo.get_article_image(art.id) is None
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        repo.save_article_image(
+            art.id,
+            source_url="https://example.com/hero.png",
+            content_type="image/png",
+            data=png,
+        )
+        stored = repo.get_article_image(art.id)
+        assert stored is not None
+        assert stored.content_type == "image/png"
+        assert stored.data == png
+        assert stored.size_bytes == len(png)
+
+        refreshed = repo.get_article(art.id)
+        assert refreshed is not None
+        assert refreshed.has_image is True
+        assert refreshed.image_url == "https://example.com/hero.png"
+
+        repo.prune_article_text(t1)
+        assert repo.get_article_image(art.id) is None
+        after_prune = repo.get_article(art.id)
+        assert after_prune is not None
+        assert after_prune.has_image is False
 
         ok_run = repo.create_run("schedule", t1)
         with repo.transaction():
@@ -212,6 +253,67 @@ class RepositoryContract:
         assert [i.id for i in repo.list_issues(request_id="req-1")] == [iss1.id]
         assert [i.id for i in repo.list_issues(account_id=work.id, request_id="req-2")] == [iss2.id]
         assert repo.list_issues(account_id=default_acc.id, request_id="req-2") == []
+
+    def test_article_range_queries_uuid_and_compression(self, repo: Repository) -> None:
+        t1 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+        t2 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+        [a1, a2] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-r1",
+                    canonical_url="https://example.com/r1",
+                    url_hash="h-r1",
+                    title="Old",
+                    summary="RSS1",
+                    published_at=t1,
+                    discovered_at=t2,
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-r2",
+                    canonical_url="https://example.com/r2",
+                    url_hash="h-r2",
+                    title="New",
+                    summary="RSS2",
+                    published_at=t2,
+                    discovered_at=t2,
+                ),
+            ]
+        )
+        assert a1.uuid != ""
+        assert a1.rss_text == "RSS1"
+        assert repo.get_article(a1.id) is not None
+        assert repo.get_article(999999) is None
+
+        # Extraction must not alter published_at or discovered_at
+        repo.update_article_extraction(
+            a1.id, extracted_text="Body 1", extraction_method="bs4", attempts=1
+        )
+        refetched = repo.get_article(a1.id)
+        assert refetched is not None
+        assert refetched.published_at == t1
+        assert refetched.discovered_at == t2
+        assert refetched.extracted_text == "Body 1"
+
+        # Range + unextracted/uncompressed filters
+        in_window = repo.list_articles_in_range(from_ts=t2, to_ts=t2)
+        assert [a.id for a in in_window] == [a2.id]
+        unextracted = repo.list_articles_in_range(only_unextracted=True)
+        assert [a.id for a in unextracted] == [a2.id]
+
+        repo.update_article_compression(
+            a1.id,
+            compressed_text="Short 1",
+            compressed_at=t2,
+            provider="fake",
+            model="fake-model",
+        )
+        uncompressed = repo.list_articles_in_range(only_uncompressed=True)
+        assert [a.id for a in uncompressed] == [a2.id]
+        counts = repo.count_articles_by_feed()
+        assert counts[feed.id] == (2, 1, 1)
 
 
 class TestFakeRepository(RepositoryContract):

@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import cast
 
 import grpc
@@ -17,6 +18,16 @@ from less_news.version import get_build_info
 
 logger = logging.getLogger(__name__)
 _VALID_TRIGGERS = frozenset({"schedule", "startup", "manual", "cli"})
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    text = raw.strip()
+    if not text:
+        return None
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 class StageServicer(pipeline_pb2_grpc.StageServiceServicer):
@@ -80,7 +91,9 @@ class StageServicer(pipeline_pb2_grpc.StageServiceServicer):
                 account.slug,
                 trigger,
             )
-            result = step.run(container, trigger=trigger)
+            from_ts = _parse_iso_utc(request.from_ts)
+            to_ts = _parse_iso_utc(request.to_ts)
+            result = step.run(container, trigger=trigger, from_ts=from_ts, to_ts=to_ts)
             metrics = {k: v for k, v in result.stat.metrics}
             logger.info(
                 "stage=%s request_id=%s account=%s status=%s exit_code=%d",

@@ -59,3 +59,36 @@ def test_parse_atom() -> None:
 def test_parse_malformed_raises_feed_parse_error() -> None:
     with pytest.raises(FeedParseError, match="Malformed feed"):
         FeedparserParser().parse(b"<not-valid-xml", "https://example.com/bad")
+
+
+def test_parse_extracts_entry_images() -> None:
+    rss = b"""<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Images Feed</title>
+    <item>
+      <title>Media Content</title>
+      <link>https://example.com/1</link>
+      <guid>g1</guid>
+      <media:content url="/img/hero.jpg" medium="image" />
+    </item>
+    <item>
+      <title>Enclosure</title>
+      <link>https://example.com/2</link>
+      <guid>g2</guid>
+      <enclosure url="https://example.com/enc.png" type="image/png" length="123" />
+    </item>
+    <item>
+      <title>Summary Img</title>
+      <link>https://example.com/3</link>
+      <guid>g3</guid>
+      <description>&lt;img src="https://example.com/sum.webp" /&gt; Hello</description>
+    </item>
+  </channel>
+</rss>"""
+    parsed = FeedparserParser().parse(rss, "https://example.com/feed.xml")
+    assert [e.image_url for e in parsed.entries] == [
+        "https://example.com/img/hero.jpg",
+        "https://example.com/enc.png",
+        "https://example.com/sum.webp",
+    ]

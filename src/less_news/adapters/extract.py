@@ -1,10 +1,55 @@
 """Tiered content extractor and extraction strategies."""
 
+from urllib.parse import urljoin, urlparse
+
 import trafilatura
 from bs4 import BeautifulSoup
 
 from less_news.domain import Extraction, FeedEntry
 from less_news.ports import ExtractionStrategy, HttpClient, HttpError
+
+
+def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
+    if not candidate:
+        return None
+    cleaned = candidate.strip()
+    if not cleaned or cleaned.startswith("data:"):
+        return None
+    resolved = urljoin(base_url, cleaned)
+    parsed = urlparse(resolved)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return resolved
+
+
+def _extract_html_image_url(html: str, base_url: str) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    meta_selectors: tuple[tuple[str, str, str], ...] = (
+        ("meta", "property", "og:image"),
+        ("meta", "property", "og:image:secure_url"),
+        ("meta", "name", "twitter:image"),
+        ("meta", "name", "twitter:image:src"),
+    )
+    for tag_name, attr_key, attr_val in meta_selectors:
+        tag = soup.find(tag_name, attrs={attr_key: attr_val})
+        if tag is not None:
+            content = tag.get("content")
+            if isinstance(content, str) and (url := _normalize_image_url(content, base_url)):
+                return url
+
+    link_tag = soup.find("link", attrs={"rel": "image_src"})
+    if link_tag is not None:
+        href = link_tag.get("href")
+        if isinstance(href, str) and (url := _normalize_image_url(href, base_url)):
+            return url
+
+    container = soup.find("article") or soup.find("main") or soup.body
+    if container is not None:
+        for img in container.find_all("img"):
+            src = img.get("src")
+            if isinstance(src, str) and (url := _normalize_image_url(src, base_url)):
+                return url
+    return None
 
 
 def _clean_html_text(html: str) -> str:
@@ -46,7 +91,8 @@ class TrafilaturaStrategy:
         text = trafilatura.extract(html)
         if not text:
             return None
-        return Extraction(text=text.strip(), method=self.name)
+        image_url = _extract_html_image_url(html, resp.final_url or entry.url)
+        return Extraction(text=text.strip(), method=self.name, image_url=image_url)
 
 
 class Bs4Strategy:
@@ -70,7 +116,10 @@ class Bs4Strategy:
             tag.decompose()
         container = soup.find("article") or soup.find("main") or soup.body or soup
         text = " ".join(container.get_text(" ", strip=True).split())
-        return Extraction(text=text, method=self.name) if text else None
+        if not text:
+            return None
+        image_url = _extract_html_image_url(html, resp.final_url or entry.url)
+        return Extraction(text=text, method=self.name, image_url=image_url)
 
 
 class RssSummaryStrategy:
@@ -109,6 +158,11 @@ class TieredExtractor:
                 return Extraction(
                     text=result.text[: self._max_chars],
                     method=result.method,
+                    image_url=result.image_url or entry.image_url,
                 )
         fallback = _clean_html_text(entry.summary) or entry.title
-        return Extraction(text=fallback[: self._max_chars], method="rss_summary")
+        return Extraction(
+            text=fallback[: self._max_chars],
+            method="rss_summary",
+            image_url=entry.image_url,
+        )

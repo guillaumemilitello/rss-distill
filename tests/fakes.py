@@ -8,11 +8,14 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from less_news.config import AppConfig
+from less_news.core.canonical import article_uuid
 from less_news.domain import (
     Account,
     ArchiveView,
     Article,
     ArticleCounts,
+    ArticleImage,
+    ArticlesView,
     CompressionContext,
     CompressionResult,
     DedupeResult,
@@ -94,7 +97,7 @@ class FakeExtractor:
     def extract(self, entry: FeedEntry, http: Any) -> Extraction:
         """Return Extraction from entry content/summary."""
         text = entry.content or entry.summary or entry.title
-        return Extraction(text=text, method=self._method)
+        return Extraction(text=text, method=self._method, image_url=entry.image_url)
 
 
 class NoopDeduplicator:
@@ -195,6 +198,7 @@ class FakeRepository:
         }
         self._feeds: dict[int, Feed] = {}
         self._articles: dict[int, Article] = {}
+        self._images: dict[int, ArticleImage] = {}
         self._issues: dict[int, Issue] = {}
         self._issue_stories: dict[int, list[Story]] = {}
         self._runs: dict[int, Run] = {}
@@ -293,9 +297,12 @@ class FakeRepository:
                 guid=item.guid,
                 canonical_url=item.canonical_url,
                 url_hash=item.url_hash,
+                uuid=item.uuid or article_uuid(item.canonical_url),
                 title=item.title,
                 summary=item.summary,
                 rss_content=item.rss_content,
+                rss_text=item.rss_text or item.rss_content or item.summary,
+                image_url=item.image_url,
                 published_at=item.published_at,
                 discovered_at=item.discovered_at,
                 status=item.status,
@@ -305,11 +312,66 @@ class FakeRepository:
             inserted.append(art)
         return inserted
 
+    def get_article(self, article_id: int) -> Article | None:
+        """Return a single article by id, or None."""
+        return self._articles.get(article_id)
+
     def list_pending_articles(self, limit: int) -> list[Article]:
         """Return pending articles newest first."""
         pending = [a for a in self._articles.values() if a.status == "pending"]
         pending.sort(key=lambda a: a.discovered_at, reverse=True)
         return pending[:limit]
+
+    def list_articles_in_range(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        feed_id: int | None = None,
+        only_unextracted: bool = False,
+        only_uncompressed: bool = False,
+        include_ignored: bool = True,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Article]:
+        """Return articles matching optional timestamp, feed, and processing filters."""
+        items = list(self._articles.values())
+        if from_ts is not None:
+            items = [a for a in items if (a.published_at or a.discovered_at) >= from_ts]
+        if to_ts is not None:
+            items = [a for a in items if (a.published_at or a.discovered_at) <= to_ts]
+        if feed_id is not None:
+            items = [a for a in items if a.feed_id == feed_id]
+        if only_unextracted:
+            items = [a for a in items if a.extracted_text is None]
+        if only_uncompressed:
+            items = [a for a in items if a.compressed_text is None]
+        if not include_ignored:
+            items = [a for a in items if a.status != "ignored"]
+        items.sort(key=lambda a: ((a.published_at or a.discovered_at), a.id), reverse=True)
+        return items[offset : offset + limit]
+
+    def count_articles_by_feed(
+        self,
+        *,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> dict[int, tuple[int, int, int]]:
+        """Return {feed_id: (total, extracted_count, compressed_count)} within optional range."""
+        counts: dict[int, list[int]] = {}
+        for art in self._articles.values():
+            ts = art.published_at or art.discovered_at
+            if from_ts is not None and ts < from_ts:
+                continue
+            if to_ts is not None and ts > to_ts:
+                continue
+            entry = counts.setdefault(art.feed_id, [0, 0, 0])
+            entry[0] += 1
+            if art.extracted_text is not None:
+                entry[1] += 1
+            if art.compressed_text is not None:
+                entry[2] += 1
+        return {fid: (c[0], c[1], c[2]) for fid, c in counts.items()}
 
     def list_recent_delivered_articles(self, since: datetime) -> list[Article]:
         """Return delivered articles discovered at or after `since`."""
@@ -323,14 +385,69 @@ class FakeRepository:
         self,
         article_id: int,
         *,
-        text: str | None,
+        extracted_text: str | None,
         extraction_method: str | None,
         attempts: int,
+        image_url: str | None = None,
     ) -> None:
-        """Update extracted text and attempts."""
+        """Update extracted text, attempts, and optional image_url."""
         art = self._articles[article_id]
         self._articles[article_id] = art.model_copy(
-            update={"text": text, "extraction_method": extraction_method, "attempts": attempts}
+            update={
+                "extracted_text": extracted_text,
+                "extraction_method": extraction_method,
+                "attempts": attempts,
+                "image_url": image_url if image_url is not None else art.image_url,
+            }
+        )
+
+    def save_article_image(
+        self,
+        article_id: int,
+        *,
+        source_url: str,
+        content_type: str,
+        data: bytes,
+    ) -> None:
+        """Persist binary image data for an article and mark has_image=True."""
+        self._images[article_id] = ArticleImage(
+            article_id=article_id,
+            source_url=source_url,
+            content_type=content_type,
+            data=data,
+            size_bytes=len(data),
+        )
+        art = self._articles[article_id]
+        self._articles[article_id] = art.model_copy(
+            update={"image_url": source_url, "has_image": True}
+        )
+
+    def get_article_image(self, article_id: int) -> ArticleImage | None:
+        """Return persisted binary image for an article, or None."""
+        return self._images.get(article_id)
+
+    def update_article_compression(
+        self,
+        article_id: int,
+        *,
+        compressed_text: str,
+        compressed_at: datetime,
+        provider: str,
+        model: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        """Persist per-article compressed text, metadata, and token usage."""
+        art = self._articles[article_id]
+        self._articles[article_id] = art.model_copy(
+            update={
+                "compressed_text": compressed_text,
+                "compressed_at": compressed_at,
+                "compression_provider": provider,
+                "compression_model": model,
+                "compression_input_tokens": input_tokens,
+                "compression_output_tokens": output_tokens,
+            }
         )
 
     def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
@@ -474,12 +591,19 @@ class FakeRepository:
         ]
 
     def prune_article_text(self, older_than: datetime) -> int:
-        """Null out text on articles older than `older_than`."""
+        """Null out extracted_text and delete old image blobs."""
         pruned = 0
         for aid, art in list(self._articles.items()):
-            if art.discovered_at < older_than and art.text is not None:
-                self._articles[aid] = art.model_copy(update={"text": None})
-                pruned += 1
+            if art.discovered_at < older_than:
+                self._images.pop(aid, None)
+                updates: dict[str, Any] = {}
+                if art.has_image:
+                    updates["has_image"] = False
+                if art.extracted_text is not None:
+                    updates["extracted_text"] = None
+                    pruned += 1
+                if updates:
+                    self._articles[aid] = art.model_copy(update=updates)
         return pruned
 
     def close(self) -> None:
@@ -589,6 +713,26 @@ class FakeRenderer:
     def render_archive(self, view: ArchiveView) -> str:
         """Render an ArchiveView."""
         return f"<html><body>Archive ({len(view.issues)} issues)</body></html>"
+
+    def render_reading(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render Reading."""
+        _ = header_status
+        return f"<html><body>Reading ({len(view.articles)} articles)</body></html>"
+
+    def render_articles(
+        self,
+        view: ArticlesView,
+        *,
+        header_status: HeaderStatus | None = None,
+    ) -> str:
+        """Render Articles."""
+        _ = header_status
+        return f"<html><body>Articles ({len(view.feed_summaries)} feeds)</body></html>"
 
     def render_processing(
         self,

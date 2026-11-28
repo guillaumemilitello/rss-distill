@@ -11,6 +11,8 @@ message RunStageRequest {
   string account_slug = 2;
   string trigger = 3;
   string target_date = 4;
+  string from_ts = 5;
+  string to_ts = 6;
 }
 
 message RunStageResponse {

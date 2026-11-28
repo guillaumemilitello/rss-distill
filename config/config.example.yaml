@@ -6,7 +6,7 @@ server:
 reader:
   title: "Less News"
   output_language: "en"
-  refresh_interval_minutes: 360
+  refresh_interval_minutes: 30
   bootstrap_items_per_feed: 8
   max_age_hours: 48
   max_articles_per_batch: 40
@@ -84,11 +84,6 @@ scheduler:
   jobs:
     - name: "ingest"
       interval_minutes: 30
-      stages: ["fetch", "extract"]
-      accounts: ["default"]
-      enabled: true
-    - name: "digest"
-      interval_minutes: 360
-      stages: ["rank", "compress"]
+      stages: ["fetch", "extract", "compress"]
       accounts: ["default"]
       enabled: true

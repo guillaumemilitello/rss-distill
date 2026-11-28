@@ -338,6 +338,7 @@ class HealthStatus(DomainModel):
     next_run_at: datetime | None = None
     failing_feeds: list[FailingFeedSummary] = Field(default_factory=list)
     active_llm: str
+    git_sha: str = "dev"
 
 
 class DiagnosticsView(DomainModel):

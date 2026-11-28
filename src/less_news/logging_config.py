@@ -1,5 +1,7 @@
 """Structured stdout, rotating file, and ring-buffer logging for CLI and NAS Docker."""
 
+import contextvars
+import json
 import logging
 import os
 import sys
@@ -10,6 +12,15 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from less_news.domain import LogEntry
+
+current_service: contextvars.ContextVar[str] = contextvars.ContextVar("current_service", default="")
+current_request_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_request_id", default=""
+)
+current_account_slug: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_account_slug", default=""
+)
+current_git_sha: contextvars.ContextVar[str] = contextvars.ContextVar("current_git_sha", default="")
 
 _NOISY_LOGGERS = (
     "google_genai",
@@ -36,6 +47,28 @@ class _UtcFormatter(logging.Formatter):
     """Log formatter emitting UTC ISO-8601 timestamps."""
 
     converter = staticmethod(time.gmtime)
+
+
+class _JsonFormatter(logging.Formatter):
+    """Structured JSON log formatter tagged with service, git_sha, request_id, and account."""
+
+    converter = staticmethod(time.gmtime)
+
+    def format(self, record: logging.LogRecord) -> str:
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.created))
+        payload: dict[str, object] = {
+            "timestamp": ts,
+            "level": record.levelname,
+            "service": current_service.get() or "less-news",
+            "git_sha": current_git_sha.get() or "dev",
+            "request_id": current_request_id.get() or None,
+            "account_slug": current_account_slug.get() or None,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str)
 
 
 class RingBufferHandler(logging.Handler):
@@ -114,18 +147,29 @@ def configure_logging(
     max_bytes: int = 5_000_000,
     backup_count: int = 3,
     ring_buffer_size: int = 500,
+    json_format: bool = False,
+    service_name: str | None = None,
+    git_sha: str | None = None,
 ) -> None:
     """Configure root logging to stdout, ring buffer, and optional rotating file."""
     global _RING_HANDLER
+    if service_name is not None:
+        current_service.set(service_name)
+    if git_sha is not None:
+        current_git_sha.set(git_sha)
     resolved = (level or os.environ.get("LESS_NEWS_LOG_LEVEL") or "INFO").upper()
     numeric_level = getattr(logging, resolved, logging.INFO)
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
 
-    formatter = _UtcFormatter(
-        fmt="%(asctime)s %(levelname)s %(name)s %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    formatter: logging.Formatter = (
+        _JsonFormatter()
+        if json_format
+        else _UtcFormatter(
+            fmt="%(asctime)s %(levelname)s %(name)s %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%SZ",
+        )
     )
 
     stream_handler = logging.StreamHandler(sys.stdout)

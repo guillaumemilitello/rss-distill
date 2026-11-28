@@ -271,6 +271,57 @@ class LoggingConfig(ConfigModel):
     ring_buffer_size: int = Field(default=500, ge=50, le=5000)
 
 
+class ServicesConfig(ConfigModel):
+    """Loopback gRPC microservice addresses and timeouts."""
+
+    host: str = "127.0.0.1"
+    fetch_port: int = Field(default=50051, ge=1, le=65535)
+    extract_port: int = Field(default=50052, ge=1, le=65535)
+    rank_port: int = Field(default=50053, ge=1, le=65535)
+    compress_port: int = Field(default=50054, ge=1, le=65535)
+    rpc_timeout_seconds: int = Field(default=300, ge=5)
+    log_dir: str = "logs"
+
+    def address_for(self, stage: str) -> str:
+        """Return host:port for a given pipeline stage."""
+        ports = {
+            "fetch": self.fetch_port,
+            "extract": self.extract_port,
+            "rank": self.rank_port,
+            "compress": self.compress_port,
+        }
+        if stage not in ports:
+            raise ValueError(f"Unknown gRPC stage '{stage}'")
+        return f"{self.host}:{ports[stage]}"
+
+
+class ScheduledJobConfig(ConfigModel):
+    """Single configurable scheduled job triggering ordered gRPC stages."""
+
+    name: str
+    interval_minutes: int = Field(ge=1)
+    stages: list[Literal["fetch", "extract", "rank", "compress"]]
+    accounts: list[str] = Field(default_factory=lambda: ["default"])
+    enabled: bool = True
+
+    @field_validator("stages")
+    @classmethod
+    def validate_stages_non_empty(
+        cls, value: list[Literal["fetch", "extract", "rank", "compress"]]
+    ) -> list[Literal["fetch", "extract", "rank", "compress"]]:
+        """Ensure a scheduled job has at least one stage."""
+        if not value:
+            raise ValueError("scheduler.jobs[].stages must not be empty")
+        return value
+
+
+class SchedulerConfig(ConfigModel):
+    """Config-driven gRPC job schedule."""
+
+    poll_seconds: int = Field(default=15, ge=1, le=300)
+    jobs: list[ScheduledJobConfig] = Field(default_factory=list)
+
+
 class AppConfig(BaseSettings):
     """Top-level application configuration."""
 
@@ -289,6 +340,8 @@ class AppConfig(BaseSettings):
     ranking: RankingConfig = Field(default_factory=RankingConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    services: ServicesConfig = Field(default_factory=ServicesConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     feeds: list[FeedConfig] = Field(default_factory=list)
 
     @classmethod

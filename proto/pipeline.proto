@@ -1,0 +1,34 @@
+syntax = "proto3";
+package less_news.v2;
+
+service StageService {
+  rpc RunStage (RunStageRequest) returns (RunStageResponse);
+  rpc GetVersion (VersionRequest) returns (VersionResponse);
+}
+
+message RunStageRequest {
+  string request_id = 1;
+  string account_slug = 2;
+  string trigger = 3;
+  string target_date = 4;
+}
+
+message RunStageResponse {
+  bool ok = 1;
+  string stage = 2;
+  string status = 3;
+  string message = 4;
+  int32 exit_code = 5;
+  string request_id = 6;
+  int64 account_id = 7;
+  string git_sha = 8;
+  string metrics_json = 9;
+}
+
+message VersionRequest {}
+
+message VersionResponse {
+  string service = 1;
+  string git_sha = 2;
+  string package_version = 3;
+}

@@ -1,4 +1,4 @@
-# `read_less_news` — Scope, Configuration & Milestones
+# `rss-distill` — Scope, Configuration & Milestones
 
 ## 1. Scope
 
@@ -11,18 +11,18 @@
 - Every pipeline block behind a port (Protocol), with swappable adapters (see [architecture §2](architecture.md#2-ports--adapters)).
 
 ### Out of scope (v1)
-Email/SMTP · multiple users/auth systems · per-story read/star tracking · headless browsers or paywall bypass · JS frontends · real-time alerts · non-Gemini LLM adapters (the port is ready, but adding another provider is a later decision; see [PLAN.md](../PLAN.md)).
+Email/SMTP · multiple users/auth systems · per-story star tracking · headless browsers or paywall bypass · JS frontends · real-time alerts · non-Gemini LLM adapters (the port is ready, but adding another provider is a later decision; see [PLAN.md](../PLAN.md)).
 
 ---
 
 ## 2. Configuration
 
-Secrets live in `.env`. Everything else lives in `config/config.yaml`. Any YAML value can be overridden by an env var (`LESS_NEWS__LLM__PRIMARY__MODEL=...`, using pydantic-settings nested delimiter `__`).
+Secrets live in `.env`. Everything else lives in `config/config.yaml`. Any YAML value can be overridden by an env var (`RSS_DISTILL__LLM__PRIMARY__MODEL=...`, using pydantic-settings nested delimiter `__`).
 
 ### 2.1 `.env`
 ```ini
 GEMINI_API_KEY=""                    # read by the gemini provider (api_key_env below)
-LESS_NEWS_TOKEN=""                   # required if server.host is not loopback
+RSS_DISTILL_TOKEN=""                   # required if server.host is not loopback
 ```
 
 ### 2.2 `config/config.yaml`
@@ -30,10 +30,10 @@ LESS_NEWS_TOKEN=""                   # required if server.host is not loopback
 server:
   host: "127.0.0.1"
   port: 8080
-  db_path: "data/less_news.db"
+  db_path: "data/rss_distill.db"
 
 reader:
-  title: "Less News"
+  title: "RSS Distill"
   output_language: "en"
   refresh_interval_minutes: 30        # 0 = manual only
   bootstrap_items_per_feed: 3
@@ -42,6 +42,7 @@ reader:
   max_batches_per_run: 2
   max_chars_per_article: 6000
   min_words: 120
+  on_demand_processing: true           # true = scheduled/refresh runs fetch only; extract & compress on demand
 
 llm:
   enabled: true                        # false → passthrough only
@@ -51,14 +52,14 @@ llm:
   models:
     fast:
       provider: "gemini"               # key in container.LLM_PROVIDERS
-      model: "gemini-3.8-flash"        # verify exact API id with `less-news llm-check`
+      model: "gemini-3.8-flash"        # verify exact API id with `rss-distill llm-check`
       api_key_env: "GEMINI_API_KEY"
       temperature: 0.1
       max_output_tokens: 4096
       timeout_seconds: 60
     strong:
       provider: "gemini"
-      model: "gemini-4-hydrogen"       # verify exact API id with `less-news llm-check`
+      model: "gemini-4-hydrogen"       # verify exact API id with `rss-distill llm-check`
       api_key_env: "GEMINI_API_KEY"
       temperature: 0.2
       max_output_tokens: 8192
@@ -71,7 +72,7 @@ llm:
 
   retry_attempts: 3
   daily_input_token_budget: 500000     # Shared BudgetGuard across all models; 0 = unlimited
-  pricing_per_million:                 # optional, for per-model cost breakdown in `less-news status`
+  pricing_per_million:                 # optional, for per-model cost breakdown in `rss-distill status`
     "gemini-3.8-flash":  { input: 0.0, output: 0.0 }
     "gemini-4-hydrogen": { input: 0.0, output: 0.0 }
 
@@ -117,20 +118,20 @@ Validation (at startup, fails fast with a readable message):
 | Daily LLM spend | Capped by `daily_input_token_budget` |
 | Test coverage | ≥ 90 % lines. 100 % on `core/compression` validation and `core/canonical`. |
 
-**Token math (provider-independent):** one full batch ≈ 25 articles × ~1,500 tokens ≈ **40k input + ~3k output tokens**. Runs with nothing new make **no** LLM call. At a 6h interval: ≤ ~160k input tokens/day worst case. `less-news status` converts tokens to cost using `pricing_per_million`. No prices are hard-coded, because they change.
+**Token math (provider-independent):** one full batch ≈ 25 articles × ~1,500 tokens ≈ **40k input + ~3k output tokens**. Runs with nothing new make **no** LLM call. At a 6h interval: ≤ ~160k input tokens/day worst case. `rss-distill status` converts tokens to cost using `pricing_per_million`. No prices are hard-coded, because they change.
 
 ---
 
 ## 4. CLI
 | Command | Purpose |
 | :--- | :--- |
-| `less-news serve` | Web UI + scheduler (single process, 1 worker). |
-| `less-news run-once` | One pipeline run (cron/debug). Exits non-zero on `failed`. |
-| `less-news check-feeds` | Fetch and parse every feed. Prints status. Does not write to the DB. |
-| `less-news llm-check` | **Live**: sends a tiny structured request to the primary and fallback models. Prints model id, latency, and whether structured output works. Use it to validate model ids after a config change. |
-| `less-news status` | Last runs, feed health, article counts, tokens/cost today. |
-| `less-news preview --fixtures DIR [--provider fake\|gemini]` | Renders an Issue from fixture articles to an HTML file. Used for prompt/template work. |
-| `less-news prune --days 30` | Nulls old article text and keeps rows and hashes. |
+| `rss-distill serve` | Web UI + scheduler (single process, 1 worker). |
+| `rss-distill run-once` | One pipeline run (cron/debug). Exits non-zero on `failed`. |
+| `rss-distill check-feeds` | Fetch and parse every feed. Prints status. Does not write to the DB. |
+| `rss-distill llm-check` | **Live**: sends a tiny structured request to the primary and fallback models. Prints model id, latency, and whether structured output works. Use it to validate model ids after a config change. |
+| `rss-distill status` | Last runs, feed health, article counts, tokens/cost today. |
+| `rss-distill preview --fixtures DIR [--provider fake\|gemini]` | Renders an Issue from fixture articles to an HTML file. Used for prompt/template work. |
+| `rss-distill prune --days 30` | Nulls old article text and keeps rows and hashes. |
 
 ---
 
@@ -157,7 +158,7 @@ Every milestone ends with the **verification gate** ([CONTRIBUTING §1](../CONTR
 - **Acceptance** (integration through the container with fake HTTP, real SQLite, real Jinja): run 1 creates an Issue. Run 2 on the same fixtures creates **no** Issue. A failing feed doesn't abort the run. `/issues/{id}` renders and sets `opened_at`. `<script>` in a title is escaped. Dedupe groups and repeats are tested.
 
 ### M5 — Multi-Model LLM Layer & Orchestration
-- `core/compression.py` (`SinglePassCompressor`, `MultiStageCompressor`, prompts, `TriageOutput` & `CompressionOutput` validation, bisect), `adapters/llm_fake.py`, `adapters/llm_decorators.py` (`RetryingProvider`, `FallbackChainProvider`, `BudgetGuardProvider`, `ConfigModelRouter`), `adapters/llm_gemini.py` (`google-genai`, structured output), `less-news llm-check`.
+- `core/compression.py` (`SinglePassCompressor`, `MultiStageCompressor`, prompts, `TriageOutput` & `CompressionOutput` validation, bisect), `adapters/llm_fake.py`, `adapters/llm_decorators.py` (`RetryingProvider`, `FallbackChainProvider`, `BudgetGuardProvider`, `ConfigModelRouter`), `adapters/llm_gemini.py` (`google-genai`, structured output), `rss-distill llm-check`.
 - **Acceptance**:
   - The `LLMProvider` contract passes on `FakeLLMProvider` and on `GeminiProvider` with a **stubbed SDK client** (injected; no network). SDK exceptions map to port errors.
   - `ModelRouter` & Decorator unit tests: `triage` routes to `fast` (escalating to `strong` on `LLMOutputError`), `compress` routes to `strong` (falling back to `fast` on rate-limit/unavailable), shared daily token budget refusal.
@@ -172,7 +173,7 @@ Every milestone ends with the **verification gate** ([CONTRIBUTING §1](../CONTR
 
 ### M7 — Packaging
 - Multi-stage `Dockerfile` (python 3.12-slim + uv), `docker-compose.yml` (volume `./data`, read-only `./config`, port `127.0.0.1:8080:8080`), and a finished README.
-- **Acceptance**: `docker compose up` serves the UI. `docker compose run app less-news run-once` succeeds in passthrough mode.
+- **Acceptance**: `docker compose up` serves the UI. `docker compose run app rss-distill run-once` succeeds in passthrough mode.
 
 ---
 
@@ -188,7 +189,7 @@ Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC
 ### v2-M2 — Python Microservice Template, `.proto` Contracts & Commit-Hash Versioning
 - Shared service runner template: `SIGTERM`/`SIGINT` graceful shutdown, per-service rotating JSON logs (`service`, `git_sha`, `request_id`, `account_id`), gRPC metadata interceptor, `grpc.health.v1`, and `GetVersion()`.
 - `.proto` contracts and generated stubs for `fetch`, `extract`, `rank`, and `compress`.
-- Console entrypoints in `pyproject.toml` (`less-news-fetch`, `less-news-extract`, `less-news-rank`, `less-news-compress`, `less-news-scheduler`, `less-news-web`).
+- Console entrypoints in `pyproject.toml` (`rss-distill-fetch`, `rss-distill-extract`, `rss-distill-rank`, `rss-distill-compress`, `rss-distill-scheduler`, `rss-distill-web`).
 
 ### v2-M3 — Config-Driven `scheduler-svc` & All-in-One Synology Docker Image
 - Config-driven `scheduler.jobs` in `config.yaml` (e.g. `["fetch", "extract"]` every 30m, `["rank", "compress"]` every 6h).

@@ -1,4 +1,4 @@
-# read_less_news
+# rss-distill
 
 > **Read less noise. Understand what matters.**
 > A single-user, self-hosted RSS reader. It fetches your feeds on a schedule, remembers everything it has already shown you, and uses Gemini to compress only *new* articles into short HTML **Issues**.
@@ -16,9 +16,9 @@
 uv sync --all-extras
 Copy-Item .env.example .env                           # set GEMINI_API_KEY (optional)
 Copy-Item config/config.example.yaml config/config.yaml
-uv run less-news llm-check                            # verify configured models
-uv run less-news check-feeds
-uv run less-news serve                                # UI + scheduler
+uv run rss-distill llm-check                            # verify configured models
+uv run rss-distill check-feeds
+uv run rss-distill serve                                # UI + scheduler
 ```
 Other commands: `run-once`, `status`, `preview`, `prune` (see [docs/project.md §4](docs/project.md)).
 
@@ -42,11 +42,12 @@ flowchart LR
 | :--- | :--- |
 | [docs/project.md](docs/project.md) | Scope, configuration, budget, CLI, milestones |
 | [docs/architecture.md](docs/architecture.md) | Modules, pipeline rules, AI contract, data model, UI |
+| [docs/deployment.md](docs/deployment.md) | Local `dev` vs Synology NAS `prd` deployment, migration, and release workflow |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Coding standards, testing, verification gate |
 | [AGENTS.md](AGENTS.md) | Entry point for AI coding agents |
 | [PLAN.md](PLAN.md) | Review log & decision record |
 
 ## Development
 ```powershell
-uv run ruff check . ; uv run mypy src tests ; uv run pytest --cov=less_news
+uv run ruff check . ; uv run mypy src tests ; uv run pytest --cov=rss_distill
 ```

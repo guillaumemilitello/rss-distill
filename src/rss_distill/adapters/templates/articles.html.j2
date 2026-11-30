@@ -1,0 +1,561 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = false %}
+{% set active_tab = "articles" %}
+{% block title %}Articles — {{ site_title }}{% endblock %}
+
+{% block content %}
+  <div class="container-wide">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+      <div>
+        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+          <h1 style="margin:0;">Articles Explorer</h1>
+          <span id="total-unread-badge" class="badge {% if total_unread_count > 0 %}badge-new{% else %}badge-idle{% endif %}">{{ total_unread_count }} new</span>
+        </div>
+        <p class="meta" style="margin:0.2rem 0 0;">Filter by UTC date &amp; time, expand a feed to lazy-load its articles, and expand any article to inspect all fields.</p>
+      </div>
+      <div>
+        <button type="button" id="mark-all-read-btn" class="btn-primary" {% if total_unread_count == 0 %}disabled{% endif %}>Mark all as read</button>
+      </div>
+    </div>
+
+    <section class="card">
+      <form method="get" action="/articles" id="articles-filter-form">
+        <div class="form-grid">
+          <div class="field">
+            <label>From (UTC)
+              <input type="datetime-local" name="from_ts" value="{{ from_ts.strftime('%Y-%m-%dT%H:%M') if from_ts else '' }}">
+            </label>
+          </div>
+          <div class="field">
+            <label>To (UTC)
+              <input type="datetime-local" name="to_ts" value="{{ to_ts.strftime('%Y-%m-%dT%H:%M') if to_ts else '' }}">
+            </label>
+          </div>
+        </div>
+        <div class="inline-actions" style="margin-top:0;">
+          <button type="submit" class="btn-primary">Apply Filter</button>
+          <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.88rem; font-weight:600; cursor:pointer; margin:0 0.4rem;">
+            <input type="checkbox" name="only_unread" value="1" {% if only_unread %}checked{% endif %} onchange="this.form.submit()">
+            Unread only
+          </label>
+          {% set unread_q = '&only_unread=1' if only_unread else '' %}
+          <a href="/articles{% if only_unread %}?only_unread=1{% endif %}" class="btn">Clear</a>
+          <a href="/articles?preset=today{{ unread_q }}" class="btn">Today</a>
+          <a href="/articles?preset=24h{{ unread_q }}" class="btn">Last 24h</a>
+          <a href="/articles?preset=7d{{ unread_q }}" class="btn">Last 7d</a>
+          <a href="/articles?preset=all{{ unread_q }}" class="btn">All</a>
+        </div>
+      </form>
+    </section>
+
+    {% if feed_summaries %}
+      {% for fs in feed_summaries %}
+        <details class="category-section feed-lazy"
+                 data-feed-id="{{ fs.feed.id }}"
+                 data-from-ts="{{ from_ts.isoformat() if from_ts else '' }}"
+                 data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}"
+                 data-only-unread="{{ '1' if only_unread else '0' }}">
+          <summary class="category-summary">
+            <span class="category-title">
+              <span class="category-chevron"></span>
+              {{ fs.feed.name }}
+              <span class="badge badge-idle">{{ fs.feed.category }}</span>
+            </span>
+            <span class="meta" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
+              <span class="badge {% if fs.unread_count > 0 %}badge-new{% else %}badge-idle{% endif %} feed-unread-badge">{{ fs.unread_count }} new</span>
+              <span class="badge badge-running">{{ fs.article_count }} articles</span>
+              <span class="badge badge-pending">{{ fs.extracted_count }} extracted</span>
+              <span class="badge badge-done">{{ fs.compressed_count }} compressed</span>
+              <button type="button" class="btn-sm feed-mark-read-btn" data-feed-id="{{ fs.feed.id }}" {% if fs.unread_count == 0 %}disabled{% endif %}>Mark all read</button>
+            </span>
+          </summary>
+          <div class="category-body feed-articles-body">
+            <p class="meta">Expand to load articles…</p>
+          </div>
+        </details>
+      {% endfor %}
+    {% else %}
+      <div class="card">
+        <p class="meta" style="margin:0;">No feeds or articles found for the selected time range.</p>
+      </div>
+    {% endif %}
+  </div>
+
+  <script>
+    (function () {
+      const PAGE_SIZE = 50;
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function renderFieldBox(label, value) {
+        const box = el("div", "metric-box");
+        box.appendChild(el("div", "metric-label", label));
+        const val = el("div", "meta", value === null || value === undefined || value === "" ? "—" : String(value));
+        val.style.wordBreak = "break-word";
+        val.style.color = "var(--fg)";
+        val.style.marginTop = "0.15rem";
+        box.appendChild(val);
+        return box;
+      }
+
+      function renderTextBlock(title, content) {
+        const wrap = el("div", "dropdown-box");
+        wrap.style.marginTop = "0.55rem";
+        const heading = el("div", "metric-label", title);
+        heading.style.marginBottom = "0.3rem";
+        wrap.appendChild(heading);
+        const body = el("div", null, content ? content : "—");
+        body.style.whiteSpace = "pre-wrap";
+        body.style.fontSize = "0.88rem";
+        wrap.appendChild(body);
+        return wrap;
+      }
+
+      function updateCardHeader(detailsEl, art) {
+        const right = detailsEl.querySelector(".article-badges");
+        if (right) {
+          if (art.extracted_text && !right.querySelector(".badge-extracted")) {
+            right.appendChild(el("span", "badge badge-pending badge-extracted", "Extracted"));
+          }
+          if (art.compressed_text && !right.querySelector(".badge-compressed")) {
+            right.appendChild(el("span", "badge badge-done badge-compressed", "Compressed"));
+          }
+        }
+        const left = detailsEl.querySelector(".article-title-left");
+        if (left && art.has_image && !left.querySelector(".article-thumb")) {
+          const thumb = el("img", "article-thumb");
+          thumb.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          thumb.addEventListener("error", () => thumb.remove());
+          left.insertBefore(thumb, left.firstChild);
+        }
+      }
+
+      async function triggerArticleAction(detailsEl, action, statusEl, buttons) {
+        buttons.forEach((b) => { b.disabled = true; });
+        statusEl.textContent = action === "compress" ? "Extracting & compressing…" : "Extracting…";
+        try {
+          const resp = await fetch(
+            `/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}/${action}`,
+            { method: "POST" },
+          );
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const art = await resp.json();
+          updateCardHeader(detailsEl, art);
+          renderArticleDetail(detailsEl, art);
+        } catch (err) {
+          statusEl.textContent = `Failed: ${err.message}`;
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      }
+
+      function renderArticleDetail(detailsEl, art) {
+        const body = detailsEl.querySelector(".article-detail-body");
+        body.textContent = "";
+
+        if (!art.extracted_text || !art.compressed_text) {
+          const actions = el("div", "inline-actions");
+          actions.style.marginTop = "0";
+          actions.style.marginBottom = "0.75rem";
+          const statusEl = el("span", "meta", "");
+          const buttons = [];
+
+          if (!art.compressed_text) {
+            const compBtn = el("button", "btn-primary", "Extract & Compress");
+            compBtn.type = "button";
+            buttons.push(compBtn);
+            compBtn.addEventListener("click", () =>
+              triggerArticleAction(detailsEl, "compress", statusEl, buttons),
+            );
+            actions.appendChild(compBtn);
+          }
+          if (!art.extracted_text) {
+            const extBtn = el("button", null, "Extract Only");
+            extBtn.type = "button";
+            buttons.push(extBtn);
+            extBtn.addEventListener("click", () =>
+              triggerArticleAction(detailsEl, "extract", statusEl, buttons),
+            );
+            actions.appendChild(extBtn);
+          }
+          actions.appendChild(statusEl);
+          body.appendChild(actions);
+        }
+
+        if (art.has_image) {
+          const hero = el("img", "article-hero-img");
+          hero.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
+          hero.alt = art.title || "";
+          hero.loading = "lazy";
+          hero.addEventListener("error", () => hero.remove());
+          body.appendChild(hero);
+        }
+
+        const grid = el("div", "metrics-grid");
+        grid.appendChild(renderFieldBox("ID", art.id));
+        grid.appendChild(renderFieldBox("UUID", art.uuid));
+        grid.appendChild(renderFieldBox("GUID", art.guid));
+        grid.appendChild(renderFieldBox("Status", art.status));
+        grid.appendChild(renderFieldBox("Ignore Reason", art.ignore_reason));
+        grid.appendChild(renderFieldBox("Attempts", art.attempts));
+        grid.appendChild(renderFieldBox("Published At", art.published_at));
+        grid.appendChild(renderFieldBox("Discovered At", art.discovered_at));
+        grid.appendChild(renderFieldBox("Read At", art.read_at));
+        grid.appendChild(renderFieldBox("Extraction Method", art.extraction_method));
+        grid.appendChild(renderFieldBox("Compressed At", art.compressed_at));
+        grid.appendChild(renderFieldBox("Compression Provider", art.compression_provider));
+        grid.appendChild(renderFieldBox("Compression Model", art.compression_model));
+        grid.appendChild(
+          renderFieldBox(
+            "Tokens (In / Out)",
+            `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`,
+          )
+        );
+        const costLabel =
+          art.compression_cost_usd === null || art.compression_cost_usd === undefined
+            ? "—"
+            : `$${Number(art.compression_cost_usd).toFixed(6)}`;
+        grid.appendChild(renderFieldBox("Estimated Cost", costLabel));
+        grid.appendChild(renderFieldBox("URL Hash", art.url_hash));
+        grid.appendChild(renderFieldBox("Canonical URL", art.canonical_url));
+        grid.appendChild(renderFieldBox("Image URL", art.image_url));
+        grid.appendChild(renderFieldBox("Issue ID", art.issue_id));
+        grid.appendChild(renderFieldBox("Story ID", art.story_id));
+        body.appendChild(grid);
+
+        let parsedComp = null;
+        if (art.compressed_text && art.compressed_text.trim().startsWith("{")) {
+          try {
+            const obj = JSON.parse(art.compressed_text);
+            if (obj && (typeof obj.tldr === "string" || Array.isArray(obj.key_points))) {
+              parsedComp = obj;
+            }
+          } catch (_e) {
+            parsedComp = null;
+          }
+        }
+        if (parsedComp) {
+          body.appendChild(renderTextBlock("TL;DR", parsedComp.tldr || ""));
+          const kpWrap = el("div", "dropdown-box");
+          kpWrap.style.marginTop = "0.55rem";
+          const kpHeading = el("div", "metric-label", "Key Takeaways");
+          kpHeading.style.marginBottom = "0.3rem";
+          kpWrap.appendChild(kpHeading);
+          const ul = document.createElement("ul");
+          ul.style.margin = "0.2rem 0 0 1.15rem";
+          ul.style.padding = "0";
+          ul.style.fontSize = "0.88rem";
+          (parsedComp.key_points || []).forEach((pt) => {
+            const li = document.createElement("li");
+            li.textContent = String(pt);
+            li.style.marginBottom = "0.25rem";
+            ul.appendChild(li);
+          });
+          kpWrap.appendChild(ul);
+          body.appendChild(kpWrap);
+        } else {
+          body.appendChild(renderTextBlock("Compressed Text", art.compressed_text));
+        }
+        body.appendChild(renderTextBlock("Extracted Text", art.extracted_text));
+        body.appendChild(renderTextBlock("RSS Text (Default)", art.rss_text));
+      }
+
+      async function loadArticleDetail(detailsEl) {
+        if (detailsEl.dataset.loaded === "1" || detailsEl.dataset.loading === "1") return;
+        detailsEl.dataset.loading = "1";
+        const body = detailsEl.querySelector(".article-detail-body");
+        body.textContent = "Loading article details…";
+        try {
+          const resp = await fetch(`/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const art = await resp.json();
+          renderArticleDetail(detailsEl, art);
+          detailsEl.dataset.loaded = "1";
+        } catch (err) {
+          body.textContent = `Failed to load article: ${err.message}`;
+        } finally {
+          detailsEl.dataset.loading = "0";
+        }
+      }
+
+      function updateGlobalUnreadBadges(filteredUnread, totalUnread) {
+        const pageBadge = document.getElementById("total-unread-badge");
+        if (pageBadge) {
+          pageBadge.textContent = `${filteredUnread} new`;
+          pageBadge.className = `badge ${filteredUnread > 0 ? "badge-new" : "badge-idle"}`;
+        }
+        const markAllBtn = document.getElementById("mark-all-read-btn");
+        if (markAllBtn) {
+          markAllBtn.disabled = filteredUnread === 0;
+        }
+        const navBadge = document.getElementById("nav-unread-badge");
+        if (navBadge && totalUnread !== undefined && totalUnread !== null) {
+          navBadge.textContent = String(totalUnread);
+          navBadge.style.display = totalUnread > 0 ? "inline-flex" : "none";
+        }
+      }
+
+      function updateFeedUnreadBadge(feedEl, feedUnread) {
+        if (!feedEl) return;
+        const badge = feedEl.querySelector(".feed-unread-badge");
+        if (badge) {
+          badge.textContent = `${feedUnread} new`;
+          badge.className = `badge ${feedUnread > 0 ? "badge-new" : "badge-idle"} feed-unread-badge`;
+        }
+        const btn = feedEl.querySelector(".feed-mark-read-btn");
+        if (btn) {
+          btn.disabled = feedUnread === 0;
+        }
+      }
+
+      function applyCardReadState(card, isRead) {
+        card.dataset.isRead = isRead ? "1" : "0";
+        card.classList.toggle("article-read", isRead);
+        const badges = card.querySelector(".article-badges");
+        if (badges) {
+          const existingRead = badges.querySelector(".badge-read-state");
+          if (isRead && !existingRead) {
+            const readBadge = el("span", "badge badge-idle badge-read-state", "Read");
+            const btn = badges.querySelector(".article-read-btn");
+            if (btn) badges.insertBefore(readBadge, btn);
+            else badges.appendChild(readBadge);
+          } else if (!isRead && existingRead) {
+            existingRead.remove();
+          }
+          const btn = badges.querySelector(".article-read-btn");
+          if (btn) {
+            btn.textContent = isRead ? "Mark unread" : "Mark as read";
+          }
+        }
+      }
+
+      async function toggleArticleRead(card, btn) {
+        const currentlyRead = card.dataset.isRead === "1";
+        const nextRead = !currentlyRead;
+        const feedEl = card.closest("details.feed-lazy");
+        btn.disabled = true;
+        try {
+          const resp = await fetch(`/api/articles/${encodeURIComponent(card.dataset.articleId)}/read`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              read: nextRead,
+              from_ts: feedEl ? feedEl.dataset.fromTs || null : null,
+              to_ts: feedEl ? feedEl.dataset.toTs || null : null,
+            }),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          updateFeedUnreadBadge(feedEl, data.feed_unread_count);
+          updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
+          if (feedEl && feedEl.dataset.onlyUnread === "1" && nextRead) {
+            card.remove();
+          } else {
+            applyCardReadState(card, nextRead);
+            if (card.dataset.loaded === "1") {
+              renderArticleDetail(card, data.article);
+            }
+          }
+        } catch (_err) {
+          btn.disabled = false;
+          return;
+        }
+        btn.disabled = false;
+      }
+
+      function buildArticleCard(item) {
+        const isRead = Boolean(item.is_read || item.read_at);
+        const card = el("details", `card article-lazy${isRead ? " article-read" : ""}`);
+        card.style.marginBottom = "0.65rem";
+        card.dataset.articleId = item.id;
+        card.dataset.isRead = isRead ? "1" : "0";
+
+        const summary = el("summary");
+        summary.style.cursor = "pointer";
+        summary.style.display = "flex";
+        summary.style.justifyContent = "space-between";
+        summary.style.alignItems = "center";
+        summary.style.flexWrap = "wrap";
+        summary.style.gap = "0.4rem";
+
+        const left = el("span", "article-title-left");
+        left.style.fontWeight = "600";
+        left.style.display = "inline-flex";
+        left.style.alignItems = "center";
+        left.style.gap = "0.55rem";
+        if (item.has_image) {
+          const thumb = el("img", "article-thumb");
+          thumb.src = `/api/articles/${encodeURIComponent(item.id)}/image`;
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          thumb.addEventListener("error", () => thumb.remove());
+          left.appendChild(thumb);
+        }
+        const link = el("a", null, item.title);
+        link.href = item.canonical_url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.addEventListener("click", (e) => e.stopPropagation());
+        left.appendChild(link);
+
+        const right = el("span", "meta article-badges");
+        right.style.display = "inline-flex";
+        right.style.gap = "0.35rem";
+        right.style.alignItems = "center";
+        right.style.flexWrap = "wrap";
+        right.appendChild(el("span", null, (item.published_at || item.discovered_at || "").slice(0, 16).replace("T", " ") + " UTC"));
+        right.appendChild(el("span", `badge ${item.status === "ignored" ? "badge-warning" : "badge-idle"}`, item.status));
+        if (item.has_extracted) right.appendChild(el("span", "badge badge-pending badge-extracted", "Extracted"));
+        if (item.has_compressed) right.appendChild(el("span", "badge badge-done badge-compressed", "Compressed"));
+        if (isRead) right.appendChild(el("span", "badge badge-idle badge-read-state", "Read"));
+
+        const readBtn = el("button", "btn-sm article-read-btn", isRead ? "Mark unread" : "Mark as read");
+        readBtn.type = "button";
+        readBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleArticleRead(card, readBtn);
+        });
+        right.appendChild(readBtn);
+
+        summary.appendChild(left);
+        summary.appendChild(right);
+        card.appendChild(summary);
+
+        const body = el("div", "article-detail-body");
+        body.style.marginTop = "0.75rem";
+        body.style.paddingTop = "0.65rem";
+        body.style.borderTop = "1px solid var(--border)";
+        body.textContent = "Expand to load full article data…";
+        card.appendChild(body);
+
+        card.addEventListener("toggle", () => {
+          if (card.open) loadArticleDetail(card);
+        });
+        return card;
+      }
+
+      async function loadFeedArticles(feedDetails, offset) {
+        const body = feedDetails.querySelector(".feed-articles-body");
+        const feedId = feedDetails.dataset.feedId;
+        const fromTs = feedDetails.dataset.fromTs || "";
+        const toTs = feedDetails.dataset.toTs || "";
+        if (offset === 0) {
+          body.textContent = "Loading articles…";
+        }
+        const params = new URLSearchParams({
+          feed_id: feedId,
+          offset: String(offset),
+          limit: String(PAGE_SIZE),
+        });
+        if (fromTs) params.set("from_ts", fromTs);
+        if (toTs) params.set("to_ts", toTs);
+        if (feedDetails.dataset.onlyUnread === "1") params.set("only_unread", "true");
+        try {
+          const resp = await fetch(`/api/articles?${params.toString()}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (offset === 0) body.textContent = "";
+          const existingBtn = body.querySelector(".load-more-btn");
+          if (existingBtn) existingBtn.remove();
+
+          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
+            body.appendChild(el("p", "meta", "No articles in this feed for the selected range."));
+            feedDetails.dataset.loaded = "1";
+            return;
+          }
+          for (const item of data.articles) {
+            body.appendChild(buildArticleCard(item));
+          }
+          if (data.has_more) {
+            const moreBtn = el("button", "load-more-btn", "Load more articles");
+            moreBtn.type = "button";
+            moreBtn.addEventListener("click", () => loadFeedArticles(feedDetails, offset + PAGE_SIZE));
+            body.appendChild(moreBtn);
+          }
+          feedDetails.dataset.loaded = "1";
+        } catch (err) {
+          if (offset === 0) body.textContent = `Failed to load articles: ${err.message}`;
+        }
+      }
+
+      document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
+        feedEl.addEventListener("toggle", () => {
+          if (feedEl.open && feedEl.dataset.loaded !== "1") {
+            loadFeedArticles(feedEl, 0);
+          }
+        });
+        const feedMarkBtn = feedEl.querySelector(".feed-mark-read-btn");
+        if (feedMarkBtn) {
+          feedMarkBtn.addEventListener("click", async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            feedMarkBtn.disabled = true;
+            try {
+              const resp = await fetch("/api/articles/mark-read", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  feed_id: Number(feedEl.dataset.feedId),
+                  from_ts: feedEl.dataset.fromTs || null,
+                  to_ts: feedEl.dataset.toTs || null,
+                }),
+              });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              const data = await resp.json();
+              updateFeedUnreadBadge(feedEl, data.feed_unread_count ?? 0);
+              updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
+              if (feedEl.dataset.loaded === "1") {
+                if (feedEl.dataset.onlyUnread === "1") {
+                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => c.remove());
+                } else {
+                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
+                }
+              }
+            } catch (_err) {
+              feedMarkBtn.disabled = false;
+            }
+          });
+        }
+      });
+
+      const markAllBtn = document.getElementById("mark-all-read-btn");
+      if (markAllBtn) {
+        markAllBtn.addEventListener("click", async () => {
+          markAllBtn.disabled = true;
+          const firstFeed = document.querySelector("details.feed-lazy");
+          const fromTs = firstFeed ? firstFeed.dataset.fromTs || null : null;
+          const toTs = firstFeed ? firstFeed.dataset.toTs || null : null;
+          try {
+            const resp = await fetch("/api/articles/mark-read", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ from_ts: fromTs, to_ts: toTs }),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
+            document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
+              updateFeedUnreadBadge(feedEl, 0);
+              if (feedEl.dataset.loaded === "1") {
+                if (feedEl.dataset.onlyUnread === "1") {
+                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => c.remove());
+                } else {
+                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
+                }
+              }
+            });
+          } catch (_err) {
+            markAllBtn.disabled = false;
+          }
+        });
+      }
+    })();
+  </script>
+{% endblock %}

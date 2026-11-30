@@ -1,0 +1,1018 @@
+"""End-to-end and step-by-step pipeline orchestration."""
+
+import logging
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+from rss_distill.config import AppConfig, FeedConfig
+from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url
+from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
+from rss_distill.core.filters import classify_entry, is_after_target_day
+from rss_distill.core.images import fetch_article_image
+from rss_distill.core.ranking import TopicRanker
+from rss_distill.domain import (
+    Article,
+    CompressionContext,
+    Feed,
+    FeedEntry,
+    Issue,
+    NewArticle,
+    RankedBriefing,
+    Run,
+    RunStatus,
+    RunTrigger,
+    Story,
+)
+from rss_distill.ports import (
+    Clock,
+    Compressor,
+    ContentExtractor,
+    Deduplicator,
+    FeedParseError,
+    FeedParser,
+    HttpClient,
+    HttpError,
+    ImageProcessor,
+    LLMProvider,
+    Ranker,
+    Repository,
+)
+
+logger = logging.getLogger(__name__)
+_RUN_LOCK = threading.Lock()
+_ARTICLE_LOCKS_GUARD = threading.Lock()
+_ARTICLE_LOCKS: dict[int, threading.Lock] = {}
+
+
+def _get_article_lock(article_id: int) -> threading.Lock:
+    """Return a per-article lock to coalesce concurrent on-demand requests."""
+    with _ARTICLE_LOCKS_GUARD:
+        lock = _ARTICLE_LOCKS.get(article_id)
+        if lock is None:
+            lock = threading.Lock()
+            _ARTICLE_LOCKS[article_id] = lock
+        return lock
+
+
+def is_run_in_progress() -> bool:
+    """Return True if a pipeline run currently holds the run lock."""
+    return _RUN_LOCK.locked()
+
+
+def acquire_run_lock() -> bool:
+    """Try to acquire the single-flight pipeline lock without blocking."""
+    return _RUN_LOCK.acquire(blocking=False)
+
+
+def release_run_lock() -> None:
+    """Release the single-flight pipeline lock."""
+    _RUN_LOCK.release()
+
+
+def should_catch_up(repo: Repository, clock: Clock, interval_minutes: int) -> bool:
+    """Return True if the last successful run is missing or older than interval_minutes."""
+    if interval_minutes <= 0:
+        return False
+    last_run = repo.get_last_successful_run()
+    if last_run is None:
+        return True
+    ref_time = last_run.finished_at or last_run.started_at
+    return (clock.now() - ref_time) >= timedelta(minutes=interval_minutes)
+
+
+def _fetch_and_ingest_feed(
+    feed: Feed,
+    *,
+    run_id: int,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    feed_parser: FeedParser,
+    repo: Repository,
+) -> tuple[bool, int]:
+    now = clock.now()
+    headers: dict[str, str] = {}
+    if feed.etag:
+        headers["If-None-Match"] = feed.etag
+    if feed.last_modified:
+        headers["If-Modified-Since"] = feed.last_modified
+
+    try:
+        resp = http.get(feed.url, headers=headers or None)
+        if resp.status_code == 304:
+            logger.info("run_id=%d stage=fetch feed=%r status=304", run_id, feed.name)
+            repo.update_feed_fetch(
+                feed.id,
+                etag=feed.etag,
+                last_modified=feed.last_modified,
+                bootstrapped=feed.bootstrapped,
+                consecutive_failures=0,
+                last_error=None,
+                last_checked_at=now,
+            )
+            return True, 0
+        if resp.status_code >= 400:
+            raise HttpError(f"HTTP {resp.status_code} for {feed.url}")
+        parsed = feed_parser.parse(resp.body, resp.final_url)
+    except (HttpError, FeedParseError) as exc:
+        logger.warning(
+            "run_id=%d stage=fetch feed=%r url=%s error=%s", run_id, feed.name, feed.url, exc
+        )
+        repo.update_feed_fetch(
+            feed.id,
+            etag=feed.etag,
+            last_modified=feed.last_modified,
+            bootstrapped=feed.bootstrapped,
+            consecutive_failures=feed.consecutive_failures + 1,
+            last_error=str(exc),
+            last_checked_at=now,
+        )
+        return False, 0
+
+    feed_cfg_by_url = {f.url: f for f in config.feeds}
+    feed_cfg = feed_cfg_by_url.get(feed.url)
+    feed_keywords = feed_cfg.blocked_keywords if feed_cfg else []
+    all_keywords = [*config.filters.effective_never_keywords(), *feed_keywords]
+    all_regex = config.filters.effective_never_regex()
+
+    target_date = now.astimezone(UTC).date()
+    new_items: list[NewArticle] = []
+    skipped_future = 0
+    matched_day_idx = 0
+    for entry in parsed.entries:
+        if not entry.url:
+            continue
+        if is_after_target_day(entry.published_at, target_date):
+            skipped_future += 1
+            continue
+        canon = canonicalize_url(entry.url)
+        u_hash = hash_url(canon)
+        if repo.is_article_known(feed.id, entry.guid, u_hash):
+            continue
+        status, reason = classify_entry(
+            index=matched_day_idx,
+            bootstrapped=feed.bootstrapped,
+            bootstrap_items_per_feed=config.reader.bootstrap_items_per_feed,
+            published_at=entry.published_at,
+            discovered_at=now,
+            title=entry.title,
+            summary=entry.summary,
+            blocked_keywords=all_keywords,
+            blocked_regex=all_regex,
+        )
+        if reason != "too_old":
+            matched_day_idx += 1
+        new_items.append(
+            NewArticle(
+                feed_id=feed.id,
+                guid=entry.guid,
+                canonical_url=canon,
+                url_hash=u_hash,
+                uuid=article_uuid(canon),
+                title=entry.title,
+                summary=entry.summary,
+                rss_content=entry.content,
+                rss_text=entry.content or entry.summary,
+                image_url=entry.image_url,
+                published_at=entry.published_at,
+                discovered_at=now,
+                status=status,
+                ignore_reason=reason,
+            )
+        )
+
+    inserted = repo.insert_articles(new_items) if new_items else []
+    pending_count = sum(1 for a in inserted if a.status == "pending")
+    ignored_count = len(inserted) - pending_count
+    reason_counts: dict[str, int] = {}
+    for art in inserted:
+        pub = art.published_at.isoformat() if art.published_at else "none"
+        if art.status == "pending":
+            logger.info(
+                "run_id=%d stage=fetch_item article_id=%d feed=%r status=pending "
+                "published=%s guid=%r title=%r url=%s",
+                run_id,
+                art.id,
+                feed.name,
+                pub,
+                art.guid,
+                art.title,
+                art.canonical_url,
+            )
+        else:
+            reason_key = art.ignore_reason or "unknown"
+            reason_counts[reason_key] = reason_counts.get(reason_key, 0) + 1
+            logger.debug(
+                "run_id=%d stage=fetch_item article_id=%d feed=%r status=ignored "
+                "reason=%s published=%s guid=%r title=%r",
+                run_id,
+                art.id,
+                feed.name,
+                reason_key,
+                pub,
+                art.guid,
+                art.title,
+            )
+    reasons_str = " ".join(f"{k}={v}" for k, v in sorted(reason_counts.items()))
+    logger.info(
+        "run_id=%d stage=fetch feed=%r target_date=%s entries=%d new=%d "
+        "pending=%d ignored=%d%s skipped_after_day=%d",
+        run_id,
+        feed.name,
+        target_date.isoformat(),
+        len(parsed.entries),
+        len(inserted),
+        pending_count,
+        ignored_count,
+        f" ({reasons_str})" if reasons_str else "",
+        skipped_future,
+    )
+    repo.update_feed_fetch(
+        feed.id,
+        etag=resp.headers.get("etag", feed.etag),
+        last_modified=resp.headers.get("last-modified", feed.last_modified),
+        bootstrapped=True,
+        consecutive_failures=0,
+        last_error=None,
+        last_checked_at=now,
+    )
+    return True, len(inserted)
+
+
+def fetch_stage(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    feed_parser: FeedParser,
+    repo: Repository,
+    run_id: int = 0,
+) -> tuple[int, int, int]:
+    """Step 1: Fetch all due RSS/Atom feeds and persist new articles."""
+    now = clock.now()
+    feeds = [repo.upsert_feed(f.url, f.name, f.category) for f in config.feeds]
+    feeds_ok = 0
+    feeds_failed = 0
+    new_articles = 0
+    for feed_cfg, feed in zip(config.feeds, feeds, strict=True):
+        interval = (
+            feed_cfg.refresh_interval_minutes
+            if feed_cfg.refresh_interval_minutes is not None
+            else config.reader.refresh_interval_minutes
+        )
+        if (
+            interval > 0
+            and feed.last_checked_at is not None
+            and (now - feed.last_checked_at) < timedelta(minutes=interval)
+        ):
+            logger.info(
+                "run_id=%d stage=fetch feed=%r action=skip_not_due interval_minutes=%d",
+                run_id,
+                feed.name,
+                interval,
+            )
+            continue
+        ok, count = _fetch_and_ingest_feed(
+            feed,
+            run_id=run_id,
+            config=config,
+            clock=clock,
+            http=http,
+            feed_parser=feed_parser,
+            repo=repo,
+        )
+        if ok:
+            feeds_ok += 1
+        else:
+            feeds_failed += 1
+        new_articles += count
+    return feeds_ok, feeds_failed, new_articles
+
+
+def extract_stage(
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+    from_ts: datetime | None = None,
+    to_ts: datetime | None = None,
+    run_id: int = 0,
+    image_processor: ImageProcessor | None = None,
+) -> list[Article]:
+    """Step 2: Extract full article text for unextracted articles in [from_ts, to_ts]."""
+    max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
+    pending = repo.list_articles_in_range(
+        from_ts=from_ts,
+        to_ts=to_ts,
+        only_unextracted=True,
+        include_ignored=False,
+        limit=max_total,
+    )
+    logger.info(
+        "run_id=%d stage=extract pending=%d from_ts=%s to_ts=%s",
+        run_id,
+        len(pending),
+        from_ts.isoformat() if from_ts else None,
+        to_ts.isoformat() if to_ts else None,
+    )
+
+    full_rss_urls = {f.url for f in config.feeds if f.full_content_in_rss}
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    rss_only_feed_ids = {fid for fid, f in feeds_by_id.items() if f.url in full_rss_urls}
+
+    extracted: list[Article] = []
+    for art in pending:
+        feed_name = (
+            feeds_by_id[art.feed_id].name if art.feed_id in feeds_by_id else str(art.feed_id)
+        )
+        if art.extracted_text is not None:
+            logger.info(
+                "run_id=%d stage=extract article_id=%d feed=%r status=cached "
+                "method=%s chars=%d title=%r",
+                run_id,
+                art.id,
+                feed_name,
+                art.extraction_method,
+                len(art.extracted_text),
+                art.title,
+            )
+            extracted.append(art)
+            continue
+        skip_http = art.feed_id in rss_only_feed_ids
+        entry = FeedEntry(
+            guid=art.guid,
+            url="" if skip_http else art.canonical_url,
+            title=art.title,
+            summary=art.summary,
+            content=art.rss_content,
+            image_url=art.image_url,
+            published_at=art.published_at,
+        )
+        res = extractor.extract(entry, http)
+        resolved_image_url = res.image_url or art.image_url
+        logger.info(
+            "run_id=%d stage=extract article_id=%d feed=%r method=%s chars=%d "
+            "rss_only=%s guid=%r title=%r url=%s",
+            run_id,
+            art.id,
+            feed_name,
+            res.method,
+            len(res.text),
+            skip_http,
+            art.guid,
+            art.title,
+            art.canonical_url,
+        )
+        repo.update_article_extraction(
+            art.id,
+            extracted_text=res.text,
+            extraction_method=res.method,
+            attempts=art.attempts + 1,
+            image_url=resolved_image_url,
+        )
+        has_image = art.has_image
+        if config.extraction.fetch_images and resolved_image_url and not has_image:
+            fetched = fetch_article_image(
+                resolved_image_url,
+                http,
+                max_bytes=config.extraction.max_image_bytes,
+            )
+            if fetched is not None:
+                content_type, data = fetched
+                if image_processor is not None:
+                    content_type, data = image_processor.process(data, content_type)
+                repo.save_article_image(
+                    art.id,
+                    source_url=resolved_image_url,
+                    content_type=content_type,
+                    data=data,
+                )
+                has_image = True
+        extracted.append(
+            art.model_copy(
+                update={
+                    "extracted_text": res.text,
+                    "extraction_method": res.method,
+                    "attempts": art.attempts + 1,
+                    "image_url": resolved_image_url,
+                    "has_image": has_image,
+                }
+            )
+        )
+    return extracted
+
+
+def compress_articles_stage(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    from_ts: datetime | None = None,
+    to_ts: datetime | None = None,
+    run_id: int = 0,
+) -> tuple[list[Article], int]:
+    """Step 3: Compress each uncompressed article in [from_ts, to_ts] using per-feed settings."""
+    max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
+    candidates = repo.list_articles_in_range(
+        from_ts=from_ts,
+        to_ts=to_ts,
+        only_uncompressed=True,
+        include_ignored=False,
+        limit=max_total,
+    )
+    logger.info(
+        "run_id=%d stage=compress_articles candidates=%d from_ts=%s to_ts=%s",
+        run_id,
+        len(candidates),
+        from_ts.isoformat() if from_ts else None,
+        to_ts.isoformat() if to_ts else None,
+    )
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
+
+    compressed: list[Article] = []
+    total_input_tokens = 0
+    for art in candidates:
+        feed = feeds_by_id.get(art.feed_id)
+        feed_cfg = feed_cfg_by_url.get(feed.url) if feed else None
+        provider = (
+            provider_resolver(
+                feed_cfg.compress_provider if feed_cfg else None,
+                feed_cfg.compress_model if feed_cfg else None,
+            )
+            if provider_resolver is not None
+            else None
+        )
+        prompt = (
+            feed_cfg.compress_prompt
+            if feed_cfg and feed_cfg.compress_prompt
+            else config.llm.compress_system_prompt
+        )
+        comp_text, prov_name, model_name, in_tok, out_tok = compress_single_article(
+            art,
+            provider=provider,
+            system_prompt=prompt,
+            output_language=config.reader.output_language,
+            max_chars_per_article=config.llm.prompt_max_chars_per_article,
+        )
+        now = clock.now()
+        repo.update_article_compression(
+            art.id,
+            compressed_text=comp_text,
+            compressed_at=now,
+            provider=prov_name,
+            model=model_name,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+        )
+        total_input_tokens += in_tok
+        compressed.append(
+            art.model_copy(
+                update={
+                    "compressed_text": comp_text,
+                    "compressed_at": now,
+                    "compression_provider": prov_name,
+                    "compression_model": model_name,
+                    "compression_input_tokens": in_tok,
+                    "compression_output_tokens": out_tok,
+                }
+            )
+        )
+        logger.info(
+            "run_id=%d stage=compress_article article_id=%d uuid=%s "
+            "provider=%s model=%s tokens_in=%d",
+            run_id,
+            art.id,
+            art.uuid,
+            prov_name,
+            model_name,
+            in_tok,
+        )
+    return compressed, total_input_tokens
+
+
+def rank_stage(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    deduplicator: Deduplicator,
+    repo: Repository,
+    ranker: Ranker | None = None,
+    extracted: list[Article] | None = None,
+    run_id: int = 0,
+) -> tuple[RankedBriefing, list[Article], list[Article]]:
+    """Step 2b: Deduplicate, filter repeats, and rank topics per feed category."""
+    if extracted is None:
+        max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
+        extracted = repo.list_pending_articles(limit=max_total)
+
+    since = clock.now() - timedelta(hours=config.dedupe.recent_window_hours)
+    recent = repo.list_recent_delivered_articles(since)
+    dedupe_res = deduplicator.dedupe(extracted, recent)
+    logger.info(
+        "run_id=%d stage=dedupe candidates=%d groups=%d repeats=%d",
+        run_id,
+        len(extracted),
+        len(dedupe_res.groups),
+        len(dedupe_res.repeat_ids),
+    )
+    if dedupe_res.repeat_ids:
+        repo.mark_articles_ignored(dedupe_res.repeat_ids, "repeat")
+
+    repeat_set = set(dedupe_res.repeat_ids)
+    survivors = [a for a in extracted if a.id not in repeat_set][
+        : config.reader.max_articles_per_batch
+    ]
+    active_ranker = ranker or TopicRanker(
+        always_weight=config.ranking.always_weight,
+        coverage_weight=config.ranking.coverage_weight,
+        more_weight=config.ranking.more_weight,
+        less_weight=config.ranking.less_weight,
+        lead_score_threshold=config.ranking.lead_score_threshold,
+        always_regex=config.filters.always_regex,
+        more_regex=config.filters.effective_more_regex(),
+        less_regex=config.filters.less_regex,
+        never_regex=config.filters.effective_never_regex(),
+    )
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    briefing = active_ranker.rank(survivors, dedupe_res.groups, feeds_by_id)
+    if briefing.blocked_article_ids:
+        repo.mark_articles_ignored(briefing.blocked_article_ids, "blocked")
+        blocked_set = set(briefing.blocked_article_ids)
+        survivors = [a for a in survivors if a.id not in blocked_set]
+    for cat, topics in briefing.by_category.items():
+        logger.info(
+            "run_id=%d stage=rank category=%r topics=%d top_score=%.1f",
+            run_id,
+            cat,
+            len(topics),
+            topics[0].score if topics else 0.0,
+        )
+    return briefing, survivors, recent
+
+
+def compress_stage(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    deduplicator: Deduplicator,
+    compressor: Compressor,
+    repo: Repository,
+    run_id: int,
+    ranker: Ranker | None = None,
+    extracted: list[Article] | None = None,
+) -> tuple[Issue | None, int]:
+    """Step 3: Rank per category, compress newsletter sections, and commit Issue."""
+    briefing, survivors, recent = rank_stage(
+        config=config,
+        clock=clock,
+        deduplicator=deduplicator,
+        repo=repo,
+        ranker=ranker,
+        extracted=extracted,
+        run_id=run_id,
+    )
+    if not survivors:
+        logger.info("run_id=%d stage=compress batch=0 message='No new articles'", run_id)
+        return None, 0
+
+    by_id = {a.id: a for a in survivors}
+    all_stories: list[Story] = []
+    all_repeat_ids: list[int] = []
+    all_deferred_ids: list[int] = []
+    total_in = 0
+    total_out = 0
+    models_used_list: list[str] = []
+
+    for category, topics in briefing.by_category.items():
+        cat_articles = [by_id[aid] for t in topics for aid in t.article_ids if aid in by_id]
+        if not cat_articles:
+            continue
+        logger.info(
+            "run_id=%d stage=compress category=%r articles=%d article_ids=%s",
+            run_id,
+            category,
+            len(cat_articles),
+            [a.id for a in cat_articles],
+        )
+        comp_res = compressor.compress(
+            cat_articles,
+            CompressionContext(
+                output_language=config.reader.output_language,
+                category=category,
+                recent_headlines=[a.title for a in recent],
+                dedupe_groups=[t.article_ids for t in topics],
+                ranked_topics=topics,
+            ),
+        )
+        all_stories.extend(comp_res.stories)
+        all_repeat_ids.extend(comp_res.repeat_ids)
+        all_deferred_ids.extend(comp_res.deferred_ids)
+        total_in += comp_res.input_tokens
+        total_out += comp_res.output_tokens
+        if comp_res.models_used not in models_used_list:
+            models_used_list.append(comp_res.models_used)
+
+    models_summary = ";".join(models_used_list) or "passthrough"
+    logger.info(
+        "run_id=%d stage=compress stories=%d repeats=%d deferred=%d "
+        "models=%s input_tokens=%d output_tokens=%d",
+        run_id,
+        len(all_stories),
+        len(all_repeat_ids),
+        len(all_deferred_ids),
+        models_summary,
+        total_in,
+        total_out,
+    )
+    issue: Issue | None = None
+    with repo.transaction():
+        if all_repeat_ids:
+            repo.mark_articles_ignored(all_repeat_ids, "repeat")
+        if all_deferred_ids:
+            repo.increment_article_attempts(all_deferred_ids)
+        if all_stories:
+            issue = repo.create_issue(
+                run_id=run_id,
+                created_at=clock.now(),
+                stories=all_stories,
+                provider=models_summary,
+                model=models_summary,
+                prompt_version=PROMPT_VERSION,
+                input_tokens=total_in,
+                output_tokens=total_out,
+            )
+            pruned = repo.prune_old_issues(config.reader.max_issues_retained)
+            logger.info(
+                "run_id=%d stage=commit issue_id=%d stories=%d pruned_issues=%d",
+                run_id,
+                issue.id,
+                issue.story_count,
+                pruned,
+            )
+    return issue, total_in
+
+
+def run_once(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    feed_parser: FeedParser,
+    extractor: ContentExtractor,
+    deduplicator: Deduplicator,
+    compressor: Compressor,
+    repo: Repository,
+    ranker: Ranker | None = None,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    image_processor: ImageProcessor | None = None,
+    trigger: RunTrigger = "cli",
+) -> tuple[Run, Issue | None] | None:
+    """Execute one full pipeline run (fetch -> extract -> per-article compress)."""
+    _ = (deduplicator, compressor, ranker)
+    if not _RUN_LOCK.acquire(blocking=False):
+        logger.warning("stage=lock message='Another run is already in progress'")
+        return None
+    try:
+        started_at = clock.now()
+        run = repo.create_run(trigger, started_at)
+        logger.info("run_id=%d stage=start trigger=%s feeds=%d", run.id, trigger, len(config.feeds))
+        try:
+            feeds_ok, feeds_failed, new_articles = fetch_stage(
+                config=config,
+                clock=clock,
+                http=http,
+                feed_parser=feed_parser,
+                repo=repo,
+                run_id=run.id,
+            )
+            if config.reader.on_demand_processing:
+                total_input_tokens = 0
+                logger.info(
+                    "run_id=%d stage=on_demand message='Skipping batch extract and compress'",
+                    run.id,
+                )
+            else:
+                extract_stage(
+                    config=config,
+                    http=http,
+                    extractor=extractor,
+                    repo=repo,
+                    run_id=run.id,
+                    image_processor=image_processor,
+                )
+                _compressed, total_input_tokens = compress_articles_stage(
+                    config=config,
+                    clock=clock,
+                    repo=repo,
+                    provider_resolver=provider_resolver,
+                    run_id=run.id,
+                )
+            issue: Issue | None = None
+        except Exception as exc:
+            logger.exception("run_id=%d stage=error error=%s", run.id, exc)
+            repo.finish_run(
+                run.id,
+                finished_at=clock.now(),
+                status="failed",
+                feeds_ok=0,
+                feeds_failed=0,
+                new_articles=0,
+                llm_input_tokens=0,
+                error=str(exc),
+            )
+            raise
+
+        status: RunStatus = "ok"
+        if feeds_failed > 0 and feeds_ok == 0 and config.feeds:
+            status = "failed"
+        elif feeds_failed > 0:
+            status = "partial"
+
+        finished_at = clock.now()
+        repo.finish_run(
+            run.id,
+            finished_at=finished_at,
+            status=status,
+            feeds_ok=feeds_ok,
+            feeds_failed=feeds_failed,
+            new_articles=new_articles,
+            llm_input_tokens=total_input_tokens,
+            error=None,
+        )
+        repo.prune_old_runs(config.retention.max_runs_retained)
+        if config.retention.prune_text_after_days > 0:
+            cutoff = finished_at - timedelta(days=config.retention.prune_text_after_days)
+            repo.prune_article_text(cutoff)
+        logger.info(
+            "run_id=%d stage=finish status=%s feeds_ok=%d feeds_failed=%d "
+            "new_articles=%d issue_id=%s llm_input_tokens=%d",
+            run.id,
+            status,
+            feeds_ok,
+            feeds_failed,
+            new_articles,
+            issue.id if issue else None,
+            total_input_tokens,
+        )
+        final_run = run.model_copy(
+            update={
+                "finished_at": finished_at,
+                "status": status,
+                "feeds_ok": feeds_ok,
+                "feeds_failed": feeds_failed,
+                "new_articles": new_articles,
+                "llm_input_tokens": total_input_tokens,
+            }
+        )
+        return final_run, issue
+    finally:
+        _RUN_LOCK.release()
+
+
+def cache_article_image(
+    article_id: int,
+    image_url: str,
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    repo: Repository,
+    image_processor: ImageProcessor | None = None,
+) -> bool:
+    """Download, optionally resize/encode, and store a lead image for an article."""
+    if not config.extraction.fetch_images or not image_url:
+        return False
+    try:
+        fetched = fetch_article_image(
+            image_url,
+            http,
+            max_bytes=config.extraction.max_image_bytes,
+        )
+        if fetched is None:
+            return False
+        content_type, data = fetched
+        if image_processor is not None:
+            content_type, data = image_processor.process(data, content_type)
+        repo.save_article_image(
+            article_id,
+            source_url=image_url,
+            content_type=content_type,
+            data=data,
+        )
+        return True
+    except Exception as exc:
+        logger.warning(
+            "stage=on_demand_image article_id=%d url=%s error=%s",
+            article_id,
+            image_url,
+            exc,
+        )
+        return False
+
+
+def _extract_article_text(
+    art: Article,
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+) -> Article:
+    """Extract text for a single unextracted article and persist it."""
+    if art.extracted_text is not None:
+        return art
+    full_rss_urls = {f.url for f in config.feeds if f.full_content_in_rss}
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    feed = feeds_by_id.get(art.feed_id)
+    skip_http = bool(feed and feed.url in full_rss_urls)
+    entry = FeedEntry(
+        guid=art.guid,
+        url="" if skip_http else art.canonical_url,
+        title=art.title,
+        summary=art.summary,
+        content=art.rss_content,
+        image_url=art.image_url,
+        published_at=art.published_at,
+    )
+    res = extractor.extract(entry, http)
+    resolved_image_url = res.image_url or art.image_url
+    logger.info(
+        "stage=on_demand_extract article_id=%d method=%s chars=%d rss_only=%s",
+        art.id,
+        res.method,
+        len(res.text),
+        skip_http,
+    )
+    repo.update_article_extraction(
+        art.id,
+        extracted_text=res.text,
+        extraction_method=res.method,
+        attempts=art.attempts + 1,
+        image_url=resolved_image_url,
+    )
+    return art.model_copy(
+        update={
+            "extracted_text": res.text,
+            "extraction_method": res.method,
+            "attempts": art.attempts + 1,
+            "image_url": resolved_image_url,
+        }
+    )
+
+
+def _compress_loaded_article(
+    art: Article,
+    *,
+    config: AppConfig,
+    clock: Clock,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+) -> Article:
+    """Compress a single article if not already compressed and persist it."""
+    if art.compressed_text is not None:
+        return art
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
+    feed = feeds_by_id.get(art.feed_id)
+    feed_cfg = feed_cfg_by_url.get(feed.url) if feed else None
+    provider = (
+        provider_resolver(
+            feed_cfg.compress_provider if feed_cfg else None,
+            feed_cfg.compress_model if feed_cfg else None,
+        )
+        if provider_resolver is not None
+        else None
+    )
+    prompt = (
+        feed_cfg.compress_prompt
+        if feed_cfg and feed_cfg.compress_prompt
+        else config.llm.compress_system_prompt
+    )
+    comp_text, prov_name, model_name, in_tok, out_tok = compress_single_article(
+        art,
+        provider=provider,
+        system_prompt=prompt,
+        output_language=config.reader.output_language,
+        max_chars_per_article=config.llm.prompt_max_chars_per_article,
+    )
+    now = clock.now()
+    repo.update_article_compression(
+        art.id,
+        compressed_text=comp_text,
+        compressed_at=now,
+        provider=prov_name,
+        model=model_name,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+    )
+    logger.info(
+        "stage=on_demand_compress article_id=%d provider=%s model=%s tokens_in=%d",
+        art.id,
+        prov_name,
+        model_name,
+        in_tok,
+    )
+    return art.model_copy(
+        update={
+            "compressed_text": comp_text,
+            "compressed_at": now,
+            "compression_provider": prov_name,
+            "compression_model": model_name,
+            "compression_input_tokens": in_tok,
+            "compression_output_tokens": out_tok,
+        }
+    )
+
+
+def extract_single_article(
+    article_id: int,
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+    image_processor: ImageProcessor | None = None,
+    fetch_image: bool = True,
+) -> Article | None:
+    """Extract text (and optionally lead image) for one article on demand."""
+    with _get_article_lock(article_id):
+        art = repo.get_article(article_id)
+        if art is None:
+            return None
+        updated = _extract_article_text(
+            art, config=config, http=http, extractor=extractor, repo=repo
+        )
+        if (
+            fetch_image
+            and config.extraction.fetch_images
+            and updated.image_url
+            and not updated.has_image
+        ):
+            saved = cache_article_image(
+                updated.id,
+                updated.image_url,
+                config=config,
+                http=http,
+                repo=repo,
+                image_processor=image_processor,
+            )
+            if saved:
+                updated = updated.model_copy(update={"has_image": True})
+        return updated
+
+
+def extract_and_compress_article(
+    article_id: int,
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    image_processor: ImageProcessor | None = None,
+) -> Article | None:
+    """Extract, compress, and cache lead image in parallel for one article on demand."""
+    with _get_article_lock(article_id):
+        art = repo.get_article(article_id)
+        if art is None:
+            return None
+        updated = _extract_article_text(
+            art, config=config, http=http, extractor=extractor, repo=repo
+        )
+        should_fetch_image = bool(
+            config.extraction.fetch_images and updated.image_url and not updated.has_image
+        )
+        if should_fetch_image and updated.image_url:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                img_future = pool.submit(
+                    cache_article_image,
+                    updated.id,
+                    updated.image_url,
+                    config=config,
+                    http=http,
+                    repo=repo,
+                    image_processor=image_processor,
+                )
+                updated = _compress_loaded_article(
+                    updated,
+                    config=config,
+                    clock=clock,
+                    repo=repo,
+                    provider_resolver=provider_resolver,
+                )
+                if img_future.result():
+                    updated = updated.model_copy(update={"has_image": True})
+        else:
+            updated = _compress_loaded_article(
+                updated,
+                config=config,
+                clock=clock,
+                repo=repo,
+                provider_resolver=provider_resolver,
+            )
+        return updated

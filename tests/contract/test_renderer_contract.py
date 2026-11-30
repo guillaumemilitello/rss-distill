@@ -4,9 +4,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from less_news.adapters.render_jinja import JinjaRenderer
-from less_news.domain import ArchiveView, Issue, IssueView
-from less_news.ports import Renderer
+from rss_distill.adapters.render_jinja import JinjaRenderer
+from rss_distill.domain import ArchiveView, Issue, IssueView
+from rss_distill.ports import Renderer
 from tests.fakes import FakeRenderer
 
 

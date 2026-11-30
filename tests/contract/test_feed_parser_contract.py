@@ -2,9 +2,9 @@
 
 import pytest
 
-from less_news.adapters.feed_feedparser import FeedparserParser
-from less_news.domain import ParsedFeed
-from less_news.ports import FeedParser
+from rss_distill.adapters.feed_feedparser import FeedparserParser
+from rss_distill.domain import ParsedFeed
+from rss_distill.ports import FeedParser
 from tests.fakes import FakeFeedParser
 
 

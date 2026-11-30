@@ -1,0 +1,158 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = true %}
+{% set active_tab = "" %}
+{% block title %}{% if issue %}Issue #{{ issue.id }} — {% endif %}{{ site_title }}{% endblock %}
+
+{% block sidebar %}
+  <div class="sidebar-header">
+    <span>Issues ({{ issues|length }} / {{ max_issues_retained }})</span>
+    <label for="drawer-toggle" style="cursor:pointer;">✕</label>
+  </div>
+  {% if issues %}
+    <ul class="sidebar-list">
+      {% for item in issues %}
+        <li>
+          <a href="/issues/{{ item.id }}" class="sidebar-link {% if issue and item.id == issue.id %}active{% endif %}">
+            <span>
+              {% if item.opened_at is none %}<span class="unread-dot">●</span>{% endif %}
+              Issue #{{ item.id }}
+            </span>
+            <span class="meta">{{ item.created_at.strftime("%b %d, %H:%M") }} · {{ item.story_count }} stories</span>
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="meta" style="padding: 0 0.5rem;">No issues yet.</p>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  <div class="container-narrow">
+    {% if issue %}
+      <h1 style="margin-top:0;">Issue #{{ issue.id }}</h1>
+      <p class="meta">
+        {{ issue.created_at.strftime("%Y-%m-%d %H:%M UTC") }} ·
+        {{ issue.story_count }} stories ·
+        {{ issue.model }}
+      </p>
+      {% for category, cat_stories in stories | groupby("category") %}
+        {% set ns = namespace(source_ids=[]) %}
+        {% for st in cat_stories %}
+          {% for aid in st.covered_article_ids %}
+            {% if aid not in ns.source_ids %}
+              {% set ns.source_ids = ns.source_ids + [aid] %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+        <details class="category-section" open>
+          <summary class="category-summary">
+            <span class="category-title">
+              <span class="category-chevron"></span>
+              {{ category }}
+            </span>
+            <span class="meta">
+              <span class="badge badge-idle">{{ cat_stories|length }} {% if cat_stories|length == 1 %}story{% else %}stories{% endif %}</span>
+              <span class="badge badge-running">{{ ns.source_ids|length }} {% if ns.source_ids|length == 1 %}source{% else %}sources{% endif %}</span>
+            </span>
+          </summary>
+
+          <div class="category-body">
+            <details class="dropdown-box">
+              <summary>All sources in {{ category }} ({{ ns.source_ids|length }})</summary>
+              <ul class="source-list">
+                {% for st in cat_stories %}
+                  {% for aid in st.covered_article_ids %}
+                    {% set art = articles_by_id.get(aid) %}
+                    {% if art %}
+                      {% set feed = feeds_by_id.get(art.feed_id) if feeds_by_id is defined else none %}
+                      <li class="source-item">
+                        <span class="source-pill">{{ feed.name if feed else "Feed #" ~ art.feed_id }}</span>
+                        <a href="{{ art.canonical_url }}" target="_blank" rel="noopener">{{ art.title }}</a>
+                        <span class="meta">· {{ st.headline }}</span>
+                      </li>
+                    {% endif %}
+                  {% endfor %}
+                {% endfor %}
+              </ul>
+            </details>
+
+            {% for story in cat_stories %}
+              <article class="card">
+                <div class="meta" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.35rem;">
+                  <span>{{ story.category }}</span>
+                  <span>·</span>
+                  <span>{{ story.covered_article_ids|length }} {% if story.covered_article_ids|length == 1 %}source{% else %}sources{% endif %}</span>
+                  {% if story.kind == "followup" %}
+                    <span class="badge badge-warning">Update</span>
+                  {% endif %}
+                  {% set seen_feeds = namespace(names=[]) %}
+                  {% for aid in story.covered_article_ids %}
+                    {% set art = articles_by_id.get(aid) %}
+                    {% if art and feeds_by_id is defined %}
+                      {% set feed = feeds_by_id.get(art.feed_id) %}
+                      {% if feed and feed.name not in seen_feeds.names %}
+                        {% set seen_feeds.names = seen_feeds.names + [feed.name] %}
+                        <span class="source-pill">{{ feed.name }}</span>
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                </div>
+                <h3 style="margin: 0.4rem 0 0.5rem;">{{ story.headline }}</h3>
+                <p style="margin-top: 0;">{{ story.tldr }}</p>
+                {% if story.key_points %}
+                  <ul>
+                    {% for pt in story.key_points %}
+                      <li>{{ pt }}</li>
+                    {% endfor %}
+                  </ul>
+                {% endif %}
+
+                <div class="story-drawers">
+                  <details class="meta">
+                    <summary style="cursor: pointer; font-weight: 600; color: var(--accent);">
+                      Sources ({{ story.covered_article_ids|length }})
+                    </summary>
+                    <ul class="source-list">
+                      {% for aid in story.covered_article_ids %}
+                        {% set art = articles_by_id.get(aid) %}
+                        {% if art %}
+                          {% set feed = feeds_by_id.get(art.feed_id) if feeds_by_id is defined else none %}
+                          <li class="source-item">
+                            <span class="source-pill">{{ feed.name if feed else "Feed #" ~ art.feed_id }}</span>
+                            <a href="{{ art.canonical_url }}" target="_blank" rel="noopener">{{ art.title }}</a>
+                            {% if aid == story.primary_article_id and story.covered_article_ids|length > 1 %}
+                              <span class="meta">(primary)</span>
+                            {% endif %}
+                          </li>
+                        {% endif %}
+                      {% endfor %}
+                    </ul>
+                  </details>
+
+                  <details class="meta">
+                    <summary style="cursor: pointer; font-weight: 600;">Tune topic</summary>
+                    <form method="post" action="/settings/keywords/add" class="inline-actions">
+                      <input type="hidden" name="return_to" value="/issues/{{ issue.id }}">
+                      <input type="text" name="keyword" placeholder="Regex pattern..." required style="flex: 1; min-width: 160px;">
+                      <button type="submit" name="mode" value="always">Always</button>
+                      <button type="submit" name="mode" value="more">More</button>
+                      <button type="submit" name="mode" value="less">Less</button>
+                      <button type="submit" name="mode" value="never">Never</button>
+                    </form>
+                  </details>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+        </details>
+      {% endfor %}
+    {% else %}
+      <div class="card">
+        <h1 style="margin-top:0;">No issues yet</h1>
+        <p class="meta">Run the pipeline from the Processing tab to generate your first newsletter.</p>
+        <a href="/processing" class="btn btn-primary">Go to Processing</a>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

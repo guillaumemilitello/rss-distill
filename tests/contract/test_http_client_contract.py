@@ -5,9 +5,9 @@ from collections.abc import Iterator
 import httpx
 import pytest
 
-from less_news.adapters.http_httpx import HttpxClient
-from less_news.domain import HttpResponse
-from less_news.ports import HttpClient, HttpError
+from rss_distill.adapters.http_httpx import HttpxClient
+from rss_distill.domain import HttpResponse
+from rss_distill.ports import HttpClient, HttpError
 from tests.fakes import FakeHttpClient
 
 

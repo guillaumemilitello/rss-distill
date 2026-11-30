@@ -7,12 +7,12 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from tests.fakes import FakeHttpClient, FixedClock, ManualScheduler
 
-from less_news.config import AppConfig, FeedConfig, ServerConfig
-from less_news.container import build_app
-from less_news.domain import HttpResponse
-from less_news.pipeline import run_once
-from less_news.ports import HttpError
-from less_news.web import create_app
+from rss_distill.config import AppConfig, FeedConfig, ServerConfig
+from rss_distill.container import build_app
+from rss_distill.domain import HttpResponse
+from rss_distill.pipeline import run_once
+from rss_distill.ports import HttpError
+from rss_distill.web import create_app
 
 _RSS_GOOD = b"""<?xml version="1.0" encoding="UTF-8" ?>
 <rss version="2.0">
@@ -32,6 +32,7 @@ _RSS_GOOD = b"""<?xml version="1.0" encoding="UTF-8" ?>
 def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     cfg = AppConfig(
         server=ServerConfig(db_path=str(tmp_path / "app.db")),
+        reader={"on_demand_processing": False},
         feeds=[
             FeedConfig(name="Good", url="https://example.com/good.xml", category="Tech"),
             FeedConfig(name="Bad", url="https://example.com/bad.xml", category="Tech"),
@@ -102,11 +103,12 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
 
     # Web UI routes: Reading (/), Articles (/articles), and lazy-loading APIs
     client = TestClient(create_app(container))
-    root_resp = client.get("/")
-    assert root_resp.status_code == 200
-    assert "<script>alert(1)</script>" not in root_resp.text
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in root_resp.text
-    assert art.uuid in root_resp.text
+    root_resp = client.get("/", follow_redirects=False)
+    assert root_resp.status_code == 303
+    assert root_resp.headers["location"] == "/articles"
+    api_resp = client.get("/api/articles")
+    assert api_resp.status_code == 200
+    assert api_resp.json()["articles"][0]["uuid"] == art.uuid
 
     articles_resp = client.get("/articles")
     assert articles_resp.status_code == 200
@@ -151,7 +153,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     )
     assert proc_resp.status_code == 303
 
-    soup = BeautifulSoup(root_resp.text, "html.parser")
+    soup = BeautifulSoup(articles_resp.text, "html.parser")
     assert soup.find("h1") is not None
 
 
@@ -172,7 +174,7 @@ def test_pipeline_downloads_and_stores_article_image(tmp_path: Path) -> None:
 </rss>"""
     cfg = AppConfig(
         server=ServerConfig(db_path=str(tmp_path / "img.db")),
-        reader={"min_words": 1},
+        reader={"min_words": 1, "on_demand_processing": False},
         feeds=[FeedConfig(name="ImgFeed", url="https://example.com/img.xml", category="Tech")],
     )
     http = FakeHttpClient(
@@ -229,7 +231,7 @@ def test_full_content_in_rss_skips_article_http_fetch(tmp_path: Path) -> None:
 </feed>"""
     cfg = AppConfig(
         server=ServerConfig(db_path=str(tmp_path / "app.db")),
-        reader={"min_words": 3},
+        reader={"min_words": 3, "on_demand_processing": False},
         feeds=[
             FeedConfig(
                 name="Full",

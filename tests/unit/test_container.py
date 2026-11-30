@@ -2,9 +2,9 @@
 
 import pytest
 
-from less_news.config import AppConfig
-from less_news.container import _build_compressor, build_app, load_symbol
-from less_news.core.compression import PassthroughCompressor
+from rss_distill.config import AppConfig
+from rss_distill.container import _build_compressor, build_app, load_symbol
+from rss_distill.core.compression import PassthroughCompressor
 from tests.fakes import (
     FakeCompressor,
     FakeExtractor,

@@ -2,8 +2,8 @@
 
 import pytest
 
-from less_news.adapters.feed_feedparser import FeedparserParser
-from less_news.ports import FeedParseError
+from rss_distill.adapters.feed_feedparser import FeedparserParser
+from rss_distill.ports import FeedParseError
 
 _RSS_20 = b"""<?xml version="1.0" encoding="UTF-8" ?>
 <rss version="2.0">

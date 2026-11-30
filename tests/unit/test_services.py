@@ -11,18 +11,18 @@ from unittest.mock import MagicMock
 import grpc
 import pytest
 
-from less_news.config import AppConfig, ScheduledJobConfig, ServicesConfig
-from less_news.container import AppContainer, build_app
-from less_news.grpc_gen import pipeline_pb2
-from less_news.logging_config import configure_logging, current_account_slug, current_request_id
-from less_news.services import entrypoints
-from less_news.services.runner import (
+from rss_distill.config import AppConfig, ScheduledJobConfig, ServicesConfig
+from rss_distill.container import AppContainer, build_app
+from rss_distill.grpc_gen import pipeline_pb2
+from rss_distill.logging_config import configure_logging, current_account_slug, current_request_id
+from rss_distill.services import entrypoints
+from rss_distill.services.runner import (
     RequestContextInterceptor,
     configure_service_logging,
     serve_grpc,
 )
-from less_news.services.scheduler_svc import SchedulerService
-from less_news.services.stage_server import StageServicer
+from rss_distill.services.scheduler_svc import SchedulerService
+from rss_distill.services.stage_server import StageServicer
 from tests.fakes import (
     FakeCompressor,
     FakeHttpClient,
@@ -80,7 +80,7 @@ def test_services_config_address_for_and_validation() -> None:
 
 
 def test_stage_servicer_run_stage_and_get_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LESS_NEWS_GIT_SHA", "deadbeef")
+    monkeypatch.setenv("RSS_DISTILL_GIT_SHA", "deadbeef")
     clock = FixedClock(datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
     repo = FakeRepository()
 
@@ -182,11 +182,11 @@ def test_scheduler_service_ticks_due_jobs_and_stops_on_failure() -> None:
 def test_service_json_logging_writes_per_service_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LESS_NEWS_GIT_SHA", "cafebabe")
+    monkeypatch.setenv("RSS_DISTILL_GIT_SHA", "cafebabe")
     cfg = AppConfig.model_validate({"services": {"log_dir": str(tmp_path)}})
     sha = configure_service_logging("fetch-svc", cfg, json_format=True)
     assert sha == "cafebabe"
-    logging.getLogger("less_news.test").info("hello json")
+    logging.getLogger("rss_distill.test").info("hello json")
 
     log_file = tmp_path / "fetch-svc.log"
     assert log_file.exists()
@@ -215,9 +215,9 @@ def test_request_context_interceptor_and_serve_grpc(monkeypatch: pytest.MonkeyPa
     assert seen == [("r-42", "work")]
 
     fake_server = MagicMock()
-    monkeypatch.setattr("less_news.services.runner.grpc.server", lambda *a, **kw: fake_server)
+    monkeypatch.setattr("rss_distill.services.runner.grpc.server", lambda *a, **kw: fake_server)
     monkeypatch.setattr(
-        "less_news.services.runner.install_shutdown_signals",
+        "rss_distill.services.runner.install_shutdown_signals",
         lambda ev: ev.set(),
     )
     shutdown_called: list[bool] = []

@@ -3,8 +3,8 @@
 import httpx
 import pytest
 
-from less_news.adapters.http_httpx import HttpxClient
-from less_news.ports import HttpError
+from rss_distill.adapters.http_httpx import HttpxClient
+from rss_distill.ports import HttpError
 
 
 def test_httpx_304_not_modified() -> None:

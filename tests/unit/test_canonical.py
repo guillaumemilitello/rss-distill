@@ -2,7 +2,7 @@
 
 import pytest
 
-from less_news.core.canonical import canonicalize_url, hash_url
+from rss_distill.core.canonical import canonicalize_url, hash_url
 
 
 @pytest.mark.parametrize(

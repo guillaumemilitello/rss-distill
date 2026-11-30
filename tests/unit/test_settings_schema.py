@@ -3,8 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from less_news.config import AppConfig, ensure_config_file, load_config, save_config
-from less_news.settings_schema import apply_form_updates, get_config_value, get_section
+from rss_distill.config import AppConfig, ensure_config_file, load_config, save_config
+from rss_distill.settings_schema import apply_form_updates, get_config_value, get_section
 
 
 def test_apply_form_updates_for_system_and_reader_sections() -> None:

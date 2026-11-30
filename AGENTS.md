@@ -1,6 +1,6 @@
 # AGENTS.md — Instructions for AI Coding Agents
 
-You are working on `read_less_news`, a single-user RSS → AI-compressed HTML newsletter app built with **ports & adapters**.
+You are working on `rss-distill`, a single-user RSS → AI-compressed HTML newsletter app built with **ports & adapters**.
 
 **Before any change, read in this order:**
 1. [docs/project.md](docs/project.md): scope, config, milestones. Find the current milestone.
@@ -17,3 +17,8 @@ You are working on `read_less_news`, a single-user RSS → AI-compressed HTML ne
 - Time comes from the injected `Clock`. Schema changes need a new migration.
 - Out of scope: email, auth systems, JS frameworks, new dependencies without a PLAN.md decision.
 - If the spec is ambiguous or contradictory, stop and ask rather than guessing. Update the doc as part of the fix.
+
+**Updating the running Docker container:**
+- Rebuild and restart with the latest code: `docker compose up -d --build` (run outside the sandbox).
+- Verify health: `docker compose ps`.
+- Trigger an immediate fetch in the running container: `docker compose exec -T rss-distill rss-distill run-once`.

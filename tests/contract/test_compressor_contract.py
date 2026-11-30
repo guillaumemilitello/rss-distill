@@ -4,9 +4,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from less_news.core.compression import PassthroughCompressor
-from less_news.domain import Article, CompressionContext, CompressionResult
-from less_news.ports import Compressor
+from rss_distill.core.compression import PassthroughCompressor
+from rss_distill.domain import Article, CompressionContext, CompressionResult
+from rss_distill.ports import Compressor
 from tests.fakes import FakeCompressor
 
 

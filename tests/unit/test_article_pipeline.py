@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from less_news.config import AppConfig, FeedConfig, LLMConfig, ModelProfileConfig, RoutingConfig
-from less_news.container import build_app
-from less_news.core.canonical import article_uuid
-from less_news.core.compression import PassthroughCompressor, compress_single_article
-from less_news.core.dedupe import ShingleDeduplicator
-from less_news.domain import ArticleCompressionOutput, NewArticle
-from less_news.pipeline import compress_articles_stage, compress_stage, extract_stage
-from less_news.ports import LLMOutputError, LLMProvider
+from rss_distill.config import AppConfig, FeedConfig, LLMConfig, ModelProfileConfig, RoutingConfig
+from rss_distill.container import build_app
+from rss_distill.core.canonical import article_uuid
+from rss_distill.core.compression import PassthroughCompressor, compress_single_article
+from rss_distill.core.dedupe import ShingleDeduplicator
+from rss_distill.domain import ArticleCompressionOutput, NewArticle
+from rss_distill.pipeline import compress_articles_stage, compress_stage, extract_stage
+from rss_distill.ports import LLMOutputError, LLMProvider
 from tests.fakes import FakeExtractor, FakeLLMProvider, FakeRepository, FixedClock
 
 
@@ -127,8 +127,8 @@ def test_extract_and_compress_respect_time_range_and_per_feed_overrides(tmp_path
 
     from fastapi.testclient import TestClient
 
-    from less_news.config import PricingConfig
-    from less_news.web import create_app
+    from rss_distill.config import PricingConfig
+    from rss_distill.web import create_app
     from tests.fakes import ManualScheduler
 
     priced_cfg = cfg.model_copy(

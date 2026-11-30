@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from less_news.adapters.scheduler import AsyncIntervalScheduler
+from rss_distill.adapters.scheduler import AsyncIntervalScheduler
 from tests.fakes import FixedClock
 
 

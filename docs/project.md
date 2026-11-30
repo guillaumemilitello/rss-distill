@@ -88,9 +88,17 @@ dedupe:
 
 filters:
   blocked_keywords: ["sponsored", "promo code", "daily deals"]
+  blocked_regex: []
+
+retention:
+  prune_text_after_days: 30            # 0 = off
+  delete_articles_after_days: 90       # 0 = keep forever
+  cleanup_interval_hours: 24           # 0 = off
+  max_runs_retained: 200
+  max_config_backups: 20
 
 feeds:
-  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech", compress_provider: "gemini", compress_model: "gemini-3.5-flash", compress_prompt: null }
+  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech", blocked_regex: ["^Sponsored:", "\\bDeal\\b"], compress_provider: "gemini", compress_model: "gemini-3.5-flash", compress_prompt: null }
   - { name: "Simon Willison", url: "https://simonwillison.net/atom/everything/",      category: "AI & Dev" }
 ```
 
@@ -131,7 +139,7 @@ Validation (at startup, fails fast with a readable message):
 | `rss-distill llm-check` | **Live**: sends a tiny structured request to the primary and fallback models. Prints model id, latency, and whether structured output works. Use it to validate model ids after a config change. |
 | `rss-distill status` | Last runs, feed health, article counts, tokens/cost today. |
 | `rss-distill preview --fixtures DIR [--provider fake\|gemini]` | Renders an Issue from fixture articles to an HTML file. Used for prompt/template work. |
-| `rss-distill prune --days 30` | Nulls old article text and keeps rows and hashes. |
+| `rss-distill prune [--days 30] [--delete-articles-days 90]` | Prunes old article text/images and optionally deletes unreferenced old article rows. |
 
 ---
 
@@ -179,7 +187,7 @@ Every milestone ends with the **verification gate** ([CONTRIBUTING §1](../CONTR
 
 ## 6. v2 Milestones — Multi-Service Backend (Synology NAS, All-in-One Container)
 
-Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC microservices (`fetch`, `extract`, `rank`, `compress`, `scheduler`, `web`) under `supervisord`, with external mounts for `/app/config`, `/app/data` (SQLite WAL), and `/app/logs`.
+Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC microservices (`fetch`, `extract`, `compress`, `scheduler`, `web`) under `supervisord`, with external mounts for `/app/config`, `/app/data` (SQLite WAL), and `/app/logs`.
 
 ### v2-M1 — Accounts, Request IDs & Multi-Process SQLite Hardening
 - Migration `0003_accounts_and_request_id.sql` (`accounts` table seeded with `default`, plus `account_id` and `request_id` on `runs` and `issues`).
@@ -188,12 +196,12 @@ Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC
 
 ### v2-M2 — Python Microservice Template, `.proto` Contracts & Commit-Hash Versioning
 - Shared service runner template: `SIGTERM`/`SIGINT` graceful shutdown, per-service rotating JSON logs (`service`, `git_sha`, `request_id`, `account_id`), gRPC metadata interceptor, `grpc.health.v1`, and `GetVersion()`.
-- `.proto` contracts and generated stubs for `fetch`, `extract`, `rank`, and `compress`.
-- Console entrypoints in `pyproject.toml` (`rss-distill-fetch`, `rss-distill-extract`, `rss-distill-rank`, `rss-distill-compress`, `rss-distill-scheduler`, `rss-distill-web`).
+- `.proto` contracts and generated stubs for `fetch`, `extract`, and `compress`.
+- Console entrypoints in `pyproject.toml` (`rss-distill-fetch`, `rss-distill-extract`, `rss-distill-compress`, `rss-distill-scheduler`, `rss-distill-web`).
 
 ### v2-M3 — Config-Driven `scheduler-svc` & All-in-One Synology Docker Image
-- Config-driven `scheduler.jobs` in `config.yaml` (e.g. `["fetch", "extract"]` every 30m, `["rank", "compress"]` every 6h).
+- Config-driven `scheduler.jobs` in `config.yaml` (e.g. `["fetch"]` every 30m) plus scheduled DB retention cleanup (`retention.cleanup_interval_hours`, default `24`h).
 - Multi-stage `linux/amd64` `Dockerfile` (`python:3.12-slim` + `uv` + `supervisord` + `--build-arg GIT_SHA`) and `docker-compose.yml` with `/app/config`, `/app/data`, `/app/logs` mounts.
 
 ### v2-M4 — Complete gRPC Split & Web UI Account/Request Filtering
-- Wire `rank-svc`, `compress-svc`, and `web-svc` (display filtering by `account_id` and `request_id`, plus service versions/health in diagnostics).
+- Wire `compress-svc` and `web-svc` (default `/articles` explorer, account/request filtering, plus service versions/health in diagnostics).

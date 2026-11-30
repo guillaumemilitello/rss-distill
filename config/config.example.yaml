@@ -65,10 +65,18 @@ feeds:
     url: "https://feeds.arstechnica.com/arstechnica/index"
     category: "Tech"
     full_content_in_rss: false
+    blocked_regex: ["^Sponsored:", "\\bDeal\\b"]
   - name: "Simon Willison"
     url: "https://simonwillison.net/atom/everything/"
     category: "AI & Dev"
     full_content_in_rss: true
+
+retention:
+  prune_text_after_days: 30
+  delete_articles_after_days: 90
+  cleanup_interval_hours: 24
+  max_runs_retained: 200
+  max_config_backups: 20
 
 services:
   host: "127.0.0.1"

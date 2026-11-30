@@ -1,20 +1,20 @@
 services:
-  less-news:
+  rss-distill:
     build:
       context: .
       dockerfile: Dockerfile
       args:
         GIT_SHA: ${GIT_SHA:-dev}
-    image: less-news:${GIT_SHA:-dev}
+    image: rss-distill:${GIT_SHA:-dev}
     platform: linux/amd64
-    container_name: less-news
+    container_name: rss-distill
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
     env_file:
       - .env
     volumes:
-      # Local mounts first; on Synology NAS map /volume1/docker/less-news/{config,data,logs}
+      # Local mounts first; on Synology NAS map /volume1/docker/rss-distill/{config,data,logs}
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs

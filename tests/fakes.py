@@ -1,4 +1,4 @@
-"""Test doubles implementing less_news ports."""
+"""Test doubles implementing rss_distill ports."""
 
 from collections.abc import Callable, Coroutine
 from contextlib import contextmanager
@@ -7,9 +7,9 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from less_news.config import AppConfig
-from less_news.core.canonical import article_uuid
-from less_news.domain import (
+from rss_distill.config import AppConfig
+from rss_distill.core.canonical import article_uuid
+from rss_distill.domain import (
     Account,
     ArchiveView,
     Article,
@@ -22,6 +22,7 @@ from less_news.domain import (
     DiagnosticsView,
     Extraction,
     Feed,
+    FeedArticleCounts,
     FeedEntry,
     HeaderStatus,
     HttpResponse,
@@ -40,7 +41,7 @@ from less_news.domain import (
     StageStat,
     Story,
 )
-from less_news.ports import HttpError, LLMOutputError, LLMProvider
+from rss_distill.ports import HttpError, LLMOutputError, LLMProvider
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -310,6 +311,8 @@ class FakeRepository:
             )
             self._articles[art_id] = art
             inserted.append(art)
+        if inserted:
+            self._refresh_feed_stats({a.feed_id for a in inserted})
         return inserted
 
     def get_article(self, article_id: int) -> Article | None:
@@ -330,6 +333,7 @@ class FakeRepository:
         feed_id: int | None = None,
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
+        only_unread: bool = False,
         include_ignored: bool = True,
         limit: int = 200,
         offset: int = 0,
@@ -346,18 +350,43 @@ class FakeRepository:
             items = [a for a in items if a.extracted_text is None]
         if only_uncompressed:
             items = [a for a in items if a.compressed_text is None]
+        if only_unread:
+            items = [a for a in items if a.read_at is None]
         if not include_ignored:
             items = [a for a in items if a.status != "ignored"]
         items.sort(key=lambda a: ((a.published_at or a.discovered_at), a.id), reverse=True)
         return items[offset : offset + limit]
+
+    def _refresh_feed_stats(self, feed_ids: set[int] | None = None) -> None:
+        targets = feed_ids if feed_ids is not None else set(self._feeds.keys())
+        for fid in targets:
+            feed = self._feeds.get(fid)
+            if feed is None:
+                continue
+            arts = [a for a in self._articles.values() if a.feed_id == fid]
+            total = len(arts)
+            read_cnt = sum(1 for a in arts if a.read_at is not None)
+            extracted_cnt = sum(1 for a in arts if a.extracted_text is not None)
+            compressed_cnt = sum(1 for a in arts if a.compressed_text is not None)
+            self._feeds[fid] = feed.model_copy(
+                update={
+                    "article_count": total,
+                    "read_count": read_cnt,
+                    "unread_count": total - read_cnt,
+                    "extracted_count": extracted_cnt,
+                    "unextracted_count": total - extracted_cnt,
+                    "compressed_count": compressed_cnt,
+                    "uncompressed_count": total - compressed_cnt,
+                }
+            )
 
     def count_articles_by_feed(
         self,
         *,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
-    ) -> dict[int, tuple[int, int, int]]:
-        """Return {feed_id: (total, extracted_count, compressed_count)} within optional range."""
+    ) -> dict[int, FeedArticleCounts]:
+        """Return {feed_id: FeedArticleCounts} within optional range."""
         counts: dict[int, list[int]] = {}
         for art in self._articles.values():
             ts = art.published_at or art.discovered_at
@@ -365,13 +394,68 @@ class FakeRepository:
                 continue
             if to_ts is not None and ts > to_ts:
                 continue
-            entry = counts.setdefault(art.feed_id, [0, 0, 0])
+            entry = counts.setdefault(art.feed_id, [0, 0, 0, 0])
             entry[0] += 1
-            if art.extracted_text is not None:
+            if art.read_at is not None:
                 entry[1] += 1
-            if art.compressed_text is not None:
+            if art.extracted_text is not None:
                 entry[2] += 1
-        return {fid: (c[0], c[1], c[2]) for fid, c in counts.items()}
+            if art.compressed_text is not None:
+                entry[3] += 1
+        return {
+            fid: FeedArticleCounts(
+                total=c[0],
+                read=c[1],
+                unread=c[0] - c[1],
+                extracted=c[2],
+                unextracted=c[0] - c[2],
+                compressed=c[3],
+                uncompressed=c[0] - c[3],
+            )
+            for fid, c in counts.items()
+        }
+
+    def count_unread_articles(self) -> int:
+        """Return total unread articles across all feeds."""
+        return sum(f.unread_count for f in self._feeds.values())
+
+    def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None:
+        """Set or clear an article's read_at timestamp."""
+        art = self._articles.get(article_id)
+        if art is None:
+            return None
+        updated = art.model_copy(update={"read_at": read_at})
+        self._articles[article_id] = updated
+        self._refresh_feed_stats({art.feed_id})
+        return updated
+
+    def mark_articles_read(
+        self,
+        read_at: datetime,
+        *,
+        feed_id: int | None = None,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+    ) -> int:
+        """Mark unread articles as read within optional feed and time range."""
+        updated_count = 0
+        affected_feeds: set[int] = set()
+        for aid, art in list(self._articles.items()):
+            if art.read_at is not None:
+                continue
+            if feed_id is not None and art.feed_id != feed_id:
+                continue
+            ts = art.published_at or art.discovered_at
+            if from_ts is not None and ts < from_ts:
+                continue
+            if to_ts is not None and ts > to_ts:
+                continue
+            self._articles[aid] = art.model_copy(update={"read_at": read_at})
+            affected_feeds.add(art.feed_id)
+            updated_count += 1
+        if affected_feeds:
+            self._refresh_feed_stats(affected_feeds)
+        return updated_count
 
     def list_recent_delivered_articles(self, since: datetime) -> list[Article]:
         """Return delivered articles discovered at or after `since`."""
@@ -400,6 +484,7 @@ class FakeRepository:
                 "image_url": image_url if image_url is not None else art.image_url,
             }
         )
+        self._refresh_feed_stats({art.feed_id})
 
     def save_article_image(
         self,
@@ -449,6 +534,7 @@ class FakeRepository:
                 "compression_output_tokens": output_tokens,
             }
         )
+        self._refresh_feed_stats({art.feed_id})
 
     def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
         """Mark articles as ignored."""
@@ -604,6 +690,8 @@ class FakeRepository:
                     pruned += 1
                 if updates:
                     self._articles[aid] = art.model_copy(update=updates)
+        if pruned:
+            self._refresh_feed_stats(None)
         return pruned
 
     def close(self) -> None:
@@ -713,16 +801,6 @@ class FakeRenderer:
     def render_archive(self, view: ArchiveView) -> str:
         """Render an ArchiveView."""
         return f"<html><body>Archive ({len(view.issues)} issues)</body></html>"
-
-    def render_reading(
-        self,
-        view: ArticlesView,
-        *,
-        header_status: HeaderStatus | None = None,
-    ) -> str:
-        """Render Reading."""
-        _ = header_status
-        return f"<html><body>Reading ({len(view.articles)} articles)</body></html>"
 
     def render_articles(
         self,

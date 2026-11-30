@@ -2,13 +2,13 @@
 
 import pytest
 
-from less_news.core.images import (
+from rss_distill.core.images import (
     fetch_article_image,
     sniff_image_mime,
     validate_image_response,
 )
-from less_news.domain import HttpResponse
-from less_news.ports import HttpError
+from rss_distill.domain import HttpResponse
+from rss_distill.ports import HttpError
 from tests.fakes import FakeHttpClient
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16

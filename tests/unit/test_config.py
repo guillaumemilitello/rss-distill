@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from less_news.config import AppConfig, load_config, save_config
+from rss_distill.config import AppConfig, load_config, save_config
 
 
 def test_load_example_config() -> None:
@@ -95,6 +95,6 @@ def test_save_config_writes_and_backs_up_history(tmp_path: Path) -> None:
 def test_env_var_overrides_yaml_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text("server:\n  db_path: 'from_yaml.db'\n", encoding="utf-8")
-    monkeypatch.setenv("LESS_NEWS__SERVER__DB_PATH", "from_env.db")
+    monkeypatch.setenv("RSS_DISTILL__SERVER__DB_PATH", "from_env.db")
     cfg = load_config(cfg_path)
     assert cfg.server.db_path == "from_env.db"

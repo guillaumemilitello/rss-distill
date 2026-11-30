@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from less_news.adapters.repo_sqlite import SqliteRepository
-from less_news.domain import NewArticle, Story
-from less_news.ports import Repository
+from rss_distill.adapters.repo_sqlite import SqliteRepository
+from rss_distill.domain import NewArticle, Story
+from rss_distill.ports import Repository
 from tests.fakes import FakeRepository
 
 
@@ -313,7 +313,97 @@ class RepositoryContract:
         uncompressed = repo.list_articles_in_range(only_uncompressed=True)
         assert [a.id for a in uncompressed] == [a2.id]
         counts = repo.count_articles_by_feed()
-        assert counts[feed.id] == (2, 1, 1)
+        assert counts[feed.id].total == 2
+        assert counts[feed.id].extracted == 1
+        assert counts[feed.id].unextracted == 1
+        assert counts[feed.id].compressed == 1
+        assert counts[feed.id].uncompressed == 1
+        assert counts[feed.id].unread == 2
+        assert counts[feed.id].read == 0
+
+    def test_article_read_state_and_persisted_feed_stats(self, repo: Repository) -> None:
+        t1 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+        t2 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
+        t_read = datetime(2026, 3, 3, 10, 0, tzinfo=UTC)
+        f1 = repo.upsert_feed("https://example.com/rss1", "Feed 1", "Tech")
+        f2 = repo.upsert_feed("https://example.com/rss2", "Feed 2", "Tech")
+        [a1, a2] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=f1.id,
+                    guid="g-f1-1",
+                    canonical_url="https://example.com/f1/1",
+                    url_hash="h-f1-1",
+                    title="F1 A1",
+                    published_at=t1,
+                    discovered_at=t1,
+                ),
+                NewArticle(
+                    feed_id=f1.id,
+                    guid="g-f1-2",
+                    canonical_url="https://example.com/f1/2",
+                    url_hash="h-f1-2",
+                    title="F1 A2",
+                    published_at=t2,
+                    discovered_at=t2,
+                ),
+            ]
+        )
+        [a3] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=f2.id,
+                    guid="g-f2-1",
+                    canonical_url="https://example.com/f2/1",
+                    url_hash="h-f2-1",
+                    title="F2 A1",
+                    published_at=t2,
+                    discovered_at=t2,
+                )
+            ]
+        )
+        assert repo.count_unread_articles() == 3
+
+        repo.update_article_extraction(
+            a1.id, extracted_text="Body", extraction_method="bs4", attempts=1
+        )
+        repo.update_article_compression(
+            a1.id, compressed_text="TLDR", compressed_at=t2, provider="fake", model="m1"
+        )
+        updated_a1 = repo.set_article_read(a1.id, t_read)
+        assert updated_a1 is not None
+        assert updated_a1.read_at == t_read
+        assert repo.set_article_read(999999, t_read) is None
+
+        feeds_by_id = {f.id: f for f in repo.list_feeds()}
+        assert feeds_by_id[f1.id].article_count == 2
+        assert feeds_by_id[f1.id].read_count == 1
+        assert feeds_by_id[f1.id].unread_count == 1
+        assert feeds_by_id[f1.id].extracted_count == 1
+        assert feeds_by_id[f1.id].unextracted_count == 1
+        assert feeds_by_id[f1.id].compressed_count == 1
+        assert feeds_by_id[f1.id].uncompressed_count == 1
+        assert repo.count_unread_articles() == 2
+
+        unread_only = repo.list_articles_in_range(only_unread=True)
+        assert {a.id for a in unread_only} == {a2.id, a3.id}
+
+        # Mark unread back to None
+        reopened = repo.set_article_read(a1.id, None)
+        assert reopened is not None
+        assert reopened.read_at is None
+        assert repo.count_unread_articles() == 3
+
+        # Bulk mark_articles_read per feed
+        marked_f1 = repo.mark_articles_read(t_read, feed_id=f1.id)
+        assert marked_f1 == 2
+        assert repo.count_unread_articles() == 1
+        assert repo.mark_articles_read(t_read, feed_id=f1.id) == 0
+
+        # Bulk mark_articles_read globally
+        marked_rest = repo.mark_articles_read(t_read)
+        assert marked_rest == 1
+        assert repo.count_unread_articles() == 0
 
 
 class TestFakeRepository(RepositoryContract):

@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from less_news.adapters.scheduler import AsyncIntervalScheduler
-from less_news.ports import Scheduler
+from rss_distill.adapters.scheduler import AsyncIntervalScheduler
+from rss_distill.ports import Scheduler
 from tests.fakes import FixedClock, ManualScheduler
 
 

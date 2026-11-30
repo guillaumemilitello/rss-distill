@@ -9,11 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.fakes import FakeHttpClient, FixedClock, ManualScheduler
 
-from less_news.config import AppConfig, FeedConfig, ServerConfig
-from less_news.container import build_app
-from less_news.domain import HttpResponse
-from less_news.ports import HttpError
-from less_news.web import create_app
+from rss_distill.config import AppConfig, FeedConfig, ServerConfig
+from rss_distill.container import build_app
+from rss_distill.domain import HttpResponse
+from rss_distill.ports import HttpError
+from rss_distill.web import create_app
 
 _RSS_SAMPLE = b"""<?xml version="1.0" encoding="UTF-8" ?>
 <rss version="2.0"><channel><title>Tech</title>
@@ -126,11 +126,11 @@ def test_non_loopback_requires_token_and_login_flow(
     )
     container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
 
-    monkeypatch.delenv("LESS_NEWS_TOKEN", raising=False)
-    with pytest.raises(RuntimeError, match="LESS_NEWS_TOKEN"):
+    monkeypatch.delenv("RSS_DISTILL_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="RSS_DISTILL_TOKEN"):
         create_app(container, config_path=tmp_path / "config.yaml")
 
-    monkeypatch.setenv("LESS_NEWS_TOKEN", "nas-secret-123")
+    monkeypatch.setenv("RSS_DISTILL_TOKEN", "nas-secret-123")
     app = create_app(container, config_path=tmp_path / "config.yaml", close_repo_on_shutdown=False)
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200

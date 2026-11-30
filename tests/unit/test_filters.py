@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from less_news.core.filters import (
+from rss_distill.core.filters import (
     classify_entry,
     is_after_target_day,
     is_before_target_day,

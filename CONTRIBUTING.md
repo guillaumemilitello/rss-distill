@@ -11,7 +11,7 @@ uv run ruff format --check .
 uv run ruff check .
 uv run mypy src tests
 uv run lint-imports
-uv run pytest --cov=less_news --cov-fail-under=90
+uv run pytest --cov=rss_distill --cov-fail-under=90
 ```
 Never weaken the gate to make it pass (no lowering the coverage threshold, no blanket `# type: ignore`, no `noqa` without a reason comment, no deleted or skipped tests).
 
@@ -88,7 +88,7 @@ The same pattern applies to `HttpClient`, `FeedParser`, `ExtractionStrategy`, `D
 ---
 
 ## 5. Adding or Replacing an Implementation (recipe)
-1. Create `src/less_news/adapters/<port>_<impl>.py` implementing the Protocol from `ports.py`.
+1. Create `src/rss_distill/adapters/<port>_<impl>.py` implementing the Protocol from `ports.py`.
 2. Translate all library exceptions into port exceptions. Return only `domain.py` models.
 3. Add a line to the matching registry in `container.py` (lazy import string).
 4. If it needs a new dependency: add it as an **optional extra** in `pyproject.toml` and a decision entry in `PLAN.md` §3.

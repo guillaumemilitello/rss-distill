@@ -1,5 +1,5 @@
 syntax = "proto3";
-package less_news.v2;
+package rss_distill.v2;
 
 service StageService {
   rpc RunStage (RunStageRequest) returns (RunStageResponse);

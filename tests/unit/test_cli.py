@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from less_news.cli import main
+from rss_distill.cli import main
 
 
 def test_cli_run_once_with_empty_feeds(tmp_path: Path) -> None:

@@ -2,9 +2,9 @@
 
 import pytest
 
-from less_news.adapters.extract import RssSummaryStrategy, TieredExtractor
-from less_news.domain import Extraction, FeedEntry
-from less_news.ports import ContentExtractor
+from rss_distill.adapters.extract import RssSummaryStrategy, TieredExtractor
+from rss_distill.domain import Extraction, FeedEntry
+from rss_distill.ports import ContentExtractor
 from tests.fakes import FakeExtractor, FakeHttpClient
 
 

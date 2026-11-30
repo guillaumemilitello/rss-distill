@@ -1,10 +1,10 @@
 server:
   host: "127.0.0.1"
   port: 8080
-  db_path: "data/less_news.db"
+  db_path: "data/rss_distill.db"
 
 reader:
-  title: "Less News"
+  title: "RSS Distill"
   output_language: "en"
   refresh_interval_minutes: 30
   bootstrap_items_per_feed: 8
@@ -84,6 +84,6 @@ scheduler:
   jobs:
     - name: "ingest"
       interval_minutes: 30
-      stages: ["fetch", "extract", "compress"]
+      stages: ["fetch"]
       accounts: ["default"]
       enabled: true

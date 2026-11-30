@@ -18,4 +18,4 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy src tests
       - run: uv run lint-imports
-      - run: uv run pytest --cov=less_news --cov-fail-under=90
+      - run: uv run pytest --cov=rss_distill --cov-fail-under=90

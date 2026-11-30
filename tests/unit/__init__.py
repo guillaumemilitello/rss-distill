@@ -1,1 +1,1 @@
-"""Unit tests for less_news."""
+"""Unit tests for rss_distill."""

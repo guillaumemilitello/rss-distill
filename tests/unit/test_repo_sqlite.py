@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from less_news.adapters.repo_sqlite import SqliteRepository
-from less_news.domain import NewArticle
+from rss_distill.adapters.repo_sqlite import SqliteRepository
+from rss_distill.domain import NewArticle
 
 
 def test_migrations_are_idempotent(tmp_path: Path) -> None:
@@ -135,7 +135,7 @@ def test_migration_0003_upgrades_populated_v2_database(tmp_path: Path) -> None:
     import sqlite3
 
     db_path = tmp_path / "legacy.db"
-    mig_dir = Path("src/less_news/adapters/migrations")
+    mig_dir = Path("src/rss_distill/adapters/migrations")
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.executescript((mig_dir / "0001_init.sql").read_text(encoding="utf-8"))

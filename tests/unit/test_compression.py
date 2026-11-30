@@ -2,12 +2,12 @@
 
 from datetime import UTC, datetime
 
-from less_news.core.compression import (
+from rss_distill.core.compression import (
     MultiStageCompressor,
     SinglePassCompressor,
     validate_compression_output,
 )
-from less_news.domain import (
+from rss_distill.domain import (
     Article,
     CompressionContext,
     CompressionOutput,
@@ -15,7 +15,7 @@ from less_news.domain import (
     StoryCluster,
     TriageOutput,
 )
-from less_news.ports import LLMBudgetExceeded, LLMOutputError, LLMUnavailableError
+from rss_distill.ports import LLMBudgetExceeded, LLMOutputError, LLMUnavailableError
 from tests.fakes import FakeLLMProvider, FakeModelRouter
 
 

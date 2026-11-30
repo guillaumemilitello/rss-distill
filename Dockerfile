@@ -19,13 +19,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ARG GIT_SHA=dev
-ENV LESS_NEWS_GIT_SHA=${GIT_SHA} \
-    LESS_NEWS_CONFIG=/app/config/config.yaml \
-    LESS_NEWS__SERVER__HOST=0.0.0.0 \
-    LESS_NEWS__SERVER__PORT=8080 \
-    LESS_NEWS__SERVER__DB_PATH=/app/data/less_news.db \
-    LESS_NEWS__SERVICES__HOST=127.0.0.1 \
-    LESS_NEWS__SERVICES__LOG_DIR=/app/logs \
+ENV RSS_DISTILL_GIT_SHA=${GIT_SHA} \
+    RSS_DISTILL_CONFIG=/app/config/config.yaml \
+    RSS_DISTILL__SERVER__HOST=0.0.0.0 \
+    RSS_DISTILL__SERVER__PORT=8080 \
+    RSS_DISTILL__SERVER__DB_PATH=/app/data/rss_distill.db \
+    RSS_DISTILL__SERVICES__HOST=127.0.0.1 \
+    RSS_DISTILL__SERVICES__LOG_DIR=/app/logs \
     PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1
 

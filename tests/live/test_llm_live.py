@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from less_news.adapters.llm_gemini import GeminiProvider
-from less_news.config import ModelProfileConfig, load_config
-from less_news.core.compression_validation import (
+from rss_distill.adapters.llm_gemini import GeminiProvider
+from rss_distill.config import ModelProfileConfig, load_config
+from rss_distill.core.compression_validation import (
     COMPRESS_SYSTEM,
     TRIAGE_SYSTEM,
     format_compress_user,
@@ -17,7 +17,7 @@ from less_news.core.compression_validation import (
     validate_compression_output,
     validate_triage_output,
 )
-from less_news.domain import (
+from rss_distill.domain import (
     Article,
     CompressionContext,
     CompressionOutput,

@@ -3,15 +3,15 @@
 import pytest
 from pydantic import BaseModel, ConfigDict
 
-from less_news.adapters.llm_decorators import (
+from rss_distill.adapters.llm_decorators import (
     BudgetGuardProvider,
     ConfigModelRouter,
     DailyTokenTracker,
     FallbackChainProvider,
     RetryingProvider,
 )
-from less_news.domain import LLMRequest
-from less_news.ports import (
+from rss_distill.domain import LLMRequest
+from rss_distill.ports import (
     LLMAuthError,
     LLMBudgetExceeded,
     LLMOutputError,

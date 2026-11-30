@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from less_news.adapters.clock import FrozenClock, SystemClock
-from less_news.ports import Clock
+from rss_distill.adapters.clock import FrozenClock, SystemClock
+from rss_distill.ports import Clock
 from tests.fakes import FixedClock
 
 

@@ -7,10 +7,10 @@ import pytest
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, ConfigDict
 
-from less_news.adapters.llm_fake import FakeLLMProvider as AdapterFakeLLMProvider
-from less_news.adapters.llm_gemini import GeminiProvider
-from less_news.domain import LLMRequest, LLMResponse
-from less_news.ports import LLMOutputError, LLMProvider, LLMRateLimitError
+from rss_distill.adapters.llm_fake import FakeLLMProvider as AdapterFakeLLMProvider
+from rss_distill.adapters.llm_gemini import GeminiProvider
+from rss_distill.domain import LLMRequest, LLMResponse
+from rss_distill.ports import LLMOutputError, LLMProvider, LLMRateLimitError
 from tests.fakes import FakeLLMProvider
 
 

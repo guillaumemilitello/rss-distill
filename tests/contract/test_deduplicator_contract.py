@@ -4,9 +4,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from less_news.core.dedupe import ShingleDeduplicator
-from less_news.domain import Article, DedupeResult
-from less_news.ports import Deduplicator
+from rss_distill.core.dedupe import ShingleDeduplicator
+from rss_distill.domain import Article, DedupeResult
+from rss_distill.ports import Deduplicator
 from tests.fakes import NoopDeduplicator
 
 

@@ -1,13 +1,13 @@
 """Unit tests for extraction strategies and TieredExtractor."""
 
-from less_news.adapters.extract import (
+from rss_distill.adapters.extract import (
     Bs4Strategy,
     RssContentStrategy,
     RssSummaryStrategy,
     TieredExtractor,
     TrafilaturaStrategy,
 )
-from less_news.domain import FeedEntry, HttpResponse
+from rss_distill.domain import FeedEntry, HttpResponse
 from tests.fakes import FakeHttpClient
 
 _ARTICLE_HTML = b"""

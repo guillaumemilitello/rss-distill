@@ -4,18 +4,18 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from less_news.adapters.feed_feedparser import FeedparserParser
-from less_news.adapters.render_jinja import JinjaRenderer
-from less_news.cli import main
-from less_news.config import AppConfig, FeedConfig, PricingConfig
-from less_news.domain import HttpResponse, NewArticle
-from less_news.ops import (
+from rss_distill.adapters.feed_feedparser import FeedparserParser
+from rss_distill.adapters.render_jinja import JinjaRenderer
+from rss_distill.cli import main
+from rss_distill.config import AppConfig, FeedConfig, PricingConfig
+from rss_distill.domain import HttpResponse, NewArticle
+from rss_distill.ops import (
     check_feeds,
     format_status_report,
     prune_old_article_text,
     render_preview_from_fixtures,
 )
-from less_news.ports import HttpError
+from rss_distill.ports import HttpError
 from tests.fakes import FakeHttpClient, FakeRepository, FixedClock
 
 

@@ -2,8 +2,8 @@
 
 from datetime import UTC, datetime
 
-from less_news.core.ranking import TopicRanker
-from less_news.domain import Article, Feed
+from rss_distill.core.ranking import TopicRanker
+from rss_distill.domain import Article, Feed
 
 
 def _art(aid: int, feed_id: int, title: str) -> Article:

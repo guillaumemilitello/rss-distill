@@ -2,8 +2,8 @@
 
 from datetime import UTC, datetime
 
-from less_news.core.dedupe import ShingleDeduplicator
-from less_news.domain import Article
+from rss_distill.core.dedupe import ShingleDeduplicator
+from rss_distill.domain import Article
 
 
 def _art(art_id: int, title: str) -> Article:

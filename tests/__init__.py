@@ -1,1 +1,1 @@
-"""Test suite for less_news."""
+"""Test suite for rss_distill."""

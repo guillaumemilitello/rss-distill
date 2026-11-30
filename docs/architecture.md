@@ -1,4 +1,4 @@
-# `read_less_news` — Architecture (Single Source of Truth)
+# `rss-distill` — Architecture (Single Source of Truth)
 
 ## 1. Principles
 1. **Single user, local first.** No auth by default, binds `127.0.0.1`. No email.
@@ -89,9 +89,9 @@ Rules for every port:
 - Selection by config uses a small registry of **lazy import strings**, so optional SDKs are only imported when selected:
   ```python
   LLM_PROVIDERS: dict[str, str] = {
-      "gemini": "less_news.adapters.llm_gemini:GeminiProvider",
-      "fake":   "less_news.adapters.llm_fake:FakeLLMProvider",   # demo/dev, deterministic
-      # "openai": "less_news.adapters.llm_openai:OpenAIProvider",  # future, optional extra
+      "gemini": "rss_distill.adapters.llm_gemini:GeminiProvider",
+      "fake":   "rss_distill.adapters.llm_fake:FakeLLMProvider",   # demo/dev, deterministic
+      # "openai": "rss_distill.adapters.llm_openai:OpenAIProvider",  # future, optional extra
   }
   EXTRACTION_STRATEGIES: dict[str, str] = {
       "rss_content": "...:RssContentStrategy",
@@ -109,7 +109,7 @@ Rules for every port:
 
 ## 3. Module Layout
 ```text
-src/less_news/
+src/rss_distill/
 ├── config.py              # Pydantic Settings (.env) + YAML loader & validation
 ├── domain.py              # Frozen models & enums (Article, Feed, Issue, Story, LLMRequest…)
 ├── ports.py               # All Protocols + port-level exception types
@@ -308,6 +308,13 @@ erDiagram
         int consecutive_failures
         string last_error
         string last_checked_at
+        int article_count
+        int read_count
+        int unread_count
+        int extracted_count
+        int unextracted_count
+        int compressed_count
+        int uncompressed_count
     }
     ARTICLES {
         int id PK
@@ -330,6 +337,7 @@ erDiagram
         string compression_model
         string published_at
         string discovered_at
+        string read_at
         string status "pending|delivered|ignored"
         string ignore_reason
         int attempts
@@ -384,17 +392,21 @@ erDiagram
 - Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=15000` (with `BEGIN IMMEDIATE` transactions for multi-process safety inside the all-in-one NAS container).
 - Migrations: `PRAGMA user_version` + ordered SQL files.
 - Timestamps: UTC ISO-8601 from `Clock`.
-- `less-news prune` nulls `text` for articles older than 30 days. The rows and hashes stay forever.
+- `rss-distill prune` nulls `text` for articles older than 30 days. The rows and hashes stay forever.
 
 ---
 
 ## 7. Web UI (`web.py`)
 | Route | Method | Behaviour |
 | :--- | :--- | :--- |
-| `/` | GET | Reading view displaying all ingested articles (title, link, feed, compressed text). |
-| `/articles` | GET | Articles Explorer with UTC date/time filtering, collapsible feeds, and lazy-loaded article details. |
-| `/api/articles` | GET | JSON list of article headers for a feed and `[from_ts, to_ts]` range (paginated). |
-| `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `compressed_text`, `image_url`, `has_image`, etc.). |
+| `/` | GET | Redirects (`303`) to `/articles` (Reading view decommissioned). |
+| `/articles` | GET | Articles Explorer with UTC date/time filtering, collapsible feeds, lazy-loaded article details, and on-demand extract/compress actions. |
+| `/api/articles` | GET | JSON list of article headers for a feed and `[from_ts, to_ts]` range (paginated, supports `only_unread`). |
+| `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `compressed_text`, `read_at`, `image_url`, `has_image`, etc.). |
+| `/api/articles/{id}/read` | POST | Mark a single article as read (`read: true`) or unread (`read: false`) and return updated unread counters. |
+| `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id` / `[from_ts, to_ts]`). |
+| `/api/articles/{id}/extract` | POST | On-demand single-article text extraction and lead image caching. |
+| `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |
 | `/issues/{id}` | GET | Issue page. Sets `opened_at` if it is null. |
@@ -403,10 +415,10 @@ erDiagram
 
 - **Header**: last/next run, "Refresh now" (disabled while a run is in progress), failing feeds in `<details>`, active `provider:model`.
 - **Constraints**: zero JS frameworks (minimal dependency-free vanilla JS only for `/articles` lazy loading), embedded CSS, dark mode, `72ch`. Autoescape on; lazy-loaded DOM uses safe `textContent`. LLM/feed text is never marked `|safe`.
-- **Security**: binds `127.0.0.1`. A non-loopback bind requires `LESS_NEWS_TOKEN`.
+- **Security**: binds `127.0.0.1`. A non-loopback bind requires `RSS_DISTILL_TOKEN`.
 - **Scheduler**: the `Scheduler` port is started in the FastAPI lifespan. On startup, a run happens if the last successful run is older than the interval. Runs execute in a thread behind a lock. A stale `running` row is marked `failed` on startup. uvicorn runs with 1 worker.
 
 ---
 
 ## 8. Observability
-Structured stdout logs (`run_id`, `feed`, `article_id`, `stage`, `provider`, `model`). The `runs` table, `/healthz`, and the UI header expose run state. `less-news status` prints recent runs, feed health, article counts, and tokens used today.
+Structured stdout logs (`run_id`, `feed`, `article_id`, `stage`, `provider`, `model`). The `runs` table, `/healthz`, and the UI header expose run state. `rss-distill status` prints recent runs, feed health, article counts, and tokens used today.

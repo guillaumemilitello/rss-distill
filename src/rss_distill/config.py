@@ -183,9 +183,21 @@ class FeedConfig(ConfigModel):
     full_content_in_rss: bool = False
     refresh_interval_minutes: int | None = Field(default=None, ge=1)
     blocked_keywords: list[str] = Field(default_factory=list)
+    blocked_regex: list[str] = Field(default_factory=list)
     compress_provider: str | None = None
     compress_model: str | None = None
     compress_prompt: str | None = None
+
+    @field_validator("blocked_regex")
+    @classmethod
+    def validate_blocked_regex(cls, value: list[str]) -> list[str]:
+        """Ensure all per-feed title blocking regex patterns compile cleanly."""
+        for pattern in value:
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Invalid feed blocked_regex '{pattern}': {exc}") from exc
+        return value
 
     @field_validator("url")
     @classmethod

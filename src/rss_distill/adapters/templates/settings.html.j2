@@ -54,6 +54,9 @@
                     {% if feed.compress_prompt %}
                       <span class="badge badge-running">Custom prompt</span>
                     {% endif %}
+                    {% if feed.blocked_regex %}
+                      <span class="badge badge-warning">{{ feed.blocked_regex|length }} title filter(s)</span>
+                    {% endif %}
                     <div class="meta">{{ feed.url }}</div>
                   </div>
                   <form method="post" action="/settings/feeds/delete" style="margin:0;">
@@ -82,6 +85,11 @@
                     <div class="field">
                       <label>Custom Compress Prompt (optional)
                         <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt">{{ feed.compress_prompt or '' }}</textarea>
+                      </label>
+                    </div>
+                    <div class="field">
+                      <label>Title Blocking Regex (one per line, case-insensitive)
+                        <textarea name="blocked_regex" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b">{{ feed.blocked_regex | join('\n') }}</textarea>
                       </label>
                     </div>
                     <div class="field">
@@ -120,6 +128,11 @@
           <div class="field">
             <label>Custom Compress Prompt (optional)
               <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt"></textarea>
+            </label>
+          </div>
+          <div class="field">
+            <label>Title Blocking Regex (one per line, case-insensitive)
+              <textarea name="blocked_regex" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b"></textarea>
             </label>
           </div>
           <div class="field">

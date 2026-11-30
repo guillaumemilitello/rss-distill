@@ -98,3 +98,31 @@ def test_env_var_overrides_yaml_value(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("RSS_DISTILL__SERVER__DB_PATH", "from_env.db")
     cfg = load_config(cfg_path)
     assert cfg.server.db_path == "from_env.db"
+
+
+def test_feed_blocked_regex_validation() -> None:
+    cfg = AppConfig.model_validate(
+        {
+            "feeds": [
+                {
+                    "name": "Tech",
+                    "url": "https://example.com/feed.xml",
+                    "blocked_regex": [r"^Sponsored:", r"\bDeal\b"],
+                }
+            ]
+        }
+    )
+    assert cfg.feeds[0].blocked_regex == [r"^Sponsored:", r"\bDeal\b"]
+
+    with pytest.raises(ValidationError, match="Invalid feed blocked_regex"):
+        AppConfig.model_validate(
+            {
+                "feeds": [
+                    {
+                        "name": "Tech",
+                        "url": "https://example.com/feed.xml",
+                        "blocked_regex": ["[unclosed"],
+                    }
+                ]
+            }
+        )

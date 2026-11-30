@@ -10,6 +10,7 @@ from rss_distill.core.filters import (
     is_before_target_day,
     matches_blocked_keywords,
     matches_blocked_regex,
+    matches_title_blocked_regex,
 )
 
 
@@ -98,6 +99,48 @@ def test_classify_entry_full_day_and_filters() -> None:
     assert matches_blocked_regex("Education policy", "", [r"\bcat\b"]) is False
     assert matches_blocked_regex("Apple announces iPhone", "", [r"(?!.*Apple TV).*Apple"]) is True
     assert matches_blocked_regex("Apple TV new show", "", [r"(?!.*Apple TV).*Apple"]) is False
+
+
+@pytest.mark.parametrize(
+    ("title", "patterns", "expected"),
+    [
+        ("Sponsored: Big Sale", [r"^Sponsored:", r"\bDeal\b"], True),
+        ("Daily Deal on Laptops", [r"^Sponsored:", r"\bDeal\b"], True),
+        ("Python 3.13 Released", [r"^Sponsored:", r"\bDeal\b"], False),
+        ("Anything", [], False),
+    ],
+)
+def test_matches_title_blocked_regex(title: str, patterns: list[str], expected: bool) -> None:
+    assert matches_title_blocked_regex(title, patterns) is expected
+
+
+def test_classify_entry_per_feed_title_blocked_regex_ignores_summary() -> None:
+    target_day = datetime(2026, 11, 18, 0, 0, tzinfo=UTC)
+    # Match in title -> blocked
+    assert classify_entry(
+        index=0,
+        bootstrapped=True,
+        bootstrap_items_per_feed=3,
+        published_at=datetime(2026, 11, 18, 10, 0, tzinfo=UTC),
+        discovered_at=target_day,
+        title="WEEKLY ROUNDUP: Top links",
+        summary="Regular summary",
+        blocked_keywords=[],
+        title_blocked_regex=[r"^weekly roundup", r"\bpromo\b"],
+    ) == ("ignored", "blocked")
+
+    # Match only in summary -> NOT blocked by title_blocked_regex
+    assert classify_entry(
+        index=0,
+        bootstrapped=True,
+        bootstrap_items_per_feed=3,
+        published_at=datetime(2026, 11, 18, 10, 0, tzinfo=UTC),
+        discovered_at=target_day,
+        title="Interesting Engineering Post",
+        summary="This contains weekly roundup in the summary only",
+        blocked_keywords=[],
+        title_blocked_regex=[r"weekly roundup"],
+    ) == ("pending", None)
     assert classify_entry(
         index=0,
         bootstrapped=True,

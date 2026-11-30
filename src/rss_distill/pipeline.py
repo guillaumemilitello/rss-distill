@@ -131,6 +131,7 @@ def _fetch_and_ingest_feed(
     feed_cfg_by_url = {f.url: f for f in config.feeds}
     feed_cfg = feed_cfg_by_url.get(feed.url)
     feed_keywords = feed_cfg.blocked_keywords if feed_cfg else []
+    feed_title_regex = feed_cfg.blocked_regex if feed_cfg else []
     all_keywords = [*config.filters.blocked_keywords, *feed_keywords]
     all_regex = config.filters.blocked_regex
 
@@ -158,6 +159,7 @@ def _fetch_and_ingest_feed(
             summary=entry.summary,
             blocked_keywords=all_keywords,
             blocked_regex=all_regex,
+            title_blocked_regex=feed_title_regex,
         )
         if reason != "too_old":
             matched_day_idx += 1

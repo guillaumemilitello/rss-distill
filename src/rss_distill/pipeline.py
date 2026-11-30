@@ -11,7 +11,6 @@ from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url
 from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
 from rss_distill.core.filters import classify_entry, is_after_target_day
 from rss_distill.core.images import fetch_article_image
-from rss_distill.core.ranking import TopicRanker
 from rss_distill.domain import (
     Article,
     CompressionContext,
@@ -19,7 +18,6 @@ from rss_distill.domain import (
     FeedEntry,
     Issue,
     NewArticle,
-    RankedBriefing,
     Run,
     RunStatus,
     RunTrigger,
@@ -36,7 +34,6 @@ from rss_distill.ports import (
     HttpError,
     ImageProcessor,
     LLMProvider,
-    Ranker,
     Repository,
 )
 
@@ -134,8 +131,8 @@ def _fetch_and_ingest_feed(
     feed_cfg_by_url = {f.url: f for f in config.feeds}
     feed_cfg = feed_cfg_by_url.get(feed.url)
     feed_keywords = feed_cfg.blocked_keywords if feed_cfg else []
-    all_keywords = [*config.filters.effective_never_keywords(), *feed_keywords]
-    all_regex = config.filters.effective_never_regex()
+    all_keywords = [*config.filters.blocked_keywords, *feed_keywords]
+    all_regex = config.filters.blocked_regex
 
     target_date = now.astimezone(UTC).date()
     new_items: list[NewArticle] = []
@@ -495,17 +492,17 @@ def compress_articles_stage(
     return compressed, total_input_tokens
 
 
-def rank_stage(
+def compress_stage(
     *,
     config: AppConfig,
     clock: Clock,
     deduplicator: Deduplicator,
+    compressor: Compressor,
     repo: Repository,
-    ranker: Ranker | None = None,
+    run_id: int,
     extracted: list[Article] | None = None,
-    run_id: int = 0,
-) -> tuple[RankedBriefing, list[Article], list[Article]]:
-    """Step 2b: Deduplicate, filter repeats, and rank topics per feed category."""
+) -> tuple[Issue | None, int]:
+    """Step 3: Deduplicate, compress newsletter sections by category, and commit Issue."""
     if extracted is None:
         max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
         extracted = repo.list_pending_articles(limit=max_total)
@@ -527,60 +524,17 @@ def rank_stage(
     survivors = [a for a in extracted if a.id not in repeat_set][
         : config.reader.max_articles_per_batch
     ]
-    active_ranker = ranker or TopicRanker(
-        always_weight=config.ranking.always_weight,
-        coverage_weight=config.ranking.coverage_weight,
-        more_weight=config.ranking.more_weight,
-        less_weight=config.ranking.less_weight,
-        lead_score_threshold=config.ranking.lead_score_threshold,
-        always_regex=config.filters.always_regex,
-        more_regex=config.filters.effective_more_regex(),
-        less_regex=config.filters.less_regex,
-        never_regex=config.filters.effective_never_regex(),
-    )
-    feeds_by_id = {f.id: f for f in repo.list_feeds()}
-    briefing = active_ranker.rank(survivors, dedupe_res.groups, feeds_by_id)
-    if briefing.blocked_article_ids:
-        repo.mark_articles_ignored(briefing.blocked_article_ids, "blocked")
-        blocked_set = set(briefing.blocked_article_ids)
-        survivors = [a for a in survivors if a.id not in blocked_set]
-    for cat, topics in briefing.by_category.items():
-        logger.info(
-            "run_id=%d stage=rank category=%r topics=%d top_score=%.1f",
-            run_id,
-            cat,
-            len(topics),
-            topics[0].score if topics else 0.0,
-        )
-    return briefing, survivors, recent
-
-
-def compress_stage(
-    *,
-    config: AppConfig,
-    clock: Clock,
-    deduplicator: Deduplicator,
-    compressor: Compressor,
-    repo: Repository,
-    run_id: int,
-    ranker: Ranker | None = None,
-    extracted: list[Article] | None = None,
-) -> tuple[Issue | None, int]:
-    """Step 3: Rank per category, compress newsletter sections, and commit Issue."""
-    briefing, survivors, recent = rank_stage(
-        config=config,
-        clock=clock,
-        deduplicator=deduplicator,
-        repo=repo,
-        ranker=ranker,
-        extracted=extracted,
-        run_id=run_id,
-    )
     if not survivors:
         logger.info("run_id=%d stage=compress batch=0 message='No new articles'", run_id)
         return None, 0
 
-    by_id = {a.id: a for a in survivors}
+    feeds_by_id = {f.id: f for f in repo.list_feeds()}
+    by_category: dict[str, list[Article]] = {}
+    for art in survivors:
+        feed = feeds_by_id.get(art.feed_id)
+        category = feed.category if feed is not None else "General"
+        by_category.setdefault(category, []).append(art)
+
     all_stories: list[Story] = []
     all_repeat_ids: list[int] = []
     all_deferred_ids: list[int] = []
@@ -588,10 +542,7 @@ def compress_stage(
     total_out = 0
     models_used_list: list[str] = []
 
-    for category, topics in briefing.by_category.items():
-        cat_articles = [by_id[aid] for t in topics for aid in t.article_ids if aid in by_id]
-        if not cat_articles:
-            continue
+    for category, cat_articles in by_category.items():
         logger.info(
             "run_id=%d stage=compress category=%r articles=%d article_ids=%s",
             run_id,
@@ -605,8 +556,7 @@ def compress_stage(
                 output_language=config.reader.output_language,
                 category=category,
                 recent_headlines=[a.title for a in recent],
-                dedupe_groups=[t.article_ids for t in topics],
-                ranked_topics=topics,
+                dedupe_groups=dedupe_res.groups,
             ),
         )
         all_stories.extend(comp_res.stories)
@@ -667,13 +617,12 @@ def run_once(
     deduplicator: Deduplicator,
     compressor: Compressor,
     repo: Repository,
-    ranker: Ranker | None = None,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
     trigger: RunTrigger = "cli",
 ) -> tuple[Run, Issue | None] | None:
     """Execute one full pipeline run (fetch -> extract -> per-article compress)."""
-    _ = (deduplicator, compressor, ranker)
+    _ = (deduplicator, compressor)
     if not _RUN_LOCK.acquire(blocking=False):
         logger.warning("stage=lock message='Another run is already in progress'")
         return None

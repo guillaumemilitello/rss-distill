@@ -12,7 +12,6 @@ RunTrigger = Literal["schedule", "startup", "manual", "cli"]
 RunStatus = Literal["running", "ok", "partial", "failed"]
 LLMTask = Literal["triage", "compress"]
 ClusterKind = Literal["new", "followup", "repeat_of_previous"]
-TopicTier = Literal["lead", "brief", "quick_hit"]
 StageStatus = Literal["idle", "pending", "running", "done", "warning", "error"]
 
 
@@ -190,26 +189,6 @@ class DedupeResult(DomainModel):
     repeat_ids: list[int]
 
 
-class RankedTopic(DomainModel):
-    """A scored topic cluster within a feed category (4-tier: always, more, less, never)."""
-
-    category: str
-    article_ids: list[int]
-    score: float
-    matched_always: list[str] = Field(default_factory=list)
-    matched_more: list[str] = Field(default_factory=list)
-    matched_less: list[str] = Field(default_factory=list)
-    matched_interests: list[str] = Field(default_factory=list)
-    tier: TopicTier = "brief"
-
-
-class RankedBriefing(DomainModel):
-    """Articles grouped by feed category and ranked by importance, plus blocked IDs."""
-
-    by_category: dict[str, list[RankedTopic]] = Field(default_factory=dict)
-    blocked_article_ids: list[int] = Field(default_factory=list)
-
-
 class CompressionContext(DomainModel):
     """Context passed to a Compressor."""
 
@@ -217,7 +196,6 @@ class CompressionContext(DomainModel):
     category: str | None = None
     recent_headlines: list[str] = Field(default_factory=list)
     dedupe_groups: list[list[int]] = Field(default_factory=list)
-    ranked_topics: list[RankedTopic] = Field(default_factory=list)
 
 
 class CompressionResult(DomainModel):

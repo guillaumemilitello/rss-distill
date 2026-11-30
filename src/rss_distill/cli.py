@@ -112,9 +112,8 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("fetch", "Step 1: Fetch RSS feeds and save new articles"),
         ("extract", "Step 2: Extract full text for pending articles"),
-        ("rank", "Step 4: Deduplicate and rank pending articles per category"),
-        ("compress", "Step 5: Compress pending articles with LLM and create Issue"),
-        ("run-once", "Run full pipeline (fetch -> extract -> rank -> compress)"),
+        ("compress", "Step 3: Compress pending articles with LLM and create Issue"),
+        ("run-once", "Run full pipeline (fetch -> extract -> compress)"),
         ("serve", "Start the local web UI + scheduler"),
     ):
         sub.add_parser(name, parents=[common, stage_flags], help=help_text)
@@ -228,7 +227,6 @@ def main(argv: list[str] | None = None) -> int:
                 deduplicator=container.deduplicator,
                 compressor=container.compressor,
                 repo=container.repository,
-                ranker=container.ranker,
                 trigger="cli",
             )
             if result is None:

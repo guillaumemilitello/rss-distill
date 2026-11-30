@@ -36,7 +36,6 @@ def test_cli_step_by_step_with_date_and_output(tmp_path: Path) -> None:
     custom_db = tmp_path / "custom.db"
     out_fetch = tmp_path / "01_fetch.json"
     out_extract = tmp_path / "02_extract.json"
-    out_rank = tmp_path / "02b_rank.json"
     out_compress = tmp_path / "03_compress.json"
     cfg_path.write_text(
         "llm:\n  enabled: false\nfeeds: []\n",
@@ -87,24 +86,6 @@ def test_cli_step_by_step_with_date_and_output(tmp_path: Path) -> None:
         == 0
     )
     assert out_extract.exists()
-
-    assert (
-        main(
-            [
-                "rank",
-                "--config",
-                str(cfg_path),
-                "--date",
-                "2026-11-18",
-                "--db",
-                str(custom_db),
-                "--output",
-                str(out_rank),
-            ]
-        )
-        == 0
-    )
-    assert out_rank.exists()
 
     assert (
         main(

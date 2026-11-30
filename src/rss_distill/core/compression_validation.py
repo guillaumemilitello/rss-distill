@@ -75,22 +75,7 @@ def format_compress_user(
     lines = [f"Output language: {context.output_language}"]
     if context.category:
         lines.append(f"Section category (use verbatim): {context.category}")
-    if context.ranked_topics:
-        lines.append("Ranked topics (highest importance first):")
-        for topic in context.ranked_topics:
-            tags: list[str] = []
-            if topic.matched_always:
-                tags.append(f"always={topic.matched_always}")
-            if topic.matched_more or topic.matched_interests:
-                tags.append(f"more={topic.matched_more or topic.matched_interests}")
-            if topic.matched_less:
-                tags.append(f"less={topic.matched_less}")
-            tag_str = f" {' '.join(tags)}" if tags else ""
-            lines.append(
-                f"- tier={topic.tier} score={topic.score:.1f} "
-                f"sources={len(topic.article_ids)} ids={topic.article_ids}{tag_str}"
-            )
-    elif context.dedupe_groups:
+    if context.dedupe_groups:
         batch_ids = {a.id for a in batch}
         relevant_groups = [
             [aid for aid in g if aid in batch_ids]

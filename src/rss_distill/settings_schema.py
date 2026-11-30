@@ -16,77 +16,22 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
     ),
     SettingSection(
         id="rules",
-        title="Topic Rules & Ranking (4-Tier Regex)",
-        nav_label="Topic Rules & Ranking",
+        title="Global Filters",
+        nav_label="Global Filters",
         fields=[
             SettingField(
-                name="coverage_weight",
-                config_path="ranking.coverage_weight",
-                label="Coverage weight",
-                kind="float",
-                min_value=0,
-                step=0.5,
-            ),
-            SettingField(
-                name="more_weight",
-                config_path="ranking.more_weight",
-                label="More weight (+)",
-                kind="float",
-                min_value=0,
-                step=0.5,
-            ),
-            SettingField(
-                name="less_weight",
-                config_path="ranking.less_weight",
-                label="Less weight (-)",
-                kind="float",
-                min_value=0,
-                step=0.5,
-            ),
-            SettingField(
-                name="lead_score_threshold",
-                config_path="ranking.lead_score_threshold",
-                label="Lead score threshold",
-                kind="float",
-                min_value=0,
-                step=0.5,
-            ),
-            SettingField(
-                name="always_regex",
-                config_path="filters.always_regex",
-                label="Always Regex (pinned top priority, one per line)",
+                name="blocked_regex",
+                config_path="filters.blocked_regex",
+                label="Global Blocked Regex (one per line)",
                 kind="lines",
                 rows=3,
-            ),
-            SettingField(
-                name="more_regex",
-                config_path="filters.more_regex",
-                label="More Regex (boost priority, one per line)",
-                kind="lines",
-                rows=3,
-                sync_paths=["filters.interest_regex"],
-            ),
-            SettingField(
-                name="less_regex",
-                config_path="filters.less_regex",
-                label="Less Regex (demote to quick hit, one per line)",
-                kind="lines",
-                rows=3,
-            ),
-            SettingField(
-                name="never_regex",
-                config_path="filters.never_regex",
-                label="Never Regex (drop completely, one per line)",
-                kind="lines",
-                rows=3,
-                sync_paths=["filters.blocked_regex"],
             ),
             SettingField(
                 name="blocked_keywords",
                 config_path="filters.blocked_keywords",
-                label="Blocked Keywords (one per line)",
+                label="Global Blocked Keywords (one per line)",
                 kind="lines",
-                rows=2,
+                rows=3,
             ),
         ],
     ),
@@ -341,8 +286,4 @@ def apply_form_updates(
                 _set_nested(dump, field.config_path, val)
                 for sync_path in field.sync_paths:
                     _set_nested(dump, sync_path, val)
-        if "blocked_regex" in form and "never_regex" not in form:
-            rx = [line.strip() for line in form["blocked_regex"].splitlines() if line.strip()]
-            _set_nested(dump, "filters.never_regex", rx)
-            _set_nested(dump, "filters.blocked_regex", rx)
     return AppConfig.model_validate(dump)

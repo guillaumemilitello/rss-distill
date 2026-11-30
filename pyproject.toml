@@ -34,7 +34,6 @@ gemini = [
 rss-distill = "rss_distill.cli:main"
 rss-distill-fetch = "rss_distill.services.entrypoints:run_fetch"
 rss-distill-extract = "rss_distill.services.entrypoints:run_extract"
-rss-distill-rank = "rss_distill.services.entrypoints:run_rank"
 rss-distill-compress = "rss_distill.services.entrypoints:run_compress"
 rss-distill-scheduler = "rss_distill.services.entrypoints:run_scheduler"
 rss-distill-web = "rss_distill.services.entrypoints:run_web"

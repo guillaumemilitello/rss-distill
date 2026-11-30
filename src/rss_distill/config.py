@@ -157,31 +157,12 @@ class DedupeConfig(ConfigModel):
 
 
 class FiltersConfig(ConfigModel):
-    """4-tier topic/keyword preference rules (always, more, less, never)."""
+    """Global deterministic article blocking filters (keywords and regex)."""
 
-    always_keywords: list[str] = Field(default_factory=list)
-    always_regex: list[str] = Field(default_factory=list)
-    more_keywords: list[str] = Field(default_factory=list)
-    more_regex: list[str] = Field(default_factory=list)
-    less_keywords: list[str] = Field(default_factory=list)
-    less_regex: list[str] = Field(default_factory=list)
-    never_keywords: list[str] = Field(default_factory=list)
-    never_regex: list[str] = Field(default_factory=list)
-
-    # Legacy aliases kept synced for backwards compatibility
     blocked_keywords: list[str] = Field(default_factory=list)
     blocked_regex: list[str] = Field(default_factory=list)
-    interest_keywords: list[str] = Field(default_factory=list)
-    interest_regex: list[str] = Field(default_factory=list)
 
-    @field_validator(
-        "always_regex",
-        "more_regex",
-        "less_regex",
-        "never_regex",
-        "blocked_regex",
-        "interest_regex",
-    )
+    @field_validator("blocked_regex")
     @classmethod
     def validate_regexes(cls, value: list[str]) -> list[str]:
         """Ensure all regex patterns compile cleanly."""
@@ -191,33 +172,6 @@ class FiltersConfig(ConfigModel):
             except re.error as exc:
                 raise ValueError(f"Invalid regex '{pattern}': {exc}") from exc
         return value
-
-    def effective_never_keywords(self) -> list[str]:
-        """Return merged never_keywords and blocked_keywords."""
-        return list(dict.fromkeys([*self.never_keywords, *self.blocked_keywords]))
-
-    def effective_never_regex(self) -> list[str]:
-        """Return merged never_regex and blocked_regex."""
-        return list(dict.fromkeys([*self.never_regex, *self.blocked_regex]))
-
-    def effective_more_keywords(self) -> list[str]:
-        """Return merged more_keywords and interest_keywords."""
-        return list(dict.fromkeys([*self.more_keywords, *self.interest_keywords]))
-
-    def effective_more_regex(self) -> list[str]:
-        """Return merged more_regex and interest_regex."""
-        return list(dict.fromkeys([*self.more_regex, *self.interest_regex]))
-
-
-class RankingConfig(ConfigModel):
-    """Deterministic 4-tier topic ranking weights (always, more, less, coverage)."""
-
-    always_weight: float = Field(default=100.0, ge=0.0)
-    coverage_weight: float = Field(default=3.0, ge=0.0)
-    more_weight: float = Field(default=2.0, ge=0.0)
-    less_weight: float = Field(default=1.5, ge=0.0)
-    interest_weight: float = Field(default=2.0, ge=0.0)
-    lead_score_threshold: float = Field(default=3.0, ge=0.0)
 
 
 class FeedConfig(ConfigModel):
@@ -295,7 +249,6 @@ class ServicesConfig(ConfigModel):
     host: str = "127.0.0.1"
     fetch_port: int = Field(default=50051, ge=1, le=65535)
     extract_port: int = Field(default=50052, ge=1, le=65535)
-    rank_port: int = Field(default=50053, ge=1, le=65535)
     compress_port: int = Field(default=50054, ge=1, le=65535)
     rpc_timeout_seconds: int = Field(default=300, ge=5)
     log_dir: str = "logs"
@@ -305,7 +258,6 @@ class ServicesConfig(ConfigModel):
         ports = {
             "fetch": self.fetch_port,
             "extract": self.extract_port,
-            "rank": self.rank_port,
             "compress": self.compress_port,
         }
         if stage not in ports:
@@ -318,15 +270,15 @@ class ScheduledJobConfig(ConfigModel):
 
     name: str
     interval_minutes: int = Field(ge=1)
-    stages: list[Literal["fetch", "extract", "rank", "compress"]]
+    stages: list[Literal["fetch", "extract", "compress"]]
     accounts: list[str] = Field(default_factory=lambda: ["default"])
     enabled: bool = True
 
     @field_validator("stages")
     @classmethod
     def validate_stages_non_empty(
-        cls, value: list[Literal["fetch", "extract", "rank", "compress"]]
-    ) -> list[Literal["fetch", "extract", "rank", "compress"]]:
+        cls, value: list[Literal["fetch", "extract", "compress"]]
+    ) -> list[Literal["fetch", "extract", "compress"]]:
         """Ensure a scheduled job has at least one stage."""
         if not value:
             raise ValueError("scheduler.jobs[].stages must not be empty")
@@ -355,7 +307,6 @@ class AppConfig(BaseSettings):
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
     filters: FiltersConfig = Field(default_factory=FiltersConfig)
-    ranking: RankingConfig = Field(default_factory=RankingConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     services: ServicesConfig = Field(default_factory=ServicesConfig)

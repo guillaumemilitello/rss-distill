@@ -61,11 +61,6 @@ def run_extract(argv: list[str] | None = None) -> int:
     return _serve_stage("extract", argv)
 
 
-def run_rank(argv: list[str] | None = None) -> int:
-    """Run the rank gRPC microservice."""
-    return _serve_stage("rank", argv)
-
-
 def run_compress(argv: list[str] | None = None) -> int:
     """Run the compress gRPC microservice."""
     return _serve_stage("compress", argv)

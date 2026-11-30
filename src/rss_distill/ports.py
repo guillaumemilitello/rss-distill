@@ -33,7 +33,6 @@ from rss_distill.domain import (
     ModelTokenUsage,
     NewArticle,
     ParsedFeed,
-    RankedBriefing,
     Run,
     RunStatus,
     RunTrigger,
@@ -129,17 +128,6 @@ class Deduplicator(Protocol):
     """Deduplicates candidate articles against each other and recent items."""
 
     def dedupe(self, candidates: list[Article], recent: list[Article]) -> DedupeResult: ...
-
-
-class Ranker(Protocol):
-    """Scores, clusters, and ranks articles per feed category."""
-
-    def rank(
-        self,
-        articles: list[Article],
-        dedupe_groups: list[list[int]],
-        feeds_by_id: dict[int, Feed],
-    ) -> RankedBriefing: ...
 
 
 class LLMProvider(Protocol):

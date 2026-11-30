@@ -70,10 +70,11 @@ def test_services_config_address_for_and_validation() -> None:
     cfg = ServicesConfig()
     assert cfg.address_for("fetch") == "127.0.0.1:50051"
     assert cfg.address_for("extract") == "127.0.0.1:50052"
-    assert cfg.address_for("rank") == "127.0.0.1:50053"
     assert cfg.address_for("compress") == "127.0.0.1:50054"
     with pytest.raises(ValueError, match="Unknown gRPC stage"):
         cfg.address_for("unknown")
+    with pytest.raises(ValueError, match="Unknown gRPC stage"):
+        cfg.address_for("rank")
 
     with pytest.raises(ValueError, match="stages must not be empty"):
         ScheduledJobConfig(name="empty", interval_minutes=30, stages=[])
@@ -139,7 +140,7 @@ def test_scheduler_service_ticks_due_jobs_and_stops_on_failure() -> None:
                     {
                         "name": "disabled",
                         "interval_minutes": 10,
-                        "stages": ["rank"],
+                        "stages": ["compress"],
                         "enabled": False,
                     },
                 ]
@@ -249,9 +250,8 @@ def test_service_entrypoints_dispatch(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(entrypoints, "serve_grpc", _fake_serve)
     assert entrypoints.run_fetch(["--config", str(cfg_file)]) == 0
     assert entrypoints.run_extract(["--config", str(cfg_file)]) == 0
-    assert entrypoints.run_rank(["--config", str(cfg_file)]) == 0
     assert entrypoints.run_compress(["--config", str(cfg_file)]) == 0
-    assert [s[0] for s in served] == ["fetch-svc", "extract-svc", "rank-svc", "compress-svc"]
+    assert [s[0] for s in served] == ["fetch-svc", "extract-svc", "compress-svc"]
 
     monkeypatch.setattr(entrypoints, "install_shutdown_signals", lambda ev: ev.set())
     assert entrypoints.run_scheduler(["--config", str(cfg_file)]) == 0

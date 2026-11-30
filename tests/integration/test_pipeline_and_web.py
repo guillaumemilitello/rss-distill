@@ -396,7 +396,7 @@ def test_processing_page_runs_all_vertical_steps(tmp_path: Path) -> None:
     client = TestClient(create_app(container))
 
     assert client.get("/processing").status_code == 200
-    for step in ("fetch", "extract", "dedupe", "rank", "compress", "run-once"):
+    for step in ("fetch", "extract", "dedupe", "compress", "run-once"):
         resp = client.post(f"/processing/run/{step}", follow_redirects=False)
         assert resp.status_code == 303
     assert "Pipeline Processing" in client.get("/processing").text

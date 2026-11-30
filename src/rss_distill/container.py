@@ -28,7 +28,6 @@ from rss_distill.core.compression import (
     PassthroughCompressor,
     SinglePassCompressor,
 )
-from rss_distill.core.ranking import TopicRanker
 from rss_distill.domain import LLMTask
 from rss_distill.ports import (
     Clock,
@@ -39,7 +38,6 @@ from rss_distill.ports import (
     HttpClient,
     ImageProcessor,
     LLMProvider,
-    Ranker,
     Renderer,
     Repository,
     Scheduler,
@@ -93,7 +91,6 @@ class AppContainer:
     feed_parser: FeedParser
     extractor: ContentExtractor
     deduplicator: Deduplicator
-    ranker: Ranker
     compressor: Compressor
     repository: Repository
     renderer: Renderer
@@ -258,20 +255,6 @@ def _build_deduplicator(config: AppConfig) -> Deduplicator:
     return cls(threshold=config.dedupe.title_similarity_threshold)  # type: ignore[no-any-return]
 
 
-def _build_ranker(config: AppConfig) -> Ranker:
-    return TopicRanker(
-        always_weight=config.ranking.always_weight,
-        coverage_weight=config.ranking.coverage_weight,
-        more_weight=config.ranking.more_weight,
-        less_weight=config.ranking.less_weight,
-        lead_score_threshold=config.ranking.lead_score_threshold,
-        always_regex=config.filters.always_regex,
-        more_regex=config.filters.effective_more_regex(),
-        less_regex=config.filters.less_regex,
-        never_regex=config.filters.effective_never_regex(),
-    )
-
-
 def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> AppContainer:
     """Build the application dependency graph from config and optional test overrides."""
     ovr = overrides or {}
@@ -284,7 +267,6 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
     deduplicator: Deduplicator = (
         ovr["deduplicator"] if "deduplicator" in ovr else _build_deduplicator(config)
     )
-    ranker: Ranker = ovr["ranker"] if "ranker" in ovr else _build_ranker(config)
     compressor: Compressor = ovr["compressor"] if "compressor" in ovr else _build_compressor(config)
     repository: Repository = (
         ovr["repository"] if "repository" in ovr else SqliteRepository(config.server.db_path)
@@ -304,7 +286,6 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         feed_parser=feed_parser,
         extractor=extractor,
         deduplicator=deduplicator,
-        ranker=ranker,
         compressor=compressor,
         repository=repository,
         renderer=renderer,
@@ -327,7 +308,6 @@ def rebuild_for_config(container: AppContainer, new_config: AppConfig) -> AppCon
         config=new_config,
         extractor=_build_extractor(new_config),
         deduplicator=_build_deduplicator(new_config),
-        ranker=_build_ranker(new_config),
         compressor=_build_compressor(new_config),
         renderer=JinjaRenderer(title=new_config.reader.title),
         compress_provider_resolver=_build_compress_provider_resolver(new_config),

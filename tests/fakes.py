@@ -354,6 +354,8 @@ class FakeRepository:
             items = [a for a in items if a.read_at is None]
         if not include_ignored:
             items = [a for a in items if a.status != "ignored"]
+        else:
+            items = [a for a in items if a.ignore_reason != "blocked"]
         items.sort(key=lambda a: ((a.published_at or a.discovered_at), a.id), reverse=True)
         return items[offset : offset + limit]
 
@@ -363,7 +365,11 @@ class FakeRepository:
             feed = self._feeds.get(fid)
             if feed is None:
                 continue
-            arts = [a for a in self._articles.values() if a.feed_id == fid]
+            arts = [
+                a
+                for a in self._articles.values()
+                if a.feed_id == fid and a.ignore_reason != "blocked"
+            ]
             total = len(arts)
             read_cnt = sum(1 for a in arts if a.read_at is not None)
             extracted_cnt = sum(1 for a in arts if a.extracted_text is not None)
@@ -389,6 +395,8 @@ class FakeRepository:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         counts: dict[int, list[int]] = {}
         for art in self._articles.values():
+            if art.ignore_reason == "blocked":
+                continue
             ts = art.published_at or art.discovered_at
             if from_ts is not None and ts < from_ts:
                 continue
@@ -441,7 +449,7 @@ class FakeRepository:
         updated_count = 0
         affected_feeds: set[int] = set()
         for aid, art in list(self._articles.items()):
-            if art.read_at is not None:
+            if art.read_at is not None or art.ignore_reason == "blocked":
                 continue
             if feed_id is not None and art.feed_id != feed_id:
                 continue

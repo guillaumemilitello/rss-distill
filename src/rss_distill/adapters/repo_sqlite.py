@@ -410,6 +410,8 @@ class SqliteRepository:
                 clauses.append("read_at IS NULL")
             if not include_ignored:
                 clauses.append("status != 'ignored'")
+            else:
+                clauses.append("COALESCE(ignore_reason, '') != 'blocked'")
             where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
             params.extend([limit, offset])
             rows = self._conn.execute(
@@ -435,31 +437,38 @@ class SqliteRepository:
             f"""
             UPDATE feeds SET
                 article_count = COALESCE(
-                    (SELECT COUNT(*) FROM articles a WHERE a.feed_id = feeds.id), 0
+                    (SELECT COUNT(*) FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 read_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.read_at IS NOT NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 unread_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.read_at IS NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 extracted_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.extracted_text IS NOT NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 unextracted_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.extracted_text IS NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 compressed_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.compressed_text IS NOT NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
                 uncompressed_count = COALESCE(
                     (SELECT SUM(CASE WHEN a.compressed_text IS NULL THEN 1 ELSE 0 END)
-                     FROM articles a WHERE a.feed_id = feeds.id), 0
+                     FROM articles a
+                     WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 )
             {where_clause}
             """,  # noqa: S608
@@ -474,7 +483,7 @@ class SqliteRepository:
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         try:
-            clauses: list[str] = []
+            clauses: list[str] = ["COALESCE(ignore_reason, '') != 'blocked'"]
             params: list[object] = []
             if from_ts is not None:
                 clauses.append("COALESCE(published_at, discovered_at) >= ?")
@@ -549,7 +558,7 @@ class SqliteRepository:
     ) -> int:
         """Mark unread articles as read within optional feed and time range."""
         try:
-            clauses = ["read_at IS NULL"]
+            clauses = ["read_at IS NULL", "COALESCE(ignore_reason, '') != 'blocked'"]
             params: list[object] = [read_at.isoformat()]
             if feed_id is not None:
                 clauses.append("feed_id = ?")

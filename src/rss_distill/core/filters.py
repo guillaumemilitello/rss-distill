@@ -44,6 +44,16 @@ def matches_blocked_regex(
     return any(re.search(pat, haystack, re.IGNORECASE) for pat in blocked_regex if pat)
 
 
+def matches_title_blocked_regex(
+    title: str,
+    blocked_regex: list[str],
+) -> bool:
+    """Return True if any per-feed regex pattern matches (case-insensitive) the RSS title."""
+    if not blocked_regex:
+        return False
+    return any(re.search(pat, title, re.IGNORECASE) for pat in blocked_regex if pat)
+
+
 def classify_entry(
     *,
     index: int,
@@ -55,6 +65,7 @@ def classify_entry(
     summary: str,
     blocked_keywords: list[str],
     blocked_regex: list[str] | None = None,
+    title_blocked_regex: list[str] | None = None,
 ) -> tuple[ArticleStatus, IgnoreReason | None]:
     """Determine initial status and ignore_reason for a feed entry on the target day."""
     target_date = discovered_at.astimezone(UTC).date()
@@ -62,8 +73,10 @@ def classify_entry(
         return "ignored", "too_old"
     if not bootstrapped and index >= bootstrap_items_per_feed:
         return "ignored", "bootstrap"
-    if matches_blocked_keywords(title, summary, blocked_keywords) or matches_blocked_regex(
-        title, summary, blocked_regex or []
+    if (
+        matches_blocked_keywords(title, summary, blocked_keywords)
+        or matches_blocked_regex(title, summary, blocked_regex or [])
+        or matches_title_blocked_regex(title, title_blocked_regex or [])
     ):
         return "ignored", "blocked"
     return "pending", None

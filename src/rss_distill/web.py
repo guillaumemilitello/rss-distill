@@ -630,6 +630,11 @@ def create_app(
                 url=form.get("url", "").strip(),
                 category=form.get("category", "General").strip() or "General",
                 full_content_in_rss=bool(form.get("full_content_in_rss")),
+                blocked_regex=[
+                    line.strip()
+                    for line in form.get("blocked_regex", "").splitlines()
+                    if line.strip()
+                ],
                 compress_provider=form.get("compress_provider", "").strip() or None,
                 compress_model=form.get("compress_model", "").strip() or None,
                 compress_prompt=form.get("compress_prompt", "").strip() or None,
@@ -668,6 +673,11 @@ def create_app(
                         category=form.get("category", feed.category).strip() or "General",
                         full_content_in_rss=bool(form.get("full_content_in_rss")),
                         blocked_keywords=feed.blocked_keywords,
+                        blocked_regex=[
+                            line.strip()
+                            for line in form.get("blocked_regex", "").splitlines()
+                            if line.strip()
+                        ],
                         compress_provider=form.get("compress_provider", "").strip() or None,
                         compress_model=form.get("compress_model", "").strip() or None,
                         compress_prompt=form.get("compress_prompt", "").strip() or None,

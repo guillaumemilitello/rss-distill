@@ -405,6 +405,45 @@ class RepositoryContract:
         assert marked_rest == 1
         assert repo.count_unread_articles() == 0
 
+    def test_blocked_articles_hidden_from_listing_and_stats_but_remembered(
+        self, repo: Repository
+    ) -> None:
+        now = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/blocked.xml", "BlockedFeed", "Tech")
+        [visible, blocked] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-vis",
+                    canonical_url="https://example.com/vis",
+                    url_hash="h-vis",
+                    title="Visible",
+                    discovered_at=now,
+                    status="pending",
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-blk",
+                    canonical_url="https://example.com/blk",
+                    url_hash="h-blk",
+                    title="Sponsored: Hidden",
+                    discovered_at=now,
+                    status="ignored",
+                    ignore_reason="blocked",
+                ),
+            ]
+        )
+        assert repo.is_article_known(feed.id, blocked.guid, blocked.url_hash) is True
+        listed = repo.list_articles_in_range(feed_id=feed.id)
+        assert [a.id for a in listed] == [visible.id]
+        feeds_by_id = {f.id: f for f in repo.list_feeds()}
+        assert feeds_by_id[feed.id].article_count == 1
+        assert feeds_by_id[feed.id].unread_count == 1
+        assert repo.count_unread_articles() == 1
+        counts = repo.count_articles_by_feed()
+        assert counts[feed.id].total == 1
+        assert counts[feed.id].unread == 1
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

@@ -388,6 +388,32 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
     for sec in ("feeds", "rules", "llm", "reader", "backups"):
         assert client.get(f"/settings?section={sec}").status_code == 200
 
+    # Per-feed title blocking regex: add, update, and reject invalid regex
+    add_rx = client.post(
+        "/settings/feeds/add",
+        data={
+            "name": "Filtered Feed",
+            "url": "https://example.com/filtered.xml",
+            "category": "Tech",
+            "blocked_regex": "^Sponsored:\n\\bDeal\\b",
+        },
+        follow_redirects=False,
+    )
+    assert add_rx.status_code == 303
+    feeds_html = client.get("/settings?section=feeds").text
+    assert "2 title filter(s)" in feeds_html
+
+    bad_rx = client.post(
+        "/settings/feeds/update",
+        data={
+            "original_url": "https://example.com/filtered.xml",
+            "name": "Filtered Feed",
+            "category": "Tech",
+            "blocked_regex": "[invalid",
+        },
+    )
+    assert bad_rx.status_code == 400
+
 
 @pytest.mark.enable_socket  # FastAPI TestClient uses asyncio socketpair on Windows
 def test_processing_page_runs_all_vertical_steps(tmp_path: Path) -> None:

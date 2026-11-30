@@ -9,6 +9,7 @@ import grpc
 import uvicorn
 
 from rss_distill.adapters.clock import SystemClock
+from rss_distill.adapters.repo_sqlite import SqliteRepository
 from rss_distill.config import ensure_config_file, load_config
 from rss_distill.container import build_app
 from rss_distill.grpc_gen import pipeline_pb2_grpc
@@ -73,7 +74,11 @@ def run_scheduler(argv: list[str] | None = None) -> int:
     configure_service_logging("scheduler-svc", config, json_format=True)
     stop_event = threading.Event()
     install_shutdown_signals(stop_event)
-    SchedulerService(config=config, clock=SystemClock()).run_forever(stop_event)
+    SchedulerService(
+        config=config,
+        clock=SystemClock(),
+        repo_factory=lambda: SqliteRepository(config.server.db_path),
+    ).run_forever(stop_event)
     return 0
 
 

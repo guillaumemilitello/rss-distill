@@ -211,6 +211,15 @@ class CompressionResult(DomainModel):
     output_tokens: int
 
 
+class CleanupResult(DomainModel):
+    """Summary of a scheduled or manual DB retention cleanup."""
+
+    pruned_article_text: int = 0
+    deleted_articles: int = 0
+    pruned_runs: int = 0
+    pruned_issues: int = 0
+
+
 class Account(DomainModel):
     """Lightweight account record for per-account scoping and display filtering."""
 

@@ -126,3 +126,15 @@ def test_feed_blocked_regex_validation() -> None:
                 ]
             }
         )
+
+
+def test_retention_config_defaults_and_bounds() -> None:
+    cfg = AppConfig()
+    assert cfg.retention.prune_text_after_days == 30
+    assert cfg.retention.delete_articles_after_days == 90
+    assert cfg.retention.cleanup_interval_hours == 24
+
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"retention": {"delete_articles_after_days": -1}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"retention": {"cleanup_interval_hours": -1}})

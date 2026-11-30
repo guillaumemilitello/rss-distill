@@ -241,6 +241,8 @@ class RetentionConfig(ConfigModel):
     """Bounded retention policies for database rows, text, and config backups."""
 
     prune_text_after_days: int = Field(default=30, ge=0)
+    delete_articles_after_days: int = Field(default=90, ge=0)
+    cleanup_interval_hours: int = Field(default=24, ge=0)
     max_runs_retained: int = Field(default=200, ge=10)
     max_config_backups: int = Field(default=20, ge=1, le=200)
 

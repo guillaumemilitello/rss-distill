@@ -120,7 +120,6 @@ def _run_pipeline_sync(container: AppContainer, trigger: RunTrigger) -> None:
             deduplicator=container.deduplicator,
             compressor=container.compressor,
             repo=container.repository,
-            ranker=container.ranker,
             provider_resolver=container.compress_provider_resolver,
             image_processor=container.image_processor,
             trigger=trigger,
@@ -754,26 +753,16 @@ def create_app(
     async def add_keyword(request: Request) -> RedirectResponse:
         form = await _read_form(request)
         keyword = form.get("keyword", "").strip()
-        mode = form.get("mode", "never")
         return_to = form.get("return_to", "/settings?section=rules")
         if not return_to.startswith("/"):
             return_to = "/settings?section=rules"
-        mode_to_key = {
-            "always": "always_regex",
-            "more": "more_regex",
-            "boost": "more_regex",
-            "less": "less_regex",
-            "never": "never_regex",
-            "block": "never_regex",
-        }
-        target_key = mode_to_key.get(mode, "never_regex")
         cur = state["container"]
         if keyword:
             filters_dict = cur.config.filters.model_dump()
-            existing = list(filters_dict[target_key])
+            existing = list(filters_dict["blocked_regex"])
             if keyword.lower() not in {k.lower() for k in existing}:
                 existing.append(keyword)
-            filters_dict[target_key] = existing
+            filters_dict["blocked_regex"] = existing
             updated = AppConfig.model_validate({**cur.config.model_dump(), "filters": filters_dict})
             _save_and_reload(updated)
         return RedirectResponse(url=return_to, status_code=303)

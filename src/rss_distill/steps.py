@@ -11,7 +11,6 @@ from rss_distill.pipeline import (
     compress_articles_stage,
     extract_stage,
     fetch_stage,
-    rank_stage,
 )
 
 
@@ -282,82 +281,6 @@ class DedupeStep:
         )
 
 
-class RankStep:
-    """Step (deferred): Rank and filter pending articles using 4-tier regex rules."""
-
-    name = "rank"
-    step_number = 5
-    title = "Rank & Filter (4-Tier Regex)"
-    description = "Score and group articles per category using always/more/less/never rules."
-    requires_time_range = True
-
-    def inspect(self, container: AppContainer) -> StageStat:
-        pending = container.repository.list_pending_articles(limit=200)
-        issues = container.repository.list_issues()
-        status: StageStatus = "pending" if pending else ("done" if issues else "idle")
-        badge = "Pending" if pending else ("Done" if issues else "Idle")
-        headline = (
-            f"{len(pending)} candidates · 4-tier regex"
-            if pending
-            else ("All candidates ranked" if issues else "0 candidates · 4-tier regex")
-        )
-        return StageStat(
-            stage=self.name,
-            step_number=self.step_number,
-            title=self.title,
-            status=status,
-            badge_text=badge,
-            headline=headline,
-            metrics=[
-                ("Always rules", str(len(container.config.filters.always_regex))),
-                ("More rules", str(len(container.config.filters.effective_more_regex()))),
-                ("Less rules", str(len(container.config.filters.less_regex))),
-                ("Never rules", str(len(container.config.filters.effective_never_regex()))),
-            ],
-            expanded=False,
-        )
-
-    def run(
-        self,
-        container: AppContainer,
-        *,
-        trigger: RunTrigger = "manual",
-        from_ts: datetime | None = None,
-        to_ts: datetime | None = None,
-    ) -> StepResult:
-        _ = (trigger, from_ts, to_ts)
-        t0 = time.monotonic()
-        briefing, _survivors, _recent = rank_stage(
-            config=container.config,
-            clock=container.clock,
-            deduplicator=container.deduplicator,
-            repo=container.repository,
-            ranker=container.ranker,
-        )
-        elapsed = f"{time.monotonic() - t0:.1f}s"
-        leads = sum(
-            1 for topics in briefing.by_category.values() for t in topics if t.tier == "lead"
-        )
-        total_topics = sum(len(t) for t in briefing.by_category.values())
-        stat = StageStat(
-            stage=self.name,
-            step_number=self.step_number,
-            title=self.title,
-            status="done",
-            badge_text="DONE",
-            headline=f"{len(briefing.by_category)} categories · {leads} leads ({elapsed})",
-            metrics=[
-                ("Categories", str(len(briefing.by_category))),
-                ("Topics", str(total_topics)),
-                ("Lead Topics", str(leads)),
-                ("Blocked (Never)", str(len(briefing.blocked_article_ids))),
-            ],
-            expanded=True,
-        )
-        msg = f"Rank complete: {total_topics} topics across {len(briefing.by_category)} categories"
-        return StepResult(stat=stat, message=msg, payload=briefing.model_dump(mode="json"))
-
-
 class CompressStep:
     """Step 3: Compress each extracted article using per-feed prompt/model/provider."""
 
@@ -457,7 +380,7 @@ PIPELINE_STEPS: tuple[PipelineStep, ...] = (
     CompressStep(),
 )
 _STEPS_BY_NAME: dict[str, PipelineStep] = {
-    step.name: step for step in (*PIPELINE_STEPS, DedupeStep(), RankStep())
+    step.name: step for step in (*PIPELINE_STEPS, DedupeStep())
 }
 
 

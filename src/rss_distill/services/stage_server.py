@@ -31,7 +31,7 @@ def _parse_iso_utc(raw: str) -> datetime | None:
 
 
 class StageServicer(pipeline_pb2_grpc.StageServiceServicer):
-    """gRPC servicer exposing one PipelineStep (fetch, extract, rank, compress)."""
+    """gRPC servicer exposing one PipelineStep (fetch, extract, compress)."""
 
     def __init__(
         self,

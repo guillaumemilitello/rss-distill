@@ -278,7 +278,7 @@ flowchart TD
 | Canonicalize | Lowercase host, strip `www.`, drop fragment and tracking params (`utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `ref`), sort the query, drop trailing `/`. `url_hash = sha256`. |
 | Seen check | Known if `url_hash` **or** `(feed_id, guid)` exists. |
 | Bootstrap | On a feed's first successful fetch, only the newest `bootstrap_items_per_feed` entries become `pending`. The rest are `ignored` (`bootstrap`). |
-| Filters | Older than `max_age_hours` → `ignored` (`too_old`). `blocked_keywords` → `ignored` (`blocked`). Missing date → `discovered_at`. |
+| Filters | Older than `max_age_hours` → `ignored` (`too_old`). Global `blocked_keywords` / `blocked_regex` and per-feed `feeds[].blocked_regex` (title-only, case-insensitive) → `ignored` (`blocked`). Blocked articles are hidden from `/articles` and feed unread/total counts, while remaining remembered by `is_article_known()` and auditable in `/diagnostics`. Missing date → `discovered_at`. |
 | Extract | Strategies run in configured order. The first non-`None` result with ≥ `min_words` wins (`rss_summary` has no minimum). A transient failure keeps the article pending (`attempts += 1`). Text is truncated to `max_chars_per_article`. |
 | Dedupe | Word 3-gram Jaccard ≥ 0.6 on normalized titles. Groups within the batch are passed to the compressor as hints. Matches against items delivered in the last 72h → `ignored` (`repeat`). |
 | Batching | Newest first, ≤ `max_articles_per_batch`, ≤ `max_batches_per_run`. Leftovers stay pending and expire. |
@@ -392,7 +392,7 @@ erDiagram
 - Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=15000` (with `BEGIN IMMEDIATE` transactions for multi-process safety inside the all-in-one NAS container).
 - Migrations: `PRAGMA user_version` + ordered SQL files.
 - Timestamps: UTC ISO-8601 from `Clock`.
-- `rss-distill prune` nulls `text` for articles older than 30 days. The rows and hashes stay forever.
+- **Retention & Cleanup**: `run_retention_cleanup()` runs on `retention.cleanup_interval_hours` (default `24`h, `0` = off) via `scheduler-svc` (and `web.py` lifespan in single-process mode), as well as at the end of `run_once()` and via `rss-distill prune`. It prunes heavy `extracted_text` and `article_images` blobs older than `prune_text_after_days` (default `30`d), deletes unreferenced `articles` rows older than `delete_articles_after_days` (default `90`d, `0` = keep forever), and trims old `runs`/`issues` beyond `max_runs_retained` / `max_issues_retained`.
 
 ---
 

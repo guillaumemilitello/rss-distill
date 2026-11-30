@@ -9,7 +9,9 @@
 - **Cheap and resilient.** Unchanged feeds are skipped (`ETag` / `304`). There is one AI call per batch, and none when there's nothing new. If the AI fails, articles are retried rather than lost.
 - **Works without AI.** Passthrough mode builds cards from RSS summaries when no API key is set.
 - **Multi-model orchestration in config.** Define named model profiles (e.g. `fast: gemini-3.8-flash`, `strong: gemini-4-hydrogen`) and route tasks between them: `fast` triages & clusters titles/leads while `strong` writes the final summaries for winning clusters—with automatic fallback/escalation between models. Every pipeline block is a swappable port.
-- **Simple reading UI.** Zero JavaScript, dark mode, latest Issue + archive at `http://127.0.0.1:8080`.
+- **Per-feed title blocking regex.** Filter noisy RSS entries by title regex per feed (`feeds[].blocked_regex`) during fetch, keeping `/articles` clean while preserving a Diagnostics audit trail.
+- **Articles-first reader UI.** Default `/articles` explorer with date/time filtering, collapsible feeds, lazy-loaded details, on-demand extract/compress, and dark mode at `http://127.0.0.1:8080`.
+- **Automated DB retention.** Scheduled two-tier cleanup (`retention.cleanup_interval_hours`, default `24`h) prunes old extracted text/images (`30`d) and deletes unreferenced old article rows (`90`d).
 
 ## Quick start
 ```powershell

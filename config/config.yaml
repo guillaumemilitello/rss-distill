@@ -91,3 +91,10 @@ scheduler:
       stages: ["fetch"]
       accounts: ["default"]
       enabled: true
+
+retention:
+  prune_text_after_days: 30
+  delete_articles_after_days: 90
+  cleanup_interval_hours: 24
+  max_runs_retained: 200
+  max_config_backups: 20

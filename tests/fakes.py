@@ -702,6 +702,18 @@ class FakeRepository:
             self._refresh_feed_stats(None)
         return pruned
 
+    def delete_old_articles(self, older_than: datetime) -> int:
+        """Delete articles older than `older_than` not referenced by an Issue."""
+        deleted = 0
+        for aid, art in list(self._articles.items()):
+            if art.discovered_at < older_than and art.issue_id is None:
+                self._articles.pop(aid, None)
+                self._images.pop(aid, None)
+                deleted += 1
+        if deleted:
+            self._refresh_feed_stats(None)
+        return deleted
+
     def close(self) -> None:
         """No-op close for FakeRepository."""
         return None

@@ -264,3 +264,61 @@ def test_service_entrypoints_dispatch(tmp_path: Path, monkeypatch: pytest.Monkey
     assert entrypoints.run_web(["--config", str(cfg_file)]) == 0
     assert uvicorn_calls == [("127.0.0.1", 8080)]
     configure_logging("INFO", file_path=None, json_format=False)
+
+
+def test_scheduler_service_runs_db_retention_cleanup_on_interval() -> None:
+    from datetime import timedelta
+
+    from rss_distill.domain import NewArticle
+
+    clock = FixedClock(datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    repo = FakeRepository()
+    feed = repo.upsert_feed("https://example.com/rss", "Ex", "Tech")
+    old_ts = clock.now() - timedelta(days=100)
+    [old_art] = repo.insert_articles(
+        [
+            NewArticle(
+                feed_id=feed.id,
+                guid="g-old",
+                canonical_url="https://example.com/old",
+                url_hash="h-old",
+                title="Old",
+                discovered_at=old_ts,
+            )
+        ]
+    )
+    cfg = AppConfig.model_validate(
+        {
+            "retention": {
+                "prune_text_after_days": 30,
+                "delete_articles_after_days": 90,
+                "cleanup_interval_hours": 24,
+            }
+        }
+    )
+    sched = SchedulerService(
+        config=cfg,
+        clock=clock,
+        client=_FakeStageClient(),
+        repo_factory=lambda: repo,
+    )
+    assert sched.is_cleanup_due(clock.now()) is True
+    sched.tick()
+    assert repo.get_article(old_art.id) is None
+    assert sched.is_cleanup_due(clock.now()) is False
+
+    # Not due after 12h, due again after 24h
+    clock.advance(hours=12)
+    assert sched.is_cleanup_due(clock.now()) is False
+    clock.advance(hours=12)
+    assert sched.is_cleanup_due(clock.now()) is True
+
+    # Disabled when cleanup_interval_hours == 0
+    disabled_cfg = AppConfig.model_validate({"retention": {"cleanup_interval_hours": 0}})
+    disabled_sched = SchedulerService(
+        config=disabled_cfg,
+        clock=clock,
+        client=_FakeStageClient(),
+        repo_factory=lambda: repo,
+    )
+    assert disabled_sched.is_cleanup_due(clock.now()) is False

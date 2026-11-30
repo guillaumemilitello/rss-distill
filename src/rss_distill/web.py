@@ -45,6 +45,7 @@ from rss_distill.pipeline import (
     is_run_in_progress,
     release_run_lock,
     run_once,
+    run_retention_cleanup,
     should_catch_up,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, apply_form_updates, get_section
@@ -161,14 +162,36 @@ def create_app(
         if recovered:
             logger.warning("stage=startup recovered_stale_runs=%d", recovered)
         if enable_scheduler:
+            if cur.config.retention.cleanup_interval_hours > 0:
+                await asyncio.to_thread(
+                    run_retention_cleanup,
+                    config=cur.config,
+                    clock=cur.clock,
+                    repo=cur.repository,
+                )
             if should_catch_up(
                 cur.repository, cur.clock, cur.config.reader.refresh_interval_minutes
             ):
                 logger.info("stage=startup action=catch_up_run")
                 _spawn_background_run(cur, "startup")
 
+            last_cleanup_at = cur.clock.now()
+
             async def _scheduled_job() -> None:
-                await asyncio.to_thread(_run_pipeline_sync, state["container"], "schedule")
+                nonlocal last_cleanup_at
+                active = state["container"]
+                await asyncio.to_thread(_run_pipeline_sync, active, "schedule")
+                interval_h = active.config.retention.cleanup_interval_hours
+                if interval_h > 0 and (active.clock.now() - last_cleanup_at) >= timedelta(
+                    hours=interval_h
+                ):
+                    last_cleanup_at = active.clock.now()
+                    await asyncio.to_thread(
+                        run_retention_cleanup,
+                        config=active.config,
+                        clock=active.clock,
+                        repo=active.repository,
+                    )
 
             cur.scheduler.start(_scheduled_job)
         try:

@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from tests.fakes import FakeHttpClient, FixedClock, ManualScheduler
 
-from rss_distill.config import AppConfig, FeedConfig, ServerConfig
+from rss_distill.config import AppConfig, FeedConfig, ServerConfig, load_config
 from rss_distill.container import build_app
 from rss_distill.domain import HttpResponse
 from rss_distill.pipeline import run_once
@@ -385,8 +385,29 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
     for kw in ("Security", "Linux", "gossip", "rumor"):
         assert kw in reloaded
 
-    for sec in ("feeds", "rules", "llm", "reader", "backups"):
+    for sec in ("feeds", "rules", "llm", "reader", "system", "backups"):
         assert client.get(f"/settings?section={sec}").status_code == 200
+
+    sys_resp = client.post(
+        "/settings/update",
+        data={
+            "section": "system",
+            "level": "INFO",
+            "max_bytes": "5000000",
+            "backup_count": "3",
+            "prune_text_after_days": "14",
+            "delete_articles_after_days": "60",
+            "cleanup_interval_hours": "12",
+            "max_runs_retained": "100",
+            "max_config_backups": "10",
+        },
+        follow_redirects=False,
+    )
+    assert sys_resp.status_code == 303
+    reloaded_cfg = load_config(tmp_path / "config.yaml")
+    assert reloaded_cfg.retention.prune_text_after_days == 14
+    assert reloaded_cfg.retention.delete_articles_after_days == 60
+    assert reloaded_cfg.retention.cleanup_interval_hours == 12
 
     # Per-feed title blocking regex: add, update, and reject invalid regex
     add_rx = client.post(

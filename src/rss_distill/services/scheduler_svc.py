@@ -3,15 +3,18 @@
 import logging
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Protocol, cast
 
 import grpc
 
 from rss_distill.config import AppConfig, ScheduledJobConfig
+from rss_distill.domain import CleanupResult
 from rss_distill.grpc_gen import pipeline_pb2, pipeline_pb2_grpc
 from rss_distill.logging_config import current_account_slug, current_request_id
-from rss_distill.ports import Clock
+from rss_distill.pipeline import run_retention_cleanup
+from rss_distill.ports import Clock, Repository
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +69,40 @@ class SchedulerService:
         config: AppConfig,
         clock: Clock,
         client: StageClient | None = None,
+        repo_factory: Callable[[], Repository] | None = None,
     ) -> None:
         self._config = config
         self._clock = clock
         self._client: StageClient = client or GrpcStageClient()
+        self._repo_factory = repo_factory
         self._last_run: dict[str, datetime] = {}
+        self._last_cleanup: datetime | None = None
+
+    def is_cleanup_due(self, now: datetime) -> bool:
+        """Return True if DB retention cleanup is enabled and its interval has elapsed."""
+        hours = self._config.retention.cleanup_interval_hours
+        if hours <= 0 or self._repo_factory is None:
+            return False
+        if self._last_cleanup is None:
+            return True
+        return (now - self._last_cleanup) >= timedelta(hours=hours)
+
+    def run_cleanup(self) -> CleanupResult | None:
+        """Execute DB retention cleanup using the configured repository factory."""
+        if self._repo_factory is None:
+            return None
+        repo = self._repo_factory()
+        try:
+            return run_retention_cleanup(
+                config=self._config,
+                clock=self._clock,
+                repo=repo,
+            )
+        except Exception as exc:
+            logger.exception("service=scheduler-svc stage=cleanup error=%s", exc)
+            return None
+        finally:
+            repo.close()
 
     def is_due(self, job: ScheduledJobConfig, now: datetime) -> bool:
         """Return True if an enabled job has never run or its interval has elapsed."""
@@ -136,7 +168,7 @@ class SchedulerService:
         return all_ok
 
     def tick(self) -> int:
-        """Run all due jobs once and return count of jobs executed."""
+        """Run all due jobs and DB retention cleanup once; return count of jobs executed."""
         now = self._clock.now()
         executed = 0
         for job in self._config.scheduler.jobs:
@@ -144,6 +176,9 @@ class SchedulerService:
                 self._last_run[job.name] = now
                 self.run_job(job)
                 executed += 1
+        if self.is_cleanup_due(now):
+            self._last_cleanup = now
+            self.run_cleanup()
         return executed
 
     def run_forever(self, stop_event: threading.Event) -> None:

@@ -302,6 +302,8 @@ class Repository(Protocol):
 
     def prune_article_text(self, older_than: datetime) -> int: ...
 
+    def delete_old_articles(self, older_than: datetime) -> int: ...
+
     def create_issue(
         self,
         *,

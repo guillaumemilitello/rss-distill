@@ -123,7 +123,18 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", parents=[common, stage_flags], help="Show runs, feeds, and token cost")
 
     prune_p = sub.add_parser("prune", parents=[common, stage_flags], help="Prune old article text")
-    prune_p.add_argument("--days", type=int, default=30, help="Null article text older than N days")
+    prune_p.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Null article text older than N days (default: retention.prune_text_after_days)",
+    )
+    prune_p.add_argument(
+        "--delete-articles-days",
+        type=int,
+        default=None,
+        help="Delete article rows older than N days (default: retention setting)",
+    )
 
     prev_p = sub.add_parser("preview", parents=[common], help="Render an Issue from fixture files")
     prev_p.add_argument("--fixtures", type=Path, required=True, help="Directory with fixtures")
@@ -190,17 +201,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "prune":
-            if args.days < 1:
-                sys.stderr.write("Error: --days must be >= 1\n")
+            days = (
+                args.days
+                if args.days is not None
+                else container.config.retention.prune_text_after_days
+            )
+            del_days = (
+                args.delete_articles_days
+                if args.delete_articles_days is not None
+                else container.config.retention.delete_articles_after_days
+            )
+            if days < 0 or del_days < 0:
+                sys.stderr.write("Error: --days and --delete-articles-days must be >= 0\n")
                 return 2
             pruned_art, pruned_runs = prune_old_article_text(
                 container.repository,
                 container.clock,
-                args.days,
+                days,
                 keep_runs=container.config.retention.max_runs_retained,
+                delete_articles_days=del_days,
             )
             sys.stdout.write(
-                f"Pruned text from {pruned_art} articles (older than {args.days}d) "
+                f"Pruned text from {pruned_art} articles (older than {days}d) "
                 f"and {pruned_runs} old runs.\n"
             )
             return 0

@@ -13,6 +13,7 @@ from rss_distill.core.filters import classify_entry, is_after_target_day
 from rss_distill.core.images import fetch_article_image
 from rss_distill.domain import (
     Article,
+    CleanupResult,
     CompressionContext,
     Feed,
     FeedEntry,
@@ -609,6 +610,40 @@ def compress_stage(
     return issue, total_in
 
 
+def run_retention_cleanup(
+    *,
+    config: AppConfig,
+    clock: Clock,
+    repo: Repository,
+) -> CleanupResult:
+    """Execute bounded DB retention cleanup (issues, runs, article text/images, old rows)."""
+    now = clock.now()
+    with repo.transaction():
+        pruned_issues = repo.prune_old_issues(config.reader.max_issues_retained)
+        pruned_runs = repo.prune_old_runs(config.retention.max_runs_retained)
+        pruned_text = 0
+        if config.retention.prune_text_after_days > 0:
+            cutoff = now - timedelta(days=config.retention.prune_text_after_days)
+            pruned_text = repo.prune_article_text(cutoff)
+        deleted_articles = 0
+        if config.retention.delete_articles_after_days > 0:
+            cutoff = now - timedelta(days=config.retention.delete_articles_after_days)
+            deleted_articles = repo.delete_old_articles(cutoff)
+    logger.info(
+        "stage=cleanup pruned_text=%d deleted_articles=%d pruned_runs=%d pruned_issues=%d",
+        pruned_text,
+        deleted_articles,
+        pruned_runs,
+        pruned_issues,
+    )
+    return CleanupResult(
+        pruned_article_text=pruned_text,
+        deleted_articles=deleted_articles,
+        pruned_runs=pruned_runs,
+        pruned_issues=pruned_issues,
+    )
+
+
 def run_once(
     *,
     config: AppConfig,
@@ -695,10 +730,7 @@ def run_once(
             llm_input_tokens=total_input_tokens,
             error=None,
         )
-        repo.prune_old_runs(config.retention.max_runs_retained)
-        if config.retention.prune_text_after_days > 0:
-            cutoff = finished_at - timedelta(days=config.retention.prune_text_after_days)
-            repo.prune_article_text(cutoff)
+        run_retention_cleanup(config=config, clock=clock, repo=repo)
         logger.info(
             "run_id=%d stage=finish status=%s feeds_ok=%d feeds_failed=%d "
             "new_articles=%d issue_id=%s llm_input_tokens=%d",

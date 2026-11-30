@@ -444,6 +444,78 @@ class RepositoryContract:
         assert counts[feed.id].total == 1
         assert counts[feed.id].unread == 1
 
+    def test_delete_old_articles_preserves_issue_linked_and_refreshes_stats(
+        self, repo: Repository
+    ) -> None:
+        old_ts = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+        new_ts = datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
+        cutoff = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/ret.xml", "RetFeed", "Tech")
+        [old_free, old_linked, recent] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-old-free",
+                    canonical_url="https://example.com/old-free",
+                    url_hash="h-old-free",
+                    title="Old Free",
+                    discovered_at=old_ts,
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-old-linked",
+                    canonical_url="https://example.com/old-linked",
+                    url_hash="h-old-linked",
+                    title="Old Linked",
+                    discovered_at=old_ts,
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-recent",
+                    canonical_url="https://example.com/recent",
+                    url_hash="h-recent",
+                    title="Recent",
+                    discovered_at=new_ts,
+                ),
+            ]
+        )
+        repo.save_article_image(
+            old_free.id,
+            source_url="https://example.com/img.png",
+            content_type="image/png",
+            data=b"png",
+        )
+        run = repo.create_run("cli", old_ts)
+        repo.create_issue(
+            run_id=run.id,
+            created_at=old_ts,
+            stories=[
+                Story(
+                    headline="Linked",
+                    category="Tech",
+                    tldr="TLDR",
+                    key_points=["p1"],
+                    primary_article_id=old_linked.id,
+                    covered_article_ids=[old_linked.id],
+                    kind="new",
+                )
+            ],
+            provider="fake",
+            model="m1",
+            prompt_version="v1",
+            input_tokens=0,
+            output_tokens=0,
+        )
+
+        deleted = repo.delete_old_articles(cutoff)
+        assert deleted == 1
+        assert repo.get_article(old_free.id) is None
+        assert repo.get_article_image(old_free.id) is None
+        assert repo.get_article(old_linked.id) is not None
+        assert repo.get_article(recent.id) is not None
+        feeds_by_id = {f.id: f for f in repo.list_feeds()}
+        assert feeds_by_id[feed.id].article_count == 2
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

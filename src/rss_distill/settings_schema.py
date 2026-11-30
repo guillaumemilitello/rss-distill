@@ -194,7 +194,21 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
             SettingField(
                 name="prune_text_after_days",
                 config_path="retention.prune_text_after_days",
-                label="Prune article text after (days, 0 = off)",
+                label="Prune article text/images after (days, 0 = off)",
+                kind="number",
+                min_value=0,
+            ),
+            SettingField(
+                name="delete_articles_after_days",
+                config_path="retention.delete_articles_after_days",
+                label="Delete old article rows after (days, 0 = keep forever)",
+                kind="number",
+                min_value=0,
+            ),
+            SettingField(
+                name="cleanup_interval_hours",
+                config_path="retention.cleanup_interval_hours",
+                label="Scheduled DB cleanup interval (hours, 0 = off)",
                 kind="number",
                 min_value=0,
             ),

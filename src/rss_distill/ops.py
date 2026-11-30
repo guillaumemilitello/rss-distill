@@ -123,10 +123,14 @@ def prune_old_article_text(
     days: int,
     *,
     keep_runs: int | None = None,
+    delete_articles_days: int = 0,
 ) -> tuple[int, int]:
-    """Null out article.text older than `days` and optionally prune old runs."""
+    """Null out article.text older than `days` and optionally prune old runs/rows."""
     cutoff = clock.now() - timedelta(days=days)
-    pruned_articles = repo.prune_article_text(cutoff)
+    pruned_articles = repo.prune_article_text(cutoff) if days > 0 else 0
+    if delete_articles_days > 0:
+        del_cutoff = clock.now() - timedelta(days=delete_articles_days)
+        repo.delete_old_articles(del_cutoff)
     pruned_runs = repo.prune_old_runs(keep_runs) if keep_runs is not None else 0
     return pruned_articles, pruned_runs
 

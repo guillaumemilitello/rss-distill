@@ -935,6 +935,20 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"prune_article_text failed: {exc}") from exc
 
+    def delete_old_articles(self, older_than: datetime) -> int:
+        """Delete articles older than `older_than` that are not referenced by an Issue."""
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM articles WHERE discovered_at < ? AND issue_id IS NULL",
+                (older_than.isoformat(),),
+            )
+            deleted = int(cur.rowcount)
+            if deleted > 0:
+                self._refresh_feed_stats(None)
+            return deleted
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_old_articles failed: {exc}") from exc
+
     def create_issue(
         self,
         *,

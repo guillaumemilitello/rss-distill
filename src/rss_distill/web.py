@@ -32,7 +32,6 @@ from rss_distill.container import AppContainer, rebuild_for_config
 from rss_distill.domain import (
     Article,
     ArticlesView,
-    FeedArticleCounts,
     FeedArticleSummary,
     RunTrigger,
     StageStat,
@@ -267,48 +266,41 @@ def create_app(
         from_ts: str | None = None,
         to_ts: str | None = None,
         preset: str = "all",
-        only_unread: bool = False,
+        show_read: bool = False,
     ) -> HTMLResponse:
         cur = state["container"]
         resolved_from, resolved_to, resolved_preset = _resolve_article_window(
             from_ts, to_ts, preset, cur.clock.now()
         )
+        read_since = (
+            cur.clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            if show_read
+            else None
+        )
         feeds = cur.repository.list_feeds()
-        if resolved_from is None and resolved_to is None:
-            summaries = [
+        counts = cur.repository.count_articles_by_feed(
+            from_ts=resolved_from,
+            to_ts=resolved_to,
+            only_unread=not show_read,
+            read_since=read_since,
+        )
+        summaries: list[FeedArticleSummary] = []
+        for f in feeds:
+            fc = counts.get(f.id)
+            if fc is None or fc.total == 0:
+                continue
+            summaries.append(
                 FeedArticleSummary(
                     feed=f,
-                    article_count=f.article_count,
-                    read_count=f.read_count,
-                    unread_count=f.unread_count,
-                    extracted_count=f.extracted_count,
-                    unextracted_count=f.unextracted_count,
-                    compressed_count=f.compressed_count,
-                    uncompressed_count=f.uncompressed_count,
+                    article_count=fc.total,
+                    read_count=fc.read,
+                    unread_count=fc.unread,
+                    extracted_count=fc.extracted,
+                    unextracted_count=fc.unextracted,
+                    compressed_count=fc.compressed,
+                    uncompressed_count=fc.uncompressed,
                 )
-                for f in feeds
-            ]
-        else:
-            counts = cur.repository.count_articles_by_feed(
-                from_ts=resolved_from,
-                to_ts=resolved_to,
             )
-            empty = FeedArticleCounts()
-            summaries = []
-            for f in feeds:
-                fc = counts.get(f.id, empty)
-                summaries.append(
-                    FeedArticleSummary(
-                        feed=f,
-                        article_count=fc.total,
-                        read_count=fc.read,
-                        unread_count=fc.unread,
-                        extracted_count=fc.extracted,
-                        unextracted_count=fc.unextracted,
-                        compressed_count=fc.compressed,
-                        uncompressed_count=fc.uncompressed,
-                    )
-                )
         total_unread_count = sum(s.unread_count for s in summaries)
         html = cur.renderer.render_articles(
             ArticlesView(
@@ -317,7 +309,9 @@ def create_app(
                 from_ts=resolved_from,
                 to_ts=resolved_to,
                 preset=resolved_preset,
-                only_unread=only_unread,
+                only_unread=not show_read,
+                show_read=show_read,
+                read_since=read_since,
                 total_unread_count=total_unread_count,
             ),
             header_status=build_header_status(cur),
@@ -330,6 +324,7 @@ def create_app(
         from_ts: str | None = None,
         to_ts: str | None = None,
         only_unread: bool = False,
+        read_since: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> JSONResponse:
@@ -341,6 +336,7 @@ def create_app(
             to_ts=_parse_dt_input(to_ts),
             feed_id=feed_id,
             only_unread=only_unread,
+            read_since=_parse_dt_input(read_since),
             limit=safe_limit + 1,
             offset=safe_offset,
         )

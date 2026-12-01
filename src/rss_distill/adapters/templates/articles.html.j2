@@ -3,6 +3,135 @@
 {% set active_tab = "articles" %}
 {% block title %}Articles — {{ site_title }}{% endblock %}
 
+{% block head %}
+  <style>
+    .article-title-link {
+      color: var(--fg);
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .article-title-link:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+    .article-rss-header {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 0.7rem 0.9rem;
+      margin-bottom: 0.75rem;
+    }
+    .article-rss-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 0.3rem;
+    }
+    .article-reading-prose {
+      max-width: 72ch;
+      line-height: 1.65;
+      font-size: 0.94rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .article-sub-section {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      margin-bottom: 0.55rem;
+      overflow: hidden;
+    }
+    .article-sub-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.55rem 0.8rem;
+      cursor: pointer;
+      list-style: none;
+      user-select: none;
+      font-weight: 600;
+      font-size: 0.9rem;
+      background: var(--surface-alt);
+    }
+    .article-sub-summary::-webkit-details-marker { display: none; }
+    .article-sub-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+    .article-sub-chevron::before {
+      content: "▸";
+      display: inline-block;
+      transition: transform 0.15s ease;
+    }
+    .article-sub-section[open] > .article-sub-summary .article-sub-chevron::before {
+      transform: rotate(90deg);
+    }
+    .article-sub-body {
+      padding: 0.75rem 0.9rem;
+      border-top: 1px solid var(--border);
+    }
+    .btn-original {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      text-decoration: none;
+      font-weight: 700;
+    }
+    .btn-original:hover {
+      background: var(--accent);
+      color: #ffffff;
+      text-decoration: none;
+    }
+    .details-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 0.75rem;
+    }
+    .details-group {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.6rem 0.75rem;
+      background: var(--surface-alt);
+    }
+    .details-group-title {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 0.4rem;
+    }
+    .meta-kv {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .meta-kv-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.2rem 0;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+    .meta-kv-row:first-child { border-top: none; }
+    .meta-kv-key { color: var(--muted); flex-shrink: 0; }
+    .meta-kv-val {
+      color: var(--fg);
+      text-align: right;
+      word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+    }
+  </style>
+{% endblock %}
+
 {% block content %}
   <div class="container-wide">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
@@ -11,7 +140,7 @@
           <h1 style="margin:0;">Articles Explorer</h1>
           <span id="total-unread-badge" class="badge {% if total_unread_count > 0 %}badge-new{% else %}badge-idle{% endif %}">{{ total_unread_count }} new</span>
         </div>
-        <p class="meta" style="margin:0.2rem 0 0;">Filter by UTC date &amp; time, expand a feed to lazy-load its articles, and expand any article to inspect all fields.</p>
+        <p class="meta" style="margin:0.2rem 0 0;">Filter by local date &amp; time, expand a feed to lazy-load its articles, and expand any article to inspect all fields.</p>
       </div>
       <div>
         <button type="button" id="mark-all-read-btn" class="btn-primary" {% if total_unread_count == 0 %}disabled{% endif %}>Mark all as read</button>
@@ -22,39 +151,43 @@
       <form method="get" action="/articles" id="articles-filter-form">
         <div class="form-grid">
           <div class="field">
-            <label>From (UTC)
-              <input type="datetime-local" name="from_ts" value="{{ from_ts.strftime('%Y-%m-%dT%H:%M') if from_ts else '' }}">
+            <label>From (Local)
+              <input type="datetime-local" id="filter-from-local" data-iso="{{ from_ts.isoformat() if from_ts else '' }}">
+              <input type="hidden" name="from_ts" id="filter-from-utc" value="{{ from_ts.isoformat() if from_ts else '' }}">
             </label>
           </div>
           <div class="field">
-            <label>To (UTC)
-              <input type="datetime-local" name="to_ts" value="{{ to_ts.strftime('%Y-%m-%dT%H:%M') if to_ts else '' }}">
+            <label>To (Local)
+              <input type="datetime-local" id="filter-to-local" data-iso="{{ to_ts.isoformat() if to_ts else '' }}">
+              <input type="hidden" name="to_ts" id="filter-to-utc" value="{{ to_ts.isoformat() if to_ts else '' }}">
             </label>
           </div>
         </div>
         <div class="inline-actions" style="margin-top:0;">
           <button type="submit" class="btn-primary">Apply Filter</button>
-          <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.88rem; font-weight:600; cursor:pointer; margin:0 0.4rem;">
-            <input type="checkbox" name="only_unread" value="1" {% if only_unread %}checked{% endif %} onchange="this.form.submit()">
-            Unread only
+          {% set show_read_q = '&show_read=1' if show_read else '' %}
+          <a href="/articles{% if show_read %}?show_read=1{% endif %}" class="btn">Clear</a>
+          <a href="/articles?preset=today{{ show_read_q }}" class="btn">Today</a>
+          <a href="/articles?preset=24h{{ show_read_q }}" class="btn">Last 24h</a>
+          <a href="/articles?preset=7d{{ show_read_q }}" class="btn">Last 7d</a>
+          <a href="/articles?preset=all{{ show_read_q }}" class="btn">All</a>
+          <label style="display:inline-flex; align-items:center; gap:0.3rem; font-size:0.78rem; color:var(--muted); cursor:pointer; margin-left:auto;">
+            <input type="checkbox" name="show_read" value="1" {% if show_read %}checked{% endif %} onchange="this.form.submit()">
+            Show mark as read articles
           </label>
-          {% set unread_q = '&only_unread=1' if only_unread else '' %}
-          <a href="/articles{% if only_unread %}?only_unread=1{% endif %}" class="btn">Clear</a>
-          <a href="/articles?preset=today{{ unread_q }}" class="btn">Today</a>
-          <a href="/articles?preset=24h{{ unread_q }}" class="btn">Last 24h</a>
-          <a href="/articles?preset=7d{{ unread_q }}" class="btn">Last 7d</a>
-          <a href="/articles?preset=all{{ unread_q }}" class="btn">All</a>
         </div>
       </form>
     </section>
 
+    <div id="feeds-container">
     {% if feed_summaries %}
       {% for fs in feed_summaries %}
         <details class="category-section feed-lazy"
                  data-feed-id="{{ fs.feed.id }}"
                  data-from-ts="{{ from_ts.isoformat() if from_ts else '' }}"
                  data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}"
-                 data-only-unread="{{ '1' if only_unread else '0' }}">
+                 data-only-unread="{{ '0' if show_read else '1' }}"
+                 data-read-since="{{ read_since.isoformat() if read_since else '' }}">
           <summary class="category-summary">
             <span class="category-title">
               <span class="category-chevron"></span>
@@ -75,15 +208,126 @@
         </details>
       {% endfor %}
     {% else %}
-      <div class="card">
-        <p class="meta" style="margin:0;">No feeds or articles found for the selected time range.</p>
+      <div class="card empty-feeds-card">
+        <p class="meta" style="margin:0;">{% if show_read %}No feeds or articles found for the selected time range.{% else %}No unread articles found for the selected time range.{% endif %}</p>
       </div>
     {% endif %}
+    </div>
   </div>
 
   <script>
     (function () {
       const PAGE_SIZE = 50;
+
+      function htmlToCleanText(str) {
+        const doc = new DOMParser().parseFromString(str, "text/html");
+        doc.querySelectorAll("script, style, noscript, svg, iframe").forEach((n) => n.remove());
+
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (!node.parentElement || !node.parentElement.closest("pre, code")) {
+            node.nodeValue = node.nodeValue.replace(/\s+/g, " ");
+          }
+        }
+
+        doc.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+        doc.querySelectorAll("li").forEach((li) => {
+          li.prepend(document.createTextNode("\n• "));
+          li.append(document.createTextNode("\n"));
+        });
+        doc
+          .querySelectorAll("p, div, h1, h2, h3, h4, h5, h6, blockquote, tr, section, article, ul, ol, hr")
+          .forEach((blk) => {
+            blk.prepend(document.createTextNode("\n\n"));
+            blk.append(document.createTextNode("\n\n"));
+          });
+        return doc.body.textContent || "";
+      }
+
+      function formatReadableText(raw) {
+        if (!raw) return "";
+        let text = String(raw)
+          .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
+          .replace(/\u00a0/g, " ")
+          .replace(/\r\n?|\u2028|\u2029/g, "\n");
+
+        const htmlTagRe = /<\/?(p|br|div|a|span|ul|ol|li|strong|em|b|i|h[1-6]|blockquote|section|article|table|tr|td|img)\b[^>]*>/i;
+        const entityRe = /&(?:#\d+|#x[0-9a-f]+|[a-z]+);/i;
+        if (htmlTagRe.test(text) || entityRe.test(text)) {
+          text = htmlToCleanText(text);
+          if (htmlTagRe.test(text)) {
+            text = htmlToCleanText(text);
+          }
+        }
+
+        const paragraphs = text
+          .replace(/\r\n?/g, "\n")
+          .split(/\n[ \t]*\n+/)
+          .map((para) => {
+            const lines = para
+              .split("\n")
+              .map((l) => l.replace(/[ \t]+/g, " ").trim())
+              .filter(Boolean);
+            if (lines.length === 0) return "";
+            const out = [];
+            for (const line of lines) {
+              const isBullet = /^(?:[•\-*–—]|\d+[.)])\s+/.test(line);
+              if (out.length === 0 || isBullet) {
+                out.push(line);
+              } else {
+                const prev = out[out.length - 1];
+                if (/[a-z]-$/i.test(prev) && /^[a-z]/.test(line)) {
+                  out[out.length - 1] = prev.slice(0, -1) + line;
+                } else {
+                  out[out.length - 1] = `${prev} ${line}`;
+                }
+              }
+            }
+            return out.join("\n");
+          })
+          .filter(Boolean);
+
+        return paragraphs.join("\n\n").trim();
+      }
+
+      function formatLocalTs(iso) {
+        if (!iso) return "—";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function toLocalInputValue(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "";
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      const filterForm = document.getElementById("articles-filter-form");
+      const fromLocalEl = document.getElementById("filter-from-local");
+      const toLocalEl = document.getElementById("filter-to-local");
+      const fromUtcEl = document.getElementById("filter-from-utc");
+      const toUtcEl = document.getElementById("filter-to-utc");
+      if (fromLocalEl && fromLocalEl.dataset.iso) {
+        fromLocalEl.value = toLocalInputValue(fromLocalEl.dataset.iso);
+      }
+      if (toLocalEl && toLocalEl.dataset.iso) {
+        toLocalEl.value = toLocalInputValue(toLocalEl.dataset.iso);
+      }
+      if (filterForm) {
+        filterForm.addEventListener("submit", () => {
+          if (fromLocalEl && fromUtcEl) {
+            fromUtcEl.value = fromLocalEl.value ? new Date(fromLocalEl.value).toISOString() : "";
+          }
+          if (toLocalEl && toUtcEl) {
+            toUtcEl.value = toLocalEl.value ? new Date(toLocalEl.value).toISOString() : "";
+          }
+        });
+      }
 
       function el(tag, className, text) {
         const node = document.createElement(tag);
@@ -137,98 +381,45 @@
         }
       }
 
-      async function triggerArticleAction(detailsEl, action, statusEl, buttons) {
-        buttons.forEach((b) => { b.disabled = true; });
-        statusEl.textContent = action === "compress" ? "Extracting & compressing…" : "Extracting…";
-        try {
+      async function runArticleAction(detailsEl, action) {
+        const key = action === "compress" ? "_inFlightCompress" : "_inFlightExtract";
+        if (detailsEl[key]) return detailsEl[key];
+        const promise = (async () => {
           const resp = await fetch(
             `/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}/${action}`,
             { method: "POST" },
           );
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const art = await resp.json();
+          detailsEl._articleData = art;
           updateCardHeader(detailsEl, art);
-          renderArticleDetail(detailsEl, art);
-        } catch (err) {
-          statusEl.textContent = `Failed: ${err.message}`;
-          buttons.forEach((b) => { b.disabled = false; });
+          return art;
+        })();
+        detailsEl[key] = promise;
+        try {
+          return await promise;
+        } finally {
+          detailsEl[key] = null;
         }
       }
 
-      function renderArticleDetail(detailsEl, art) {
-        const body = detailsEl.querySelector(".article-detail-body");
+      function createSubSection(title, badgeText) {
+        const sec = el("details", "article-sub-section");
+        const sum = el("summary", "article-sub-summary");
+        const left = el("span", "article-sub-title");
+        left.appendChild(el("span", "article-sub-chevron"));
+        left.appendChild(el("span", null, title));
+        const badge = el("span", "badge badge-idle article-sub-badge", badgeText);
+        sum.appendChild(left);
+        sum.appendChild(badge);
+        const body = el("div", "article-sub-body");
+        sec.appendChild(sum);
+        sec.appendChild(body);
+        return { sec, badge, body };
+      }
+
+      function renderTldrBody(body, art) {
         body.textContent = "";
-
-        if (!art.extracted_text || !art.compressed_text) {
-          const actions = el("div", "inline-actions");
-          actions.style.marginTop = "0";
-          actions.style.marginBottom = "0.75rem";
-          const statusEl = el("span", "meta", "");
-          const buttons = [];
-
-          if (!art.compressed_text) {
-            const compBtn = el("button", "btn-primary", "Extract & Compress");
-            compBtn.type = "button";
-            buttons.push(compBtn);
-            compBtn.addEventListener("click", () =>
-              triggerArticleAction(detailsEl, "compress", statusEl, buttons),
-            );
-            actions.appendChild(compBtn);
-          }
-          if (!art.extracted_text) {
-            const extBtn = el("button", null, "Extract Only");
-            extBtn.type = "button";
-            buttons.push(extBtn);
-            extBtn.addEventListener("click", () =>
-              triggerArticleAction(detailsEl, "extract", statusEl, buttons),
-            );
-            actions.appendChild(extBtn);
-          }
-          actions.appendChild(statusEl);
-          body.appendChild(actions);
-        }
-
-        if (art.has_image) {
-          const hero = el("img", "article-hero-img");
-          hero.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
-          hero.alt = art.title || "";
-          hero.loading = "lazy";
-          hero.addEventListener("error", () => hero.remove());
-          body.appendChild(hero);
-        }
-
-        const grid = el("div", "metrics-grid");
-        grid.appendChild(renderFieldBox("ID", art.id));
-        grid.appendChild(renderFieldBox("UUID", art.uuid));
-        grid.appendChild(renderFieldBox("GUID", art.guid));
-        grid.appendChild(renderFieldBox("Status", art.status));
-        grid.appendChild(renderFieldBox("Ignore Reason", art.ignore_reason));
-        grid.appendChild(renderFieldBox("Attempts", art.attempts));
-        grid.appendChild(renderFieldBox("Published At", art.published_at));
-        grid.appendChild(renderFieldBox("Discovered At", art.discovered_at));
-        grid.appendChild(renderFieldBox("Read At", art.read_at));
-        grid.appendChild(renderFieldBox("Extraction Method", art.extraction_method));
-        grid.appendChild(renderFieldBox("Compressed At", art.compressed_at));
-        grid.appendChild(renderFieldBox("Compression Provider", art.compression_provider));
-        grid.appendChild(renderFieldBox("Compression Model", art.compression_model));
-        grid.appendChild(
-          renderFieldBox(
-            "Tokens (In / Out)",
-            `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`,
-          )
-        );
-        const costLabel =
-          art.compression_cost_usd === null || art.compression_cost_usd === undefined
-            ? "—"
-            : `$${Number(art.compression_cost_usd).toFixed(6)}`;
-        grid.appendChild(renderFieldBox("Estimated Cost", costLabel));
-        grid.appendChild(renderFieldBox("URL Hash", art.url_hash));
-        grid.appendChild(renderFieldBox("Canonical URL", art.canonical_url));
-        grid.appendChild(renderFieldBox("Image URL", art.image_url));
-        grid.appendChild(renderFieldBox("Issue ID", art.issue_id));
-        grid.appendChild(renderFieldBox("Story ID", art.story_id));
-        body.appendChild(grid);
-
         let parsedComp = null;
         if (art.compressed_text && art.compressed_text.trim().startsWith("{")) {
           try {
@@ -241,29 +432,246 @@
           }
         }
         if (parsedComp) {
-          body.appendChild(renderTextBlock("TL;DR", parsedComp.tldr || ""));
-          const kpWrap = el("div", "dropdown-box");
-          kpWrap.style.marginTop = "0.55rem";
-          const kpHeading = el("div", "metric-label", "Key Takeaways");
-          kpHeading.style.marginBottom = "0.3rem";
-          kpWrap.appendChild(kpHeading);
-          const ul = document.createElement("ul");
-          ul.style.margin = "0.2rem 0 0 1.15rem";
-          ul.style.padding = "0";
-          ul.style.fontSize = "0.88rem";
-          (parsedComp.key_points || []).forEach((pt) => {
-            const li = document.createElement("li");
-            li.textContent = String(pt);
-            li.style.marginBottom = "0.25rem";
-            ul.appendChild(li);
-          });
-          kpWrap.appendChild(ul);
-          body.appendChild(kpWrap);
+          if (parsedComp.tldr) {
+            const tldr = el("div", "article-reading-prose", parsedComp.tldr);
+            tldr.style.marginBottom = "0.6rem";
+            body.appendChild(tldr);
+          }
+          const kps = parsedComp.key_points || [];
+          if (kps.length > 0) {
+            const kpHeading = el("div", "article-rss-label", "Key Takeaways");
+            body.appendChild(kpHeading);
+            const ul = document.createElement("ul");
+            ul.style.margin = "0.2rem 0 0 1.15rem";
+            ul.style.padding = "0";
+            ul.style.fontSize = "0.9rem";
+            ul.style.lineHeight = "1.55";
+            kps.forEach((pt) => {
+              const li = document.createElement("li");
+              li.textContent = String(pt);
+              li.style.marginBottom = "0.25rem";
+              ul.appendChild(li);
+            });
+            body.appendChild(ul);
+          }
+        } else if (art.compressed_text) {
+          body.appendChild(el("div", "article-reading-prose", art.compressed_text));
         } else {
-          body.appendChild(renderTextBlock("Compressed Text", art.compressed_text));
+          body.appendChild(el("p", "meta", "No TL;DR available."));
         }
-        body.appendChild(renderTextBlock("Extracted Text", art.extracted_text));
-        body.appendChild(renderTextBlock("RSS Text (Default)", art.rss_text));
+      }
+
+      function renderRssBody(body, art) {
+        body.textContent = "";
+        const pretty = formatReadableText(art.rss_text);
+        if (pretty) {
+          body.appendChild(el("div", "article-reading-prose", pretty));
+        } else {
+          body.appendChild(el("p", "meta", "No RSS summary text available."));
+        }
+      }
+
+      function renderFullArticleBody(body, art) {
+        body.textContent = "";
+        const pretty = formatReadableText(art.extracted_text);
+        if (pretty) {
+          body.appendChild(el("div", "article-reading-prose", pretty));
+        } else {
+          body.appendChild(el("p", "meta", "No extracted article text available."));
+        }
+      }
+
+      function renderPicturesBody(body, art) {
+        body.textContent = "";
+        if (art.has_image) {
+          const hero = el("img", "article-hero-img");
+          hero.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
+          hero.alt = art.title || "";
+          hero.loading = "lazy";
+          hero.addEventListener("error", () => hero.remove());
+          body.appendChild(hero);
+          if (art.image_url) {
+            const srcLink = el("a", "meta", art.image_url);
+            srcLink.href = art.image_url;
+            srcLink.target = "_blank";
+            srcLink.rel = "noopener";
+            srcLink.style.wordBreak = "break-all";
+            body.appendChild(srcLink);
+          }
+        } else {
+          body.appendChild(el("p", "meta", "No image available for this article."));
+        }
+      }
+
+      function renderDetailsGroup(title, rows) {
+        const group = el("div", "details-group");
+        group.appendChild(el("div", "details-group-title", title));
+        const dl = el("dl", "meta-kv");
+        rows.forEach(([label, value]) => {
+          const row = el("div", "meta-kv-row");
+          row.appendChild(el("dt", "meta-kv-key", label));
+          const val = value === null || value === undefined || value === "" ? "—" : String(value);
+          row.appendChild(el("dd", "meta-kv-val", val));
+          dl.appendChild(row);
+        });
+        group.appendChild(dl);
+        return group;
+      }
+
+      function renderDetailsBody(body, art) {
+        body.textContent = "";
+        const groups = el("div", "details-groups");
+        const costLabel =
+          art.compression_cost_usd === null || art.compression_cost_usd === undefined
+            ? "—"
+            : `$${Number(art.compression_cost_usd).toFixed(6)}`;
+        groups.appendChild(
+          renderDetailsGroup("Identity & Links", [
+            ["ID", art.id],
+            ["UUID", art.uuid],
+            ["GUID", art.guid],
+            ["Issue / Story", `${art.issue_id ?? "—"} / ${art.story_id ?? "—"}`],
+            ["URL Hash", art.url_hash],
+            ["Canonical URL", art.canonical_url],
+            ["Image URL", art.image_url],
+          ]),
+        );
+        groups.appendChild(
+          renderDetailsGroup("Timestamps", [
+            ["Published At", formatLocalTs(art.published_at)],
+            ["Discovered At", formatLocalTs(art.discovered_at)],
+            ["Read At", formatLocalTs(art.read_at)],
+            ["Compressed At", formatLocalTs(art.compressed_at)],
+          ]),
+        );
+        groups.appendChild(
+          renderDetailsGroup("Processing & Extraction", [
+            ["Status", art.status],
+            ["Ignore Reason", art.ignore_reason],
+            ["Attempts", art.attempts],
+            ["Extraction Method", art.extraction_method],
+          ]),
+        );
+        groups.appendChild(
+          renderDetailsGroup("Compression & Cost", [
+            ["Provider", art.compression_provider],
+            ["Model", art.compression_model],
+            [
+              "Tokens (In / Out)",
+              `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`,
+            ],
+            ["Estimated Cost", costLabel],
+          ]),
+        );
+        body.appendChild(groups);
+      }
+
+      function renderArticleDetail(detailsEl, art) {
+        detailsEl._articleData = art;
+        const body = detailsEl.querySelector(".article-detail-body");
+        body.textContent = "";
+
+        // 1. RSS Feed (collapsible section, uncollapsed by default)
+        const rssSec = createSubSection(
+          "RSS Feed",
+          art.rss_text ? "Available" : "None",
+        );
+        rssSec.sec.open = true;
+        renderRssBody(rssSec.body, art);
+        body.appendChild(rssSec.sec);
+
+        // 2. TL;DR (collapsed by default; uncollapsing triggers extract & compress)
+        const tldrSec = createSubSection(
+          "TL;DR",
+          art.compressed_text ? "Ready" : "Click to extract & compress",
+        );
+        if (art.compressed_text) {
+          renderTldrBody(tldrSec.body, art);
+        } else {
+          tldrSec.body.appendChild(el("p", "meta", "Expand to extract and compress…"));
+        }
+
+        // 3. Full Article (collapsed by default; uncollapsing triggers extract only)
+        const fullSec = createSubSection(
+          "Full Article",
+          art.extracted_text ? (art.extraction_method || "Extracted") : "Click to extract",
+        );
+        if (art.extracted_text) {
+          renderFullArticleBody(fullSec.body, art);
+        } else {
+          fullSec.body.appendChild(el("p", "meta", "Expand to extract full article…"));
+        }
+
+        // 4. Pictures (collapsed by default; extracts if needed)
+        const picBadge = art.has_image ? "1 image" : (art.extracted_text ? "None" : "Click to extract");
+        const picSec = createSubSection("Pictures", picBadge);
+        if (art.has_image) {
+          renderPicturesBody(picSec.body, art);
+        } else if (art.extracted_text) {
+          picSec.body.appendChild(el("p", "meta", "No image available for this article."));
+        } else {
+          picSec.body.appendChild(el("p", "meta", "Expand to extract picture…"));
+        }
+
+        // 6. Details (collapsed by default; reworked DB info)
+        const detSec = createSubSection("Details", `ID #${art.id} · ${art.status}`);
+        renderDetailsBody(detSec.body, art);
+
+        function syncSiblingSections(updated) {
+          tldrSec.badge.textContent = updated.compressed_text ? "Ready" : "Click to extract & compress";
+          if (updated.compressed_text) renderTldrBody(tldrSec.body, updated);
+          fullSec.badge.textContent = updated.extracted_text
+            ? (updated.extraction_method || "Extracted")
+            : "Click to extract";
+          if (updated.extracted_text) renderFullArticleBody(fullSec.body, updated);
+          picSec.badge.textContent = updated.has_image
+            ? "1 image"
+            : (updated.extracted_text ? "None" : "Click to extract");
+          if (updated.has_image || updated.extracted_text) renderPicturesBody(picSec.body, updated);
+          detSec.badge.textContent = `ID #${updated.id} · ${updated.status}`;
+          renderDetailsBody(detSec.body, updated);
+        }
+
+        tldrSec.sec.addEventListener("toggle", async () => {
+          const cur = detailsEl._articleData || art;
+          if (!tldrSec.sec.open || cur.compressed_text) return;
+          tldrSec.body.textContent = "Extracting & compressing…";
+          try {
+            const updated = await runArticleAction(detailsEl, "compress");
+            syncSiblingSections(updated);
+          } catch (err) {
+            tldrSec.body.textContent = `Failed: ${err.message}`;
+          }
+        });
+
+        fullSec.sec.addEventListener("toggle", async () => {
+          const cur = detailsEl._articleData || art;
+          if (!fullSec.sec.open || cur.extracted_text) return;
+          fullSec.body.textContent = "Extracting full article…";
+          try {
+            const updated = await runArticleAction(detailsEl, "extract");
+            syncSiblingSections(updated);
+          } catch (err) {
+            fullSec.body.textContent = `Failed: ${err.message}`;
+          }
+        });
+
+        picSec.sec.addEventListener("toggle", async () => {
+          const cur = detailsEl._articleData || art;
+          if (!picSec.sec.open || cur.has_image || cur.extracted_text) return;
+          picSec.body.textContent = "Extracting picture…";
+          try {
+            const updated = await runArticleAction(detailsEl, "extract");
+            syncSiblingSections(updated);
+          } catch (err) {
+            picSec.body.textContent = `Failed: ${err.message}`;
+          }
+        });
+
+        body.appendChild(tldrSec.sec);
+        body.appendChild(fullSec.sec);
+        body.appendChild(picSec.sec);
+        body.appendChild(detSec.sec);
       }
 
       async function loadArticleDetail(detailsEl) {
@@ -330,8 +738,20 @@
           }
           const btn = badges.querySelector(".article-read-btn");
           if (btn) {
-            btn.textContent = isRead ? "Mark unread" : "Mark as read";
+            btn.textContent = isRead ? "MARK UNREAD" : "MARK AS READ";
           }
+        }
+      }
+
+      function ensureEmptyStateIfNeeded() {
+        const container = document.getElementById("feeds-container");
+        if (!container) return;
+        if (container.querySelectorAll("details.feed-lazy").length === 0 && !container.querySelector(".empty-feeds-card")) {
+          const card = el("div", "card empty-feeds-card");
+          const msg = el("p", "meta", "No unread articles found for the selected time range.");
+          msg.style.margin = "0";
+          card.appendChild(msg);
+          container.appendChild(card);
         }
       }
 
@@ -356,6 +776,10 @@
           updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
           if (feedEl && feedEl.dataset.onlyUnread === "1" && nextRead) {
             card.remove();
+            if (data.feed_unread_count === 0) {
+              feedEl.remove();
+              ensureEmptyStateIfNeeded();
+            }
           } else {
             applyCardReadState(card, nextRead);
             if (card.dataset.loaded === "1") {
@@ -397,11 +821,9 @@
           thumb.addEventListener("error", () => thumb.remove());
           left.appendChild(thumb);
         }
-        const link = el("a", null, item.title);
+        const link = el("a", "article-title-link", item.title);
         link.href = item.canonical_url;
-        link.target = "_blank";
-        link.rel = "noopener";
-        link.addEventListener("click", (e) => e.stopPropagation());
+        link.addEventListener("click", (e) => e.preventDefault());
         left.appendChild(link);
 
         const right = el("span", "meta article-badges");
@@ -409,13 +831,20 @@
         right.style.gap = "0.35rem";
         right.style.alignItems = "center";
         right.style.flexWrap = "wrap";
-        right.appendChild(el("span", null, (item.published_at || item.discovered_at || "").slice(0, 16).replace("T", " ") + " UTC"));
+        right.appendChild(el("span", null, formatLocalTs(item.published_at || item.discovered_at)));
         right.appendChild(el("span", `badge ${item.status === "ignored" ? "badge-warning" : "badge-idle"}`, item.status));
         if (item.has_extracted) right.appendChild(el("span", "badge badge-pending badge-extracted", "Extracted"));
         if (item.has_compressed) right.appendChild(el("span", "badge badge-done badge-compressed", "Compressed"));
         if (isRead) right.appendChild(el("span", "badge badge-idle badge-read-state", "Read"));
 
-        const readBtn = el("button", "btn-sm article-read-btn", isRead ? "Mark unread" : "Mark as read");
+        const origBtn = el("a", "btn-sm btn-original", "ORIGINAL");
+        origBtn.href = item.canonical_url;
+        origBtn.target = "_blank";
+        origBtn.rel = "noopener";
+        origBtn.addEventListener("click", (e) => e.stopPropagation());
+        right.appendChild(origBtn);
+
+        const readBtn = el("button", "btn-sm article-read-btn", isRead ? "MARK UNREAD" : "MARK AS READ");
         readBtn.type = "button";
         readBtn.addEventListener("click", (e) => {
           e.preventDefault();
@@ -456,7 +885,11 @@
         });
         if (fromTs) params.set("from_ts", fromTs);
         if (toTs) params.set("to_ts", toTs);
-        if (feedDetails.dataset.onlyUnread === "1") params.set("only_unread", "true");
+        if (feedDetails.dataset.onlyUnread === "1") {
+          params.set("only_unread", "true");
+        } else if (feedDetails.dataset.readSince) {
+          params.set("read_since", feedDetails.dataset.readSince);
+        }
         try {
           const resp = await fetch(`/api/articles?${params.toString()}`);
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -511,12 +944,11 @@
               const data = await resp.json();
               updateFeedUnreadBadge(feedEl, data.feed_unread_count ?? 0);
               updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-              if (feedEl.dataset.loaded === "1") {
-                if (feedEl.dataset.onlyUnread === "1") {
-                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => c.remove());
-                } else {
-                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
-                }
+              if (feedEl.dataset.onlyUnread === "1") {
+                feedEl.remove();
+                ensureEmptyStateIfNeeded();
+              } else if (feedEl.dataset.loaded === "1") {
+                feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
               }
             } catch (_err) {
               feedMarkBtn.disabled = false;
@@ -543,14 +975,13 @@
             updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
             document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
               updateFeedUnreadBadge(feedEl, 0);
-              if (feedEl.dataset.loaded === "1") {
-                if (feedEl.dataset.onlyUnread === "1") {
-                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => c.remove());
-                } else {
-                  feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
-                }
+              if (feedEl.dataset.onlyUnread === "1") {
+                feedEl.remove();
+              } else if (feedEl.dataset.loaded === "1") {
+                feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
               }
             });
+            ensureEmptyStateIfNeeded();
           } catch (_err) {
             markAllBtn.disabled = false;
           }

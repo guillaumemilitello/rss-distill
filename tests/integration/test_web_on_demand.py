@@ -1,5 +1,6 @@
 """Integration tests for on-demand extract/compress endpoints and Reading view removal."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -81,8 +82,9 @@ def test_root_redirects_to_articles_and_reading_tab_is_removed(tmp_path: Path) -
         articles_page = client.get("/articles")
         assert articles_page.status_code == 200
         assert ">Reading<" not in articles_page.text
-        assert "Extract & Compress" in articles_page.text
-        assert "Extract Only" in articles_page.text
+        assert "TL;DR" in articles_page.text
+        assert "Full Article" in articles_page.text
+        assert "Extract & Compress" not in articles_page.text
     finally:
         container.repository.close()
 
@@ -139,7 +141,9 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert page.status_code == 200
         assert "2 new" in page.text
         assert "Mark all as read" in page.text
-        assert "Unread only" in page.text
+        assert "Show mark as read articles" in page.text
+        assert "Unread only" not in page.text
+        assert 'data-only-unread="1"' in page.text
 
         assert client.post("/api/articles/999999/read", json={"read": True}).status_code == 404
 
@@ -154,12 +158,40 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert len(only_unread_list["articles"]) == 1
         assert only_unread_list["articles"][0]["id"] != art_id
 
+        # Mark an older read timestamp on art_id; read_since=today should exclude it
+        yesterday = container.clock.now() - timedelta(days=1)
+        with container.repository.transaction():
+            container.repository.set_article_read(art_id, yesterday)
+        today_start = container.clock.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        since_list = client.get(
+            "/api/articles", params={"read_since": today_start.isoformat()}
+        ).json()
+        assert [a["id"] for a in since_list["articles"]] != [art_id]
+        assert len(since_list["articles"]) == 1
+
+        # Mark art_id read today; show_read=1 includes it, while default hides it once all are read
+        with container.repository.transaction():
+            container.repository.set_article_read(art_id, container.clock.now())
+
         mark_all_resp = client.post("/api/articles/mark-read", json={"feed_id": feed.id})
         assert mark_all_resp.status_code == 200
         mark_data = mark_all_resp.json()
         assert mark_data["updated"] == 1
         assert mark_data["feed_unread_count"] == 0
         assert mark_data["total_unread_count"] == 0
+
+        # Default /articles hides feeds with 0 unread articles
+        empty_page = client.get("/articles")
+        assert empty_page.status_code == 200
+        assert "No unread articles found" in empty_page.text
+        assert '<details class="category-section feed-lazy"' not in empty_page.text
+
+        # ?show_read=1 shows the feed with today's read articles
+        show_read_page = client.get("/articles", params={"show_read": "1"})
+        assert show_read_page.status_code == 200
+        assert '<details class="category-section feed-lazy"' in show_read_page.text
+        assert 'data-only-unread="0"' in show_read_page.text
+        assert f'data-read-since="{today_start.isoformat()}"' in show_read_page.text
 
         diag = client.get("/diagnostics")
         assert diag.status_code == 200

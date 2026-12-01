@@ -385,6 +385,7 @@ class SqliteRepository:
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
+        read_since: datetime | None = None,
         include_ignored: bool = True,
         limit: int = 200,
         offset: int = 0,
@@ -408,6 +409,9 @@ class SqliteRepository:
                 clauses.append("compressed_text IS NULL")
             if only_unread:
                 clauses.append("read_at IS NULL")
+            elif read_since is not None:
+                clauses.append("(read_at IS NULL OR read_at >= ?)")
+                params.append(read_since.isoformat())
             if not include_ignored:
                 clauses.append("status != 'ignored'")
             else:
@@ -480,6 +484,8 @@ class SqliteRepository:
         *,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
+        only_unread: bool = False,
+        read_since: datetime | None = None,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         try:
@@ -491,6 +497,11 @@ class SqliteRepository:
             if to_ts is not None:
                 clauses.append("COALESCE(published_at, discovered_at) <= ?")
                 params.append(to_ts.isoformat())
+            if only_unread:
+                clauses.append("read_at IS NULL")
+            elif read_since is not None:
+                clauses.append("(read_at IS NULL OR read_at >= ?)")
+                params.append(read_since.isoformat())
             where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
             rows = self._conn.execute(
                 f"SELECT feed_id, COUNT(*) AS total, "  # noqa: S608

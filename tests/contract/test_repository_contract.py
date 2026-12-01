@@ -1,7 +1,7 @@
 """Contract tests for the Repository port."""
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -387,6 +387,24 @@ class RepositoryContract:
 
         unread_only = repo.list_articles_in_range(only_unread=True)
         assert {a.id for a in unread_only} == {a2.id, a3.id}
+
+        # read_since includes unread articles plus articles marked read at or after read_since
+        t_earlier = t_read - timedelta(hours=2)
+        t_later = t_read + timedelta(hours=1)
+        assert {a.id for a in repo.list_articles_in_range(read_since=t_earlier)} == {
+            a1.id,
+            a2.id,
+            a3.id,
+        }
+        assert {a.id for a in repo.list_articles_in_range(read_since=t_later)} == {a2.id, a3.id}
+
+        # count_articles_by_feed respects only_unread and read_since
+        unread_counts = repo.count_articles_by_feed(only_unread=True)
+        assert unread_counts[f1.id].total == 1
+        assert unread_counts[f1.id].unread == 1
+        since_counts = repo.count_articles_by_feed(read_since=t_earlier)
+        assert since_counts[f1.id].total == 2
+        assert since_counts[f1.id].read == 1
 
         # Mark unread back to None
         reopened = repo.set_article_read(a1.id, None)

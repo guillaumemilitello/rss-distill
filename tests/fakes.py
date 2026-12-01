@@ -334,6 +334,7 @@ class FakeRepository:
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
+        read_since: datetime | None = None,
         include_ignored: bool = True,
         limit: int = 200,
         offset: int = 0,
@@ -352,6 +353,8 @@ class FakeRepository:
             items = [a for a in items if a.compressed_text is None]
         if only_unread:
             items = [a for a in items if a.read_at is None]
+        elif read_since is not None:
+            items = [a for a in items if a.read_at is None or a.read_at >= read_since]
         if not include_ignored:
             items = [a for a in items if a.status != "ignored"]
         else:
@@ -391,6 +394,8 @@ class FakeRepository:
         *,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
+        only_unread: bool = False,
+        read_since: datetime | None = None,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         counts: dict[int, list[int]] = {}
@@ -401,6 +406,15 @@ class FakeRepository:
             if from_ts is not None and ts < from_ts:
                 continue
             if to_ts is not None and ts > to_ts:
+                continue
+            if only_unread and art.read_at is not None:
+                continue
+            if (
+                not only_unread
+                and read_since is not None
+                and art.read_at is not None
+                and art.read_at < read_since
+            ):
                 continue
             entry = counts.setdefault(art.feed_id, [0, 0, 0, 0])
             entry[0] += 1

@@ -335,6 +335,8 @@ class ArticlesView(DomainModel):
     feed_id: int | None = None
     preset: str = "all"
     only_unread: bool = False
+    show_read: bool = False
+    read_since: datetime | None = None
     total_unread_count: int = 0
 
 

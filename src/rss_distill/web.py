@@ -267,6 +267,7 @@ def create_app(
         to_ts: str | None = None,
         preset: str = "all",
         show_read: bool = False,
+        show_ignored: bool = False,
     ) -> HTMLResponse:
         cur = state["container"]
         resolved_from, resolved_to, resolved_preset = _resolve_article_window(
@@ -283,6 +284,7 @@ def create_app(
             to_ts=resolved_to,
             only_unread=not show_read,
             read_since=read_since,
+            include_ignored=show_ignored,
         )
         summaries: list[FeedArticleSummary] = []
         for f in feeds:
@@ -311,6 +313,7 @@ def create_app(
                 preset=resolved_preset,
                 only_unread=not show_read,
                 show_read=show_read,
+                show_ignored=show_ignored,
                 read_since=read_since,
                 total_unread_count=total_unread_count,
             ),
@@ -325,6 +328,7 @@ def create_app(
         to_ts: str | None = None,
         only_unread: bool = False,
         read_since: str | None = None,
+        include_ignored: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> JSONResponse:
@@ -337,6 +341,7 @@ def create_app(
             feed_id=feed_id,
             only_unread=only_unread,
             read_since=_parse_dt_input(read_since),
+            include_ignored=include_ignored,
             limit=safe_limit + 1,
             offset=safe_offset,
         )
@@ -387,6 +392,7 @@ def create_app(
         feed_id = int(raw_feed_id) if raw_feed_id is not None else None
         from_dt = _parse_dt_input(body.get("from_ts"))
         to_dt = _parse_dt_input(body.get("to_ts"))
+        include_ignored = bool(body.get("include_ignored", False))
         with cur.repository.transaction():
             updated = cur.repository.mark_articles_read(
                 cur.clock.now(),
@@ -394,7 +400,9 @@ def create_app(
                 from_ts=from_dt,
                 to_ts=to_dt,
             )
-        counts = cur.repository.count_articles_by_feed(from_ts=from_dt, to_ts=to_dt)
+        counts = cur.repository.count_articles_by_feed(
+            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored
+        )
         filtered_unread = sum(c.unread for c in counts.values())
         feed_unread = counts[feed_id].unread if feed_id is not None and feed_id in counts else 0
         return JSONResponse(
@@ -418,6 +426,7 @@ def create_app(
         mark_read = bool(body.get("read", True))
         from_dt = _parse_dt_input(body.get("from_ts"))
         to_dt = _parse_dt_input(body.get("to_ts"))
+        include_ignored = bool(body.get("include_ignored", False))
         with cur.repository.transaction():
             art = cur.repository.set_article_read(
                 article_id,
@@ -425,7 +434,9 @@ def create_app(
             )
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
-        counts = cur.repository.count_articles_by_feed(from_ts=from_dt, to_ts=to_dt)
+        counts = cur.repository.count_articles_by_feed(
+            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored
+        )
         filtered_unread = sum(c.unread for c in counts.values())
         feed_unread = counts[art.feed_id].unread if art.feed_id in counts else 0
         return JSONResponse(

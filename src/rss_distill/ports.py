@@ -207,6 +207,7 @@ class Repository(Protocol):
         to_ts: datetime | None = None,
         only_unread: bool = False,
         read_since: datetime | None = None,
+        include_ignored: bool = True,
     ) -> dict[int, FeedArticleCounts]: ...
 
     def count_unread_articles(self) -> int: ...

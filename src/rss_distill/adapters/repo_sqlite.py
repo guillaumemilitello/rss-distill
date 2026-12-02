@@ -486,10 +486,15 @@ class SqliteRepository:
         to_ts: datetime | None = None,
         only_unread: bool = False,
         read_since: datetime | None = None,
+        include_ignored: bool = True,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         try:
-            clauses: list[str] = ["COALESCE(ignore_reason, '') != 'blocked'"]
+            clauses: list[str] = []
+            if not include_ignored:
+                clauses.append("status != 'ignored'")
+            else:
+                clauses.append("COALESCE(ignore_reason, '') != 'blocked'")
             params: list[object] = []
             if from_ts is not None:
                 clauses.append("COALESCE(published_at, discovered_at) >= ?")

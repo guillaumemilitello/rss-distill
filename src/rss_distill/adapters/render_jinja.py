@@ -74,6 +74,7 @@ class JinjaRenderer:
             preset=view.preset,
             only_unread=view.only_unread,
             show_read=view.show_read,
+            show_ignored=view.show_ignored,
             read_since=view.read_since,
             total_unread_count=view.total_unread_count,
             header_status=header_status,

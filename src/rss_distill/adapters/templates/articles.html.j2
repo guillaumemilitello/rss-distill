@@ -89,6 +89,7 @@
       border: 1px solid var(--border);
     }
     .btn-original,
+    .article-save-btn,
     .article-read-btn,
     .feed-mark-read-btn,
     .badge-icon {
@@ -114,6 +115,7 @@
       flex-shrink: 0;
     }
     .btn-original,
+    .article-save-btn,
     .article-read-btn,
     .feed-mark-read-btn,
     .btn-mark-all-read {
@@ -122,6 +124,7 @@
       transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
     }
     .btn-original svg,
+    .article-save-btn svg,
     .article-read-btn svg,
     .feed-mark-read-btn svg,
     .badge-icon svg {
@@ -170,6 +173,46 @@
     .article-read .article-read-btn:hover {
       background: var(--idle-fg);
       color: var(--bg);
+    }
+    .article-save-btn {
+      background: var(--surface-alt);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .article-save-btn:hover:not(:disabled) {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-fg);
+    }
+    .article-save-btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .article-saved .article-save-btn {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-fg);
+    }
+    .article-saved .article-save-btn:hover:not(:disabled) {
+      background: var(--warn-fg);
+      color: var(--bg);
+    }
+    .saved-super-feed {
+      border-left: 4px solid var(--accent);
+    }
+    .saved-section-icon {
+      width: 18px;
+      height: 18px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .article-save-warning {
+      margin-bottom: 0.65rem;
+      padding: 0.45rem 0.7rem;
+      border-radius: 6px;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      font-size: 0.82rem;
     }
     .article-ignored {
       opacity: 0.72;
@@ -261,10 +304,18 @@
               <input type="hidden" name="to_ts" id="filter-to-utc" value="{{ to_ts.isoformat() if to_ts else '' }}">
             </label>
           </div>
+          <div class="field">
+            <label>Order
+              <select name="sort" id="filter-sort-order" onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()">
+                <option value="oldest" {% if sort_order == "oldest" %}selected{% endif %}>Oldest first</option>
+                <option value="newest" {% if sort_order == "newest" %}selected{% endif %}>Newest first</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div class="inline-actions" style="margin-top:0;">
           <button type="submit" class="btn-primary">Apply Filter</button>
-          {% set flag_q = ('&show_read=1' if show_read else '') ~ ('&show_ignored=1' if show_ignored else '') %}
+          {% set flag_q = ('&show_read=1' if show_read else '') ~ ('&show_ignored=1' if show_ignored else '') ~ ('&sort=' ~ sort_order if sort_order != 'oldest' else '') %}
           {% set clear_q = flag_q[1:] if flag_q else '' %}
           <a href="/articles{% if clear_q %}?{{ clear_q }}{% endif %}" class="btn">Clear</a>
           <a href="/articles?preset=today{{ flag_q }}" class="btn">Today</a>
@@ -285,6 +336,28 @@
       </form>
     </section>
 
+    <details id="saved-feed-section"
+             class="category-section saved-super-feed"
+             data-sort-order="{{ sort_order }}"
+             {% if saved_count == 0 %}style="display:none;"{% endif %}>
+      <summary class="category-summary">
+        <span class="category-title">
+          <span class="category-chevron"></span>
+          <svg class="saved-section-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+          </svg>
+          Saved / Read Later
+          <span class="badge badge-new">Protected</span>
+        </span>
+        <span class="meta" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
+          <span id="saved-count-badge" class="badge badge-count badge-new" title="{{ saved_count }} saved" aria-label="{{ saved_count }} saved">{{ saved_count }}</span>
+        </span>
+      </summary>
+      <div class="category-body saved-articles-body">
+        <p class="meta">Expand to load saved articles…</p>
+      </div>
+    </details>
+
     <div id="feeds-container">
     {% if feed_summaries %}
       {% for fs in feed_summaries %}
@@ -294,6 +367,7 @@
                  data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}"
                  data-only-unread="{{ '0' if show_read else '1' }}"
                  data-include-ignored="{{ '1' if show_ignored else '0' }}"
+                 data-sort-order="{{ sort_order }}"
                  data-read-since="{{ read_since.isoformat() if read_since else '' }}">
           <summary class="category-summary">
             <span class="category-title">
@@ -524,6 +598,16 @@
         );
       }
 
+      function setSaveButtonState(btn, isSaved) {
+        const label = isSaved ? "Remove from Saved" : "Save for later";
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+        btn.textContent = "";
+        const svg = createSvgIcon(["M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"]);
+        if (isSaved) svg.setAttribute("fill", "currentColor");
+        btn.appendChild(svg);
+      }
+
       function createExtractedIconBadge() {
         return createIconBadge("badge-pending badge-extracted", "Extracted", [
           "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
@@ -727,6 +811,7 @@
             ["Published At", formatLocalTs(art.published_at)],
             ["Discovered At", formatLocalTs(art.discovered_at)],
             ["Read At", formatLocalTs(art.read_at)],
+            ["Saved At", formatLocalTs(art.saved_at)],
             ["Compressed At", formatLocalTs(art.compressed_at)],
           ]),
         );
@@ -952,6 +1037,8 @@
         const currentlyRead = card.dataset.isRead === "1";
         const nextRead = !currentlyRead;
         const feedEl = card.closest("details.feed-lazy");
+        const inSaved = Boolean(card.closest("#saved-feed-section"));
+        const sourceFeedEl = feedEl || document.querySelector(`details.feed-lazy[data-feed-id="${card.dataset.feedId}"]`);
         btn.disabled = true;
         try {
           const resp = await fetch(`/api/articles/${encodeURIComponent(card.dataset.articleId)}/read`, {
@@ -959,26 +1046,34 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               read: nextRead,
-              from_ts: feedEl ? feedEl.dataset.fromTs || null : null,
-              to_ts: feedEl ? feedEl.dataset.toTs || null : null,
-              include_ignored: feedEl ? feedEl.dataset.includeIgnored === "1" : false,
+              from_ts: sourceFeedEl ? sourceFeedEl.dataset.fromTs || null : null,
+              to_ts: sourceFeedEl ? sourceFeedEl.dataset.toTs || null : null,
+              include_ignored: sourceFeedEl ? sourceFeedEl.dataset.includeIgnored === "1" : false,
             }),
           });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const data = await resp.json();
-          updateFeedUnreadBadge(feedEl, data.feed_unread_count);
+          if (sourceFeedEl) {
+            updateFeedUnreadBadge(sourceFeedEl, data.feed_unread_count);
+          }
           updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-          if (feedEl && feedEl.dataset.onlyUnread === "1" && nextRead) {
-            card.remove();
-            if (data.feed_unread_count === 0) {
-              feedEl.remove();
-              ensureEmptyStateIfNeeded();
+          document.querySelectorAll(`details.article-lazy[data-article-id="${card.dataset.articleId}"]`).forEach((c) => {
+            const cFeed = c.closest("details.feed-lazy");
+            if (cFeed && cFeed.dataset.onlyUnread === "1" && nextRead) {
+              c.remove();
+              if (data.feed_unread_count === 0) {
+                cFeed.remove();
+                ensureEmptyStateIfNeeded();
+              }
+            } else {
+              applyCardReadState(c, nextRead);
+              if (c.dataset.loaded === "1") {
+                renderArticleDetail(c, data.article);
+              }
             }
-          } else {
-            applyCardReadState(card, nextRead);
-            if (card.dataset.loaded === "1") {
-              renderArticleDetail(card, data.article);
-            }
+          });
+          if (inSaved && card.dataset.loaded === "1") {
+            renderArticleDetail(card, data.article);
           }
         } catch (_err) {
           btn.disabled = false;
@@ -987,13 +1082,92 @@
         btn.disabled = false;
       }
 
-      function buildArticleCard(item) {
+      function updateSavedSectionBadge(savedCount) {
+        const sec = document.getElementById("saved-feed-section");
+        const badge = document.getElementById("saved-count-badge");
+        if (badge) {
+          badge.textContent = String(savedCount);
+          badge.title = `${savedCount} saved`;
+          badge.setAttribute("aria-label", `${savedCount} saved`);
+        }
+        if (sec) {
+          sec.style.display = savedCount > 0 ? "" : "none";
+        }
+      }
+
+      function applyCardSavedState(card, art) {
+        const isSaved = Boolean(art.saved_at);
+        card.dataset.isSaved = isSaved ? "1" : "0";
+        card.classList.toggle("article-saved", isSaved);
+        const btn = card.querySelector(".article-save-btn");
+        if (btn) setSaveButtonState(btn, isSaved);
+        updateCardHeader(card, art);
+        if (card.dataset.loaded === "1") {
+          renderArticleDetail(card, art);
+        }
+      }
+
+      async function toggleArticleSave(card, btn) {
+        const currentlySaved = card.dataset.isSaved === "1";
+        const nextSaved = !currentlySaved;
+        btn.disabled = true;
+        btn.title = nextSaved ? "Saving, extracting & compressing…" : "Removing from Saved…";
+        try {
+          const resp = await fetch(`/api/articles/${encodeURIComponent(card.dataset.articleId)}/save`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ saved: nextSaved }),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          const art = data.article;
+          updateSavedSectionBadge(data.saved_count);
+          const savedSec = document.getElementById("saved-feed-section");
+          const savedBody = savedSec ? savedSec.querySelector(".saved-articles-body") : null;
+          document.querySelectorAll(`details.article-lazy[data-article-id="${card.dataset.articleId}"]`).forEach((c) => {
+            if (!nextSaved && c.closest("#saved-feed-section")) {
+              c.remove();
+            } else {
+              applyCardSavedState(c, art);
+            }
+          });
+          if (nextSaved && savedSec && savedBody && savedSec.dataset.loaded === "1") {
+            const existing = savedBody.querySelector(`details.article-lazy[data-article-id="${art.id}"]`);
+            if (!existing) {
+              const emptyMsg = savedBody.querySelector(".saved-empty-msg");
+              if (emptyMsg) emptyMsg.remove();
+              savedBody.prepend(buildArticleCard(art, true));
+            }
+          }
+          if (data.warning) {
+            btn.title = data.warning;
+            const body = card.querySelector(".article-detail-body");
+            if (body && card.dataset.loaded === "1") {
+              const prevWarn = body.querySelector(".article-save-warning");
+              if (prevWarn) prevWarn.remove();
+              body.prepend(el("div", "article-save-warning", data.warning));
+            }
+          }
+        } catch (_err) {
+          setSaveButtonState(btn, currentlySaved);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      function buildArticleCard(item, inSavedSection = false) {
         const isRead = Boolean(item.is_read || item.read_at);
+        const isSaved = Boolean(item.is_saved || item.saved_at);
         const isIgnored = item.status === "ignored";
-        const card = el("details", `card article-lazy${isRead ? " article-read" : ""}${isIgnored ? " article-ignored" : ""}`);
+        const card = el(
+          "details",
+          `card article-lazy${isRead ? " article-read" : ""}${isSaved ? " article-saved" : ""}${isIgnored ? " article-ignored" : ""}`,
+        );
         card.style.marginBottom = "0.65rem";
         card.dataset.articleId = item.id;
+        card.dataset.feedId = item.feed_id;
         card.dataset.isRead = isRead ? "1" : "0";
+        card.dataset.isSaved = isSaved ? "1" : "0";
 
         const summary = el("summary");
         summary.style.cursor = "pointer";
@@ -1017,6 +1191,9 @@
           thumb.loading = "lazy";
           thumb.addEventListener("error", () => thumb.remove());
           left.appendChild(thumb);
+        }
+        if (inSavedSection && item.feed_name) {
+          left.appendChild(el("span", "source-pill", item.feed_name));
         }
         left.appendChild(el("span", "article-title-text", item.title));
 
@@ -1053,6 +1230,16 @@
         );
         origBtn.addEventListener("click", (e) => e.stopPropagation());
         right.appendChild(origBtn);
+
+        const saveBtn = el("button", "btn-sm article-save-btn");
+        saveBtn.type = "button";
+        setSaveButtonState(saveBtn, isSaved);
+        saveBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleArticleSave(card, saveBtn);
+        });
+        right.appendChild(saveBtn);
 
         const readBtn = el("button", "btn-sm article-read-btn");
         readBtn.type = "button";
@@ -1091,6 +1278,7 @@
         }
         const params = new URLSearchParams({
           feed_id: feedId,
+          sort: feedDetails.dataset.sortOrder || "oldest",
           offset: String(offset),
           limit: String(PAGE_SIZE),
         });
@@ -1130,6 +1318,54 @@
         } catch (err) {
           if (offset === 0) body.textContent = `Failed to load articles: ${err.message}`;
         }
+      }
+
+      async function loadSavedArticles(savedSec, offset) {
+        const body = savedSec.querySelector(".saved-articles-body");
+        if (offset === 0) {
+          body.textContent = "Loading saved articles…";
+        }
+        const params = new URLSearchParams({
+          only_saved: "true",
+          sort: savedSec.dataset.sortOrder || "oldest",
+          offset: String(offset),
+          limit: String(PAGE_SIZE),
+        });
+        try {
+          const resp = await fetch(`/api/articles?${params.toString()}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (offset === 0) body.textContent = "";
+          const existingBtn = body.querySelector(".load-more-btn");
+          if (existingBtn) existingBtn.remove();
+
+          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
+            body.appendChild(el("p", "meta saved-empty-msg", "No saved articles yet."));
+            savedSec.dataset.loaded = "1";
+            return;
+          }
+          for (const item of data.articles) {
+            body.appendChild(buildArticleCard(item, true));
+          }
+          if (data.has_more) {
+            const moreBtn = el("button", "load-more-btn", "Load more saved articles");
+            moreBtn.type = "button";
+            moreBtn.addEventListener("click", () => loadSavedArticles(savedSec, offset + PAGE_SIZE));
+            body.appendChild(moreBtn);
+          }
+          savedSec.dataset.loaded = "1";
+        } catch (err) {
+          if (offset === 0) body.textContent = `Failed to load saved articles: ${err.message}`;
+        }
+      }
+
+      const savedSection = document.getElementById("saved-feed-section");
+      if (savedSection) {
+        savedSection.addEventListener("toggle", () => {
+          if (savedSection.open && savedSection.dataset.loaded !== "1") {
+            loadSavedArticles(savedSection, 0);
+          }
+        });
       }
 
       document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
@@ -1189,7 +1425,55 @@
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
             updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-            document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
+            async function loadSavedArticles(savedSec, offset) {
+        const body = savedSec.querySelector(".saved-articles-body");
+        if (offset === 0) {
+          body.textContent = "Loading saved articles…";
+        }
+        const params = new URLSearchParams({
+          only_saved: "true",
+          sort: savedSec.dataset.sortOrder || "oldest",
+          offset: String(offset),
+          limit: String(PAGE_SIZE),
+        });
+        try {
+          const resp = await fetch(`/api/articles?${params.toString()}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (offset === 0) body.textContent = "";
+          const existingBtn = body.querySelector(".load-more-btn");
+          if (existingBtn) existingBtn.remove();
+
+          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
+            body.appendChild(el("p", "meta saved-empty-msg", "No saved articles yet."));
+            savedSec.dataset.loaded = "1";
+            return;
+          }
+          for (const item of data.articles) {
+            body.appendChild(buildArticleCard(item, true));
+          }
+          if (data.has_more) {
+            const moreBtn = el("button", "load-more-btn", "Load more saved articles");
+            moreBtn.type = "button";
+            moreBtn.addEventListener("click", () => loadSavedArticles(savedSec, offset + PAGE_SIZE));
+            body.appendChild(moreBtn);
+          }
+          savedSec.dataset.loaded = "1";
+        } catch (err) {
+          if (offset === 0) body.textContent = `Failed to load saved articles: ${err.message}`;
+        }
+      }
+
+      const savedSection = document.getElementById("saved-feed-section");
+      if (savedSection) {
+        savedSection.addEventListener("toggle", () => {
+          if (savedSection.open && savedSection.dataset.loaded !== "1") {
+            loadSavedArticles(savedSection, 0);
+          }
+        });
+      }
+
+      document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
               updateFeedUnreadBadge(feedEl, 0);
               if (feedEl.dataset.onlyUnread === "1") {
                 feedEl.remove();

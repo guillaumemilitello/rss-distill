@@ -15,6 +15,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleSortOrder,
     ArticlesView,
     CompressionContext,
     CompressionResult,
@@ -306,6 +307,8 @@ class FakeRepository:
                 image_url=item.image_url,
                 published_at=item.published_at,
                 discovered_at=item.discovered_at,
+                read_at=item.read_at,
+                saved_at=item.saved_at,
                 status=item.status,
                 ignore_reason=item.ignore_reason,
             )
@@ -334,8 +337,10 @@ class FakeRepository:
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
+        only_saved: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
     ) -> list[Article]:
@@ -351,6 +356,8 @@ class FakeRepository:
             items = [a for a in items if a.extracted_text is None]
         if only_uncompressed:
             items = [a for a in items if a.compressed_text is None]
+        if only_saved:
+            items = [a for a in items if a.saved_at is not None]
         if only_unread:
             items = [a for a in items if a.read_at is None]
         elif read_since is not None:
@@ -359,7 +366,14 @@ class FakeRepository:
             items = [a for a in items if a.status != "ignored"]
         else:
             items = [a for a in items if a.ignore_reason != "blocked"]
-        items.sort(key=lambda a: ((a.published_at or a.discovered_at), a.id), reverse=True)
+        reverse = sort_order != "oldest"
+        if only_saved:
+            items.sort(
+                key=lambda a: (a.saved_at or a.discovered_at, a.id),
+                reverse=reverse,
+            )
+        else:
+            items.sort(key=lambda a: ((a.published_at or a.discovered_at), a.id), reverse=reverse)
         return items[offset : offset + limit]
 
     def _refresh_feed_stats(self, feed_ids: set[int] | None = None) -> None:
@@ -444,6 +458,23 @@ class FakeRepository:
     def count_unread_articles(self) -> int:
         """Return total unread articles across all feeds."""
         return sum(f.unread_count for f in self._feeds.values())
+
+    def count_saved_articles(self) -> int:
+        """Return total saved articles (excluding blocked)."""
+        return sum(
+            1
+            for a in self._articles.values()
+            if a.saved_at is not None and a.ignore_reason != "blocked"
+        )
+
+    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
+        """Set or clear an article's saved_at timestamp."""
+        art = self._articles.get(article_id)
+        if art is None:
+            return None
+        updated = art.model_copy(update={"saved_at": saved_at})
+        self._articles[article_id] = updated
+        return updated
 
     def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None:
         """Set or clear an article's read_at timestamp."""
@@ -706,7 +737,7 @@ class FakeRepository:
         """Null out extracted_text and delete old image blobs."""
         pruned = 0
         for aid, art in list(self._articles.items()):
-            if art.discovered_at < older_than:
+            if art.discovered_at < older_than and art.saved_at is None:
                 self._images.pop(aid, None)
                 updates: dict[str, Any] = {}
                 if art.has_image:
@@ -724,7 +755,7 @@ class FakeRepository:
         """Delete articles older than `older_than` not referenced by an Issue."""
         deleted = 0
         for aid, art in list(self._articles.items()):
-            if art.discovered_at < older_than and art.issue_id is None:
+            if art.discovered_at < older_than and art.issue_id is None and art.saved_at is None:
                 self._articles.pop(aid, None)
                 self._images.pop(aid, None)
                 deleted += 1

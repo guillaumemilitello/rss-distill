@@ -534,6 +534,139 @@ class RepositoryContract:
         feeds_by_id = {f.id: f for f in repo.list_feeds()}
         assert feeds_by_id[feed.id].article_count == 2
 
+    def test_save_unsave_and_retention_protection(self, repo: Repository) -> None:
+        old_ts = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+        save_ts_1 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+        save_ts_2 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
+        cutoff = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/saved.xml", "SavedFeed", "Tech")
+        [a1, a2] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-s1",
+                    canonical_url="https://example.com/s1",
+                    url_hash="h-s1",
+                    title="Saved 1",
+                    discovered_at=old_ts,
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-s2",
+                    canonical_url="https://example.com/s2",
+                    url_hash="h-s2",
+                    title="Saved 2",
+                    discovered_at=old_ts,
+                ),
+            ]
+        )
+        repo.update_article_extraction(
+            a1.id, extracted_text="Kept body", extraction_method="bs4", attempts=1
+        )
+        repo.save_article_image(
+            a1.id,
+            source_url="https://example.com/s1.png",
+            content_type="image/png",
+            data=b"png",
+        )
+        assert repo.set_article_saved(999999, save_ts_1) is None
+        s1 = repo.set_article_saved(a1.id, save_ts_1)
+        s2 = repo.set_article_saved(a2.id, save_ts_2)
+        assert s1 is not None and s1.saved_at == save_ts_1
+        assert s2 is not None and s2.saved_at == save_ts_2
+        assert repo.count_saved_articles() == 2
+
+        saved_list = repo.list_articles_in_range(only_saved=True)
+        assert [a.id for a in saved_list] == [a1.id, a2.id]
+
+        # Retention cleanup must ignore saved articles (text, image, and row)
+        assert repo.prune_article_text(cutoff) == 0
+        assert repo.delete_old_articles(cutoff) == 0
+        still_s1 = repo.get_article(a1.id)
+        assert still_s1 is not None
+        assert still_s1.extracted_text == "Kept body"
+        assert still_s1.has_image is True
+        assert repo.get_article_image(a1.id) is not None
+
+        # Unsaving makes the article eligible for cleanup again
+        unsaved = repo.set_article_saved(a1.id, None)
+        assert unsaved is not None and unsaved.saved_at is None
+        assert repo.count_saved_articles() == 1
+        assert repo.prune_article_text(cutoff) == 1
+        assert repo.delete_old_articles(cutoff) == 1
+        assert repo.get_article(a1.id) is None
+        assert repo.get_article(a2.id) is not None
+
+    def test_list_articles_in_range_sort_order(self, repo: Repository) -> None:
+        t1 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+        t2 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
+        t3 = datetime(2026, 3, 3, 10, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/sort-rss", "Sort Feed", "Tech")
+        [a1, a2, a3] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g1",
+                    canonical_url="https://example.com/sort-1",
+                    url_hash="sort-h1",
+                    uuid="sort-u1",
+                    title="Oldest",
+                    published_at=t1,
+                    discovered_at=t3,
+                    status="pending",
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g2",
+                    canonical_url="https://example.com/sort-2",
+                    url_hash="sort-h2",
+                    uuid="sort-u2",
+                    title="Middle",
+                    published_at=None,
+                    discovered_at=t2,
+                    status="pending",
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g3",
+                    canonical_url="https://example.com/sort-3",
+                    url_hash="sort-h3",
+                    uuid="sort-u3",
+                    title="Newest",
+                    published_at=t3,
+                    discovered_at=t1,
+                    status="pending",
+                ),
+            ]
+        )
+
+        assert [a.id for a in repo.list_articles_in_range()] == [a1.id, a2.id, a3.id]
+        assert [a.id for a in repo.list_articles_in_range(sort_order="newest")] == [
+            a3.id,
+            a2.id,
+            a1.id,
+        ]
+        assert [a.id for a in repo.list_articles_in_range(sort_order="oldest")] == [
+            a1.id,
+            a2.id,
+            a3.id,
+        ]
+
+        repo.set_article_saved(a1.id, t3)
+        repo.set_article_saved(a3.id, t1)
+        assert [
+            a.id for a in repo.list_articles_in_range(only_saved=True, sort_order="newest")
+        ] == [
+            a1.id,
+            a3.id,
+        ]
+        assert [
+            a.id for a in repo.list_articles_in_range(only_saved=True, sort_order="oldest")
+        ] == [
+            a3.id,
+            a1.id,
+        ]
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

@@ -31,6 +31,7 @@ from rss_distill.config import (
 from rss_distill.container import AppContainer, rebuild_for_config
 from rss_distill.domain import (
     Article,
+    ArticleSortOrder,
     ArticlesView,
     FeedArticleSummary,
     RunTrigger,
@@ -45,6 +46,7 @@ from rss_distill.pipeline import (
     release_run_lock,
     run_once,
     run_retention_cleanup,
+    save_article_for_later,
     should_catch_up,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, apply_form_updates, get_section
@@ -86,6 +88,10 @@ def _parse_dt_input(raw: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _resolve_sort_order(raw: str | None) -> ArticleSortOrder:
+    return "newest" if (raw or "").strip().lower() == "newest" else "oldest"
 
 
 def _resolve_article_window(
@@ -268,11 +274,13 @@ def create_app(
         preset: str = "all",
         show_read: bool = False,
         show_ignored: bool = False,
+        sort: str = "oldest",
     ) -> HTMLResponse:
         cur = state["container"]
         resolved_from, resolved_to, resolved_preset = _resolve_article_window(
             from_ts, to_ts, preset, cur.clock.now()
         )
+        resolved_sort = _resolve_sort_order(sort)
         read_since = (
             cur.clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
             if show_read
@@ -304,6 +312,7 @@ def create_app(
                 )
             )
         total_unread_count = sum(s.unread_count for s in summaries)
+        saved_count = cur.repository.count_saved_articles()
         html = cur.renderer.render_articles(
             ArticlesView(
                 feed_summaries=summaries,
@@ -314,8 +323,10 @@ def create_app(
                 only_unread=not show_read,
                 show_read=show_read,
                 show_ignored=show_ignored,
+                sort_order=resolved_sort,
                 read_since=read_since,
                 total_unread_count=total_unread_count,
+                saved_count=saved_count,
             ),
             header_status=build_header_status(cur),
         )
@@ -327,36 +338,56 @@ def create_app(
         from_ts: str | None = None,
         to_ts: str | None = None,
         only_unread: bool = False,
+        only_saved: bool = False,
         read_since: str | None = None,
         include_ignored: bool = False,
+        sort: str = "oldest",
         limit: int = 50,
         offset: int = 0,
     ) -> JSONResponse:
         cur = state["container"]
         safe_limit = max(1, min(limit, 200))
         safe_offset = max(0, offset)
-        rows = cur.repository.list_articles_in_range(
-            from_ts=_parse_dt_input(from_ts),
-            to_ts=_parse_dt_input(to_ts),
-            feed_id=feed_id,
-            only_unread=only_unread,
-            read_since=_parse_dt_input(read_since),
-            include_ignored=include_ignored,
-            limit=safe_limit + 1,
-            offset=safe_offset,
-        )
+        resolved_sort = _resolve_sort_order(sort)
+        if only_saved:
+            rows = cur.repository.list_articles_in_range(
+                only_saved=True,
+                include_ignored=True,
+                sort_order=resolved_sort,
+                limit=safe_limit + 1,
+                offset=safe_offset,
+            )
+        else:
+            rows = cur.repository.list_articles_in_range(
+                from_ts=_parse_dt_input(from_ts),
+                to_ts=_parse_dt_input(to_ts),
+                feed_id=feed_id,
+                only_unread=only_unread,
+                read_since=_parse_dt_input(read_since),
+                include_ignored=include_ignored,
+                sort_order=resolved_sort,
+                limit=safe_limit + 1,
+                offset=safe_offset,
+            )
+        feeds_by_id = {f.id: f for f in cur.repository.list_feeds()}
         has_more = len(rows) > safe_limit
         items = [
             {
                 "id": a.id,
                 "uuid": a.uuid,
                 "feed_id": a.feed_id,
+                "feed_name": feeds_by_id[a.feed_id].name if a.feed_id in feeds_by_id else None,
+                "feed_category": (
+                    feeds_by_id[a.feed_id].category if a.feed_id in feeds_by_id else None
+                ),
                 "title": a.title,
                 "canonical_url": a.canonical_url,
                 "published_at": a.published_at.isoformat() if a.published_at else None,
                 "discovered_at": a.discovered_at.isoformat(),
                 "read_at": a.read_at.isoformat() if a.read_at else None,
                 "is_read": a.read_at is not None,
+                "saved_at": a.saved_at.isoformat() if a.saved_at else None,
+                "is_saved": a.saved_at is not None,
                 "status": a.status,
                 "image_url": a.image_url,
                 "has_image": a.has_image,
@@ -489,6 +520,42 @@ def create_app(
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
+
+    @app.post("/api/articles/{article_id}/save", response_model=None)
+    async def api_save_article(article_id: int, request: Request) -> JSONResponse:
+        cur = state["container"]
+        body: dict[str, Any] = {}
+        raw = await request.body()
+        if raw.strip():
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        mark_saved = bool(body.get("saved", True))
+        warning: str | None = None
+        if mark_saved:
+            art, warning = await asyncio.to_thread(
+                save_article_for_later,
+                article_id,
+                config=cur.config,
+                clock=cur.clock,
+                http=cur.http,
+                extractor=cur.extractor,
+                repo=cur.repository,
+                provider_resolver=cur.compress_provider_resolver,
+                image_processor=cur.image_processor,
+            )
+        else:
+            with cur.repository.transaction():
+                art = cur.repository.set_article_saved(article_id, None)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Article not found")
+        return JSONResponse(
+            content={
+                "article": _serialize_article_payload(art, cur.config),
+                "saved_count": cur.repository.count_saved_articles(),
+                "warning": warning,
+            }
+        )
 
     @app.get("/api/articles/{article_id}/image", response_model=None)
     def api_get_article_image(article_id: int) -> Response:

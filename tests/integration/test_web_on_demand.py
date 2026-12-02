@@ -1,6 +1,6 @@
 """Integration tests for on-demand extract/compress endpoints and Reading view removal."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -233,5 +233,147 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         diag = client.get("/diagnostics")
         assert diag.status_code == 200
         assert "Feed Statistics" in diag.text
+    finally:
+        container.repository.close()
+
+
+def test_save_unsave_api_and_saved_super_feed_ui(tmp_path: Path) -> None:
+    from rss_distill.pipeline import run_retention_cleanup
+
+    client, container, art_id, llm = _make_client(tmp_path)
+    try:
+        assert client.post("/api/articles/999999/save", json={"saved": True}).status_code == 404
+
+        save_resp = client.post(f"/api/articles/{art_id}/save", json={"saved": True})
+        assert save_resp.status_code == 200
+        save_data = save_resp.json()
+        assert save_data["saved_count"] == 1
+        assert save_data["warning"] is None
+        assert save_data["article"]["saved_at"] is not None
+        assert save_data["article"]["extracted_text"] == "RSS content"
+        assert "Concise TLDR." in save_data["article"]["compressed_text"]
+        assert save_data["article"]["has_image"] is True
+        assert len(llm.calls) == 1
+
+        # Mark all read does not unsave the article, and Saved super-feed remains visible
+        client.post("/api/articles/mark-read", json={})
+        page = client.get("/articles")
+        assert page.status_code == 200
+        assert 'id="saved-feed-section"' in page.text
+        assert "Saved / Read Later" in page.text
+        assert 'id="saved-count-badge"' in page.text
+
+        saved_api = client.get(
+            "/api/articles",
+            params={"only_saved": "true", "only_unread": "true"},
+        ).json()
+        assert len(saved_api["articles"]) == 1
+        assert saved_api["articles"][0]["id"] == art_id
+        assert saved_api["articles"][0]["is_saved"] is True
+        assert saved_api["articles"][0]["feed_name"] == "Tech"
+
+        # Retention cleanup past 90d preserves saved article, text, and image
+        future_clock = container.clock
+        assert hasattr(future_clock, "advance")
+        future_clock.advance(days=120)
+        cleanup = run_retention_cleanup(
+            config=container.config, clock=container.clock, repo=container.repository
+        )
+        assert cleanup.pruned_article_text == 0
+        assert cleanup.deleted_articles == 0
+        assert container.repository.get_article(art_id) is not None
+        assert container.repository.get_article_image(art_id) is not None
+
+        # Unsaving clears saved_at and hides the Saved section
+        unsave_resp = client.post(f"/api/articles/{art_id}/save", json={"saved": False})
+        assert unsave_resp.status_code == 200
+        unsave_data = unsave_resp.json()
+        assert unsave_data["saved_count"] == 0
+        assert unsave_data["article"]["saved_at"] is None
+    finally:
+        container.repository.close()
+
+
+def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "sort.db")),
+        reader=ReaderConfig(on_demand_processing=True),
+        llm=LLMConfig(enabled=False),
+        feeds=[FeedConfig(name="Tech", url="https://example.com/rss")],
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": FixedClock(datetime(2026, 4, 2, 12, 0, tzinfo=UTC)),
+            "http": FakeHttpClient({}),
+        },
+    )
+    try:
+        feed = container.repository.upsert_feed("https://example.com/rss", "Tech", "Tech")
+        t_old = datetime(2026, 4, 1, 8, 0, tzinfo=UTC)
+        t_mid = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+        t_new = datetime(2026, 4, 2, 8, 0, tzinfo=UTC)
+        with container.repository.transaction():
+            [a_old, a_mid, a_new] = container.repository.insert_articles(
+                [
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="g-old",
+                        canonical_url="https://example.com/old",
+                        url_hash="h-old",
+                        uuid="u-old",
+                        title="Old Article",
+                        published_at=t_old,
+                        discovered_at=t_new,
+                        status="pending",
+                    ),
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="g-mid",
+                        canonical_url="https://example.com/mid",
+                        url_hash="h-mid",
+                        uuid="u-mid",
+                        title="Mid Article",
+                        published_at=t_mid,
+                        discovered_at=t_mid,
+                        status="pending",
+                    ),
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="g-new",
+                        canonical_url="https://example.com/new",
+                        url_hash="h-new",
+                        uuid="u-new",
+                        title="New Article",
+                        published_at=t_new,
+                        discovered_at=t_old,
+                        status="pending",
+                    ),
+                ]
+            )
+
+        app = create_app(container, enable_scheduler=False)
+        client = TestClient(app)
+
+        default_page = client.get("/articles")
+        assert default_page.status_code == 200
+        assert 'id="filter-sort-order"' in default_page.text
+        assert 'option value="oldest" selected' in default_page.text
+        assert 'data-sort-order="oldest"' in default_page.text
+
+        newest_page = client.get("/articles", params={"sort": "newest"})
+        assert newest_page.status_code == 200
+        assert 'option value="newest" selected' in newest_page.text
+        assert 'data-sort-order="newest"' in newest_page.text
+        assert "/articles?preset=today&amp;sort=newest" in newest_page.text
+
+        default_api = client.get("/api/articles").json()
+        assert [a["id"] for a in default_api["articles"]] == [a_old.id, a_mid.id, a_new.id]
+
+        oldest_api = client.get("/api/articles", params={"sort": "oldest"}).json()
+        assert [a["id"] for a in oldest_api["articles"]] == [a_old.id, a_mid.id, a_new.id]
+
+        newest_api = client.get("/api/articles", params={"sort": "newest"}).json()
+        assert [a["id"] for a in newest_api["articles"]] == [a_new.id, a_mid.id, a_old.id]
     finally:
         container.repository.close()

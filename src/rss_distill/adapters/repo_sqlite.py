@@ -14,6 +14,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleSortOrder,
     ArticleStatus,
     ClusterKind,
     Feed,
@@ -86,6 +87,7 @@ def _row_to_article(row: sqlite3.Row) -> Article:
         published_at=_parse_dt(row["published_at"]),
         discovered_at=datetime.fromisoformat(str(row["discovered_at"])),
         read_at=_parse_dt(row["read_at"]),
+        saved_at=_parse_dt(row["saved_at"]),
         status=cast(ArticleStatus, row["status"]),
         ignore_reason=cast(IgnoreReason | None, row["ignore_reason"]),
         attempts=int(row["attempts"]),
@@ -323,8 +325,8 @@ class SqliteRepository:
                     INSERT OR IGNORE INTO articles (
                         feed_id, guid, canonical_url, url_hash, uuid, title, summary,
                         rss_content, rss_text, image_url, published_at, discovered_at,
-                        status, ignore_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        saved_at, status, ignore_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.feed_id,
@@ -339,6 +341,7 @@ class SqliteRepository:
                         item.image_url,
                         item.published_at.isoformat() if item.published_at else None,
                         item.discovered_at.isoformat(),
+                        item.saved_at.isoformat() if item.saved_at else None,
                         item.status,
                         item.ignore_reason,
                     ),
@@ -385,8 +388,10 @@ class SqliteRepository:
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
+        only_saved: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
     ) -> list[Article]:
@@ -407,6 +412,8 @@ class SqliteRepository:
                 clauses.append("extracted_text IS NULL")
             if only_uncompressed:
                 clauses.append("compressed_text IS NULL")
+            if only_saved:
+                clauses.append("saved_at IS NOT NULL")
             if only_unread:
                 clauses.append("read_at IS NULL")
             elif read_since is not None:
@@ -418,9 +425,15 @@ class SqliteRepository:
                 clauses.append("COALESCE(ignore_reason, '') != 'blocked'")
             where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
             params.extend([limit, offset])
+            direction = "ASC" if sort_order == "oldest" else "DESC"
+            order_by = (
+                f"saved_at {direction}, id {direction}"
+                if only_saved
+                else f"COALESCE(published_at, discovered_at) {direction}, id {direction}"
+            )
             rows = self._conn.execute(
                 f"SELECT * FROM articles{where} "  # noqa: S608
-                f"ORDER BY COALESCE(published_at, discovered_at) DESC, id DESC LIMIT ? OFFSET ?",
+                f"ORDER BY {order_by} LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
             return [_row_to_article(r) for r in rows]
@@ -543,6 +556,33 @@ class SqliteRepository:
             return int(row["cnt"] or 0) if row is not None else 0
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_unread_articles failed: {exc}") from exc
+
+    def count_saved_articles(self) -> int:
+        """Return total saved articles (excluding blocked)."""
+        try:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM articles "
+                "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked'"
+            ).fetchone()
+            return int(row["cnt"] or 0) if row is not None else 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_saved_articles failed: {exc}") from exc
+
+    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
+        """Set or clear an article's saved_at timestamp."""
+        try:
+            cur = self._conn.execute(
+                "UPDATE articles SET saved_at = ? WHERE id = ?",
+                (saved_at.isoformat() if saved_at is not None else None, article_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM articles WHERE id = ?", (article_id,)
+            ).fetchone()
+            return _row_to_article(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"set_article_saved failed: {exc}") from exc
 
     def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None:
         """Set or clear an article's read_at timestamp and refresh its feed stats."""
@@ -932,16 +972,19 @@ class SqliteRepository:
         try:
             self._conn.execute(
                 "DELETE FROM article_images "
-                "WHERE article_id IN (SELECT id FROM articles WHERE discovered_at < ?)",
+                "WHERE article_id IN ("
+                "SELECT id FROM articles WHERE discovered_at < ? AND saved_at IS NULL"
+                ")",
                 (older_than.isoformat(),),
             )
             self._conn.execute(
-                "UPDATE articles SET has_image = 0 WHERE discovered_at < ? AND has_image = 1",
+                "UPDATE articles SET has_image = 0 "
+                "WHERE discovered_at < ? AND has_image = 1 AND saved_at IS NULL",
                 (older_than.isoformat(),),
             )
             cur = self._conn.execute(
                 "UPDATE articles SET extracted_text = NULL "
-                "WHERE discovered_at < ? AND extracted_text IS NOT NULL",
+                "WHERE discovered_at < ? AND extracted_text IS NOT NULL AND saved_at IS NULL",
                 (older_than.isoformat(),),
             )
             pruned = int(cur.rowcount)
@@ -955,7 +998,8 @@ class SqliteRepository:
         """Delete articles older than `older_than` that are not referenced by an Issue."""
         try:
             cur = self._conn.execute(
-                "DELETE FROM articles WHERE discovered_at < ? AND issue_id IS NULL",
+                "DELETE FROM articles WHERE discovered_at < ? AND issue_id IS NULL "
+                "AND saved_at IS NULL",
                 (older_than.isoformat(),),
             )
             deleted = int(cur.rowcount)

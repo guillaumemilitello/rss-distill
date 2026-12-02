@@ -396,11 +396,15 @@ class FakeRepository:
         to_ts: datetime | None = None,
         only_unread: bool = False,
         read_since: datetime | None = None,
+        include_ignored: bool = True,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         counts: dict[int, list[int]] = {}
         for art in self._articles.values():
-            if art.ignore_reason == "blocked":
+            if not include_ignored:
+                if art.status == "ignored":
+                    continue
+            elif art.ignore_reason == "blocked":
                 continue
             ts = art.published_at or art.discovered_at
             if from_ts is not None and ts < from_ts:

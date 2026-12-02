@@ -142,8 +142,14 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert "2 new" in page.text
         assert "Mark all as read" in page.text
         assert "Show mark as read articles" in page.text
+        assert "Show ignored articles" in page.text
         assert "Unread only" not in page.text
         assert 'data-only-unread="1"' in page.text
+        assert 'data-include-ignored="0"' in page.text
+        assert "0 extracted" not in page.text
+        assert "0 compressed" not in page.text
+        assert 'item.status !== "pending"' in page.text
+        assert "createExtractedIconBadge" in page.text
 
         assert client.post("/api/articles/999999/read", json={"read": True}).status_code == 404
 
@@ -192,6 +198,37 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert '<details class="category-section feed-lazy"' in show_read_page.text
         assert 'data-only-unread="0"' in show_read_page.text
         assert f'data-read-since="{today_start.isoformat()}"' in show_read_page.text
+
+        # Ignored articles are hidden by default; shown when show_ignored=1
+        with container.repository.transaction():
+            container.repository.insert_articles(
+                [
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="g-ignored",
+                        canonical_url="https://example.com/ignored",
+                        url_hash="hash-ignored",
+                        uuid="uuid-ignored",
+                        title="Ignored Article",
+                        published_at=container.clock.now(),
+                        discovered_at=container.clock.now(),
+                        status="ignored",
+                        ignore_reason="too_old",
+                    )
+                ]
+            )
+        default_after_ignored = client.get("/articles")
+        assert default_after_ignored.status_code == 200
+        assert '<details class="category-section feed-lazy"' not in default_after_ignored.text
+        api_no_ignored = client.get("/api/articles").json()
+        assert all(a["status"] != "ignored" for a in api_no_ignored["articles"])
+
+        show_ignored_page = client.get("/articles", params={"show_ignored": "1"})
+        assert show_ignored_page.status_code == 200
+        assert '<details class="category-section feed-lazy"' in show_ignored_page.text
+        assert 'data-include-ignored="1"' in show_ignored_page.text
+        api_with_ignored = client.get("/api/articles", params={"include_ignored": "true"}).json()
+        assert any(a["title"] == "Ignored Article" for a in api_with_ignored["articles"])
 
         diag = client.get("/diagnostics")
         assert diag.status_code == 200

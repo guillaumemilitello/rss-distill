@@ -336,6 +336,7 @@ class ArticlesView(DomainModel):
     preset: str = "all"
     only_unread: bool = False
     show_read: bool = False
+    show_ignored: bool = False
     read_since: datetime | None = None
     total_unread_count: int = 0
 

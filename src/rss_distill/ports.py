@@ -14,6 +14,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleSortOrder,
     ArticlesView,
     CompressionContext,
     CompressionResult,
@@ -194,8 +195,10 @@ class Repository(Protocol):
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
+        only_saved: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
     ) -> list[Article]: ...
@@ -212,7 +215,11 @@ class Repository(Protocol):
 
     def count_unread_articles(self) -> int: ...
 
+    def count_saved_articles(self) -> int: ...
+
     def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None: ...
+
+    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None: ...
 
     def mark_articles_read(
         self,

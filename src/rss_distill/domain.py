@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 ArticleStatus = Literal["pending", "delivered", "ignored"]
+ArticleSortOrder = Literal["newest", "oldest"]
 IgnoreReason = Literal["bootstrap", "too_old", "blocked", "repeat"]
 StoryKind = Literal["new", "followup", "passthrough", "other"]
 RunTrigger = Literal["schedule", "startup", "manual", "cli"]
@@ -95,6 +96,7 @@ class NewArticle(DomainModel):
     published_at: datetime | None = None
     discovered_at: datetime
     read_at: datetime | None = None
+    saved_at: datetime | None = None
     status: ArticleStatus = "pending"
     ignore_reason: IgnoreReason | None = None
 
@@ -125,6 +127,7 @@ class Article(DomainModel):
     published_at: datetime | None = None
     discovered_at: datetime
     read_at: datetime | None = None
+    saved_at: datetime | None = None
     status: ArticleStatus = "pending"
     ignore_reason: IgnoreReason | None = None
     attempts: int = 0
@@ -337,8 +340,10 @@ class ArticlesView(DomainModel):
     only_unread: bool = False
     show_read: bool = False
     show_ignored: bool = False
+    sort_order: ArticleSortOrder = "oldest"
     read_since: datetime | None = None
     total_unread_count: int = 0
+    saved_count: int = 0
 
 
 class StageStat(DomainModel):

@@ -75,8 +75,10 @@ class JinjaRenderer:
             only_unread=view.only_unread,
             show_read=view.show_read,
             show_ignored=view.show_ignored,
+            sort_order=view.sort_order,
             read_since=view.read_since,
             total_unread_count=view.total_unread_count,
+            saved_count=view.saved_count,
             header_status=header_status,
         )
 

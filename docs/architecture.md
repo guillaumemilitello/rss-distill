@@ -338,6 +338,7 @@ erDiagram
         string published_at
         string discovered_at
         string read_at
+        string saved_at
         string status "pending|delivered|ignored"
         string ignore_reason
         int attempts
@@ -392,7 +393,7 @@ erDiagram
 - Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=15000` (with `BEGIN IMMEDIATE` transactions for multi-process safety inside the all-in-one NAS container).
 - Migrations: `PRAGMA user_version` + ordered SQL files.
 - Timestamps: UTC ISO-8601 from `Clock`.
-- **Retention & Cleanup**: `run_retention_cleanup()` runs on `retention.cleanup_interval_hours` (default `24`h, `0` = off) via `scheduler-svc` (and `web.py` lifespan in single-process mode), as well as at the end of `run_once()` and via `rss-distill prune`. It prunes heavy `extracted_text` and `article_images` blobs older than `prune_text_after_days` (default `30`d), deletes unreferenced `articles` rows older than `delete_articles_after_days` (default `90`d, `0` = keep forever), and trims old `runs`/`issues` beyond `max_runs_retained` / `max_issues_retained`.
+- **Retention & Cleanup**: `run_retention_cleanup()` runs on `retention.cleanup_interval_hours` (default `24`h, `0` = off) via `scheduler-svc` (and `web.py` lifespan in single-process mode), as well as at the end of `run_once()` and via `rss-distill prune`. It prunes heavy `extracted_text` and `article_images` blobs older than `prune_text_after_days` (default `30`d), deletes unreferenced `articles` rows older than `delete_articles_after_days` (default `90`d, `0` = keep forever), and trims old `runs`/`issues` beyond `max_runs_retained` / `max_issues_retained`. Saved articles (`saved_at IS NOT NULL`) are excluded from both text/image pruning and row deletion.
 
 ---
 
@@ -407,6 +408,7 @@ erDiagram
 | `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id` / `[from_ts, to_ts]`). |
 | `/api/articles/{id}/extract` | POST | On-demand single-article text extraction and lead image caching. |
 | `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
+| `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |
 | `/issues/{id}` | GET | Issue page. Sets `opened_at` if it is null. |

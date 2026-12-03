@@ -163,3 +163,12 @@ def test_migration_0003_upgrades_populated_v2_database(tmp_path: Path) -> None:
     assert issues[0].account_id == 1
     assert issues[0].request_id is None
     repo.close()
+
+
+def test_migration_0009_adds_saved_at_column(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    version = int(repo._conn.execute("PRAGMA user_version;").fetchone()[0])
+    assert version >= 9
+    cols = {str(r["name"]) for r in repo._conn.execute("PRAGMA table_info(articles);").fetchall()}
+    assert "saved_at" in cols
+    repo.close()

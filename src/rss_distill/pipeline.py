@@ -35,6 +35,7 @@ from rss_distill.ports import (
     HttpError,
     ImageProcessor,
     LLMProvider,
+    PortError,
     Repository,
 )
 
@@ -948,6 +949,53 @@ def extract_single_article(
         return updated
 
 
+def _extract_and_compress_locked(
+    art: Article,
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    image_processor: ImageProcessor | None = None,
+) -> Article:
+    """Extract, cache lead image, and compress an article while holding its lock."""
+    updated = _extract_article_text(art, config=config, http=http, extractor=extractor, repo=repo)
+    should_fetch_image = bool(
+        config.extraction.fetch_images and updated.image_url and not updated.has_image
+    )
+    if should_fetch_image and updated.image_url:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            img_future = pool.submit(
+                cache_article_image,
+                updated.id,
+                updated.image_url,
+                config=config,
+                http=http,
+                repo=repo,
+                image_processor=image_processor,
+            )
+            updated = _compress_loaded_article(
+                updated,
+                config=config,
+                clock=clock,
+                repo=repo,
+                provider_resolver=provider_resolver,
+            )
+            if img_future.result():
+                updated = updated.model_copy(update={"has_image": True})
+    else:
+        updated = _compress_loaded_article(
+            updated,
+            config=config,
+            clock=clock,
+            repo=repo,
+            provider_resolver=provider_resolver,
+        )
+    return updated
+
+
 def extract_and_compress_article(
     article_id: int,
     *,
@@ -964,38 +1012,55 @@ def extract_and_compress_article(
         art = repo.get_article(article_id)
         if art is None:
             return None
-        updated = _extract_article_text(
-            art, config=config, http=http, extractor=extractor, repo=repo
+        return _extract_and_compress_locked(
+            art,
+            config=config,
+            clock=clock,
+            http=http,
+            extractor=extractor,
+            repo=repo,
+            provider_resolver=provider_resolver,
+            image_processor=image_processor,
         )
-        should_fetch_image = bool(
-            config.extraction.fetch_images and updated.image_url and not updated.has_image
-        )
-        if should_fetch_image and updated.image_url:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                img_future = pool.submit(
-                    cache_article_image,
-                    updated.id,
-                    updated.image_url,
-                    config=config,
-                    http=http,
-                    repo=repo,
-                    image_processor=image_processor,
-                )
-                updated = _compress_loaded_article(
-                    updated,
-                    config=config,
-                    clock=clock,
-                    repo=repo,
-                    provider_resolver=provider_resolver,
-                )
-                if img_future.result():
-                    updated = updated.model_copy(update={"has_image": True})
-        else:
-            updated = _compress_loaded_article(
-                updated,
+
+
+def save_article_for_later(
+    article_id: int,
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    extractor: ContentExtractor,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    image_processor: ImageProcessor | None = None,
+) -> tuple[Article | None, str | None]:
+    """Mark an article saved, then extract, cache image, and compress it."""
+    with _get_article_lock(article_id):
+        art = repo.get_article(article_id)
+        if art is None:
+            return None, None
+        if art.saved_at is None:
+            with repo.transaction():
+                saved = repo.set_article_saved(article_id, clock.now())
+            if saved is not None:
+                art = saved
+        try:
+            updated = _extract_and_compress_locked(
+                art,
                 config=config,
                 clock=clock,
+                http=http,
+                extractor=extractor,
                 repo=repo,
                 provider_resolver=provider_resolver,
+                image_processor=image_processor,
             )
-        return updated
+            return updated, None
+        except PortError as exc:
+            logger.warning(
+                "stage=save_article article_id=%d error=%s action=kept_saved",
+                article_id,
+                exc,
+            )
+            return art, f"Saved, but extract/compress failed: {exc}"

@@ -1,12 +1,24 @@
 """Contract tests for the Scheduler port."""
 
 import asyncio
+from collections.abc import Coroutine
 
 import pytest
 
 from rss_distill.adapters.scheduler import AsyncIntervalScheduler
 from rss_distill.ports import Scheduler
 from tests.fakes import FixedClock, ManualScheduler
+
+
+def _drive_sync_coroutine(coro: Coroutine[object, object, None]) -> None:
+    """Step an in-memory coroutine without creating an OS event-loop socketpair."""
+    try:
+        coro.send(None)
+    except StopIteration:
+        return
+    finally:
+        coro.close()
+    pytest.fail("Expected synchronous coroutine completion without awaiting I/O")
 
 
 class SchedulerContract:
@@ -20,8 +32,11 @@ class SchedulerContract:
         async def job() -> None:
             await asyncio.sleep(0)
 
+        scheduler.stop()
+        assert scheduler.next_run_at() is None
         scheduler.start(job)
         scheduler.stop()
+        assert scheduler.next_run_at() is None
 
 
 class TestManualScheduler(SchedulerContract):
@@ -29,18 +44,24 @@ class TestManualScheduler(SchedulerContract):
     def scheduler(self) -> Scheduler:
         return ManualScheduler()
 
-    @pytest.mark.enable_socket  # asyncio.run() creates an internal socketpair on Windows
     def test_manual_scheduler_tick(self) -> None:
-        ran = False
+        runs = 0
 
         async def job() -> None:
-            nonlocal ran
-            ran = True
+            nonlocal runs
+            runs += 1
 
         sched = ManualScheduler()
+        _drive_sync_coroutine(sched.tick())
+        assert runs == 0
+
         sched.start(job)
-        asyncio.run(sched.tick())
-        assert ran is True
+        _drive_sync_coroutine(sched.tick())
+        assert runs == 1
+
+        sched.stop()
+        _drive_sync_coroutine(sched.tick())
+        assert runs == 1
 
 
 class TestAsyncIntervalScheduler(SchedulerContract):

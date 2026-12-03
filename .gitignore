@@ -1,6 +1,7 @@
 .venv/
 .env
 .env.nas
+config/history/
 data/
 logs/
 __pycache__/

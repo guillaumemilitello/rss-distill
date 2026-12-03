@@ -22,18 +22,18 @@ This guide covers how to run `rss-distill` 24/7 in production (`prd`) on any Doc
 
 ---
 
-## 2. How Automated CI Publishing Works
+## 2. How Automated CI & Publishing Works
 
-Every push to `main` triggers [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+CI and releasing are split across two workflows:
 
-1. **`verify` job**: Runs `ruff format --check`, `ruff check`, `mypy`, `lint-imports`, and `pytest --cov=rss_distill --cov-fail-under=90`.
-2. **`publish` job** (runs **only if `verify` passes** on `main`):
-   - Builds the `linux/amd64` Docker image with `--build-arg GIT_SHA=<short-sha>`.
-   - Pushes two tags to GitHub Container Registry (GHCR) using the automatic `GITHUB_TOKEN` (no extra GitHub secrets needed):
-     - `ghcr.io/<owner>/<repo>:<short-sha>`
-     - `ghcr.io/<owner>/<repo>:latest`
+1. **Pull requests & feature branches** ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):
+   - **`lint` & `test`** (in parallel): `ruff format --check`, `ruff check`, `mypy`, `lint-imports`, and `pytest --cov=rss_distill --cov-fail-under=90`.
+   - **`build`** (`needs: [lint, test]`): Builds the `linux/amd64` Docker image and runs a live container smoke test (`/healthz` + `rss-distill status`).
+2. **Pushes to `main`, `v*` tags, or manual dispatch** ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):
+   - Runs the full `ci.yml` pipeline (`lint` ∥ `test` → `build` + smoke test).
+   - **`publish`** (`needs: ci`): Pushes `ghcr.io/<owner>/<repo>:<short-sha>` and `:latest` (plus `:<tag>` and a GitHub Release on `v*` tags) using the automatic `GITHUB_TOKEN`.
 
-You never need to manually create version tags—every verified commit on `main` is automatically published and ready to pull.
+You never need to manually create version tags—every verified commit on `main` is automatically tested, smoke-tested in Docker, and published to GHCR.
 
 ---
 

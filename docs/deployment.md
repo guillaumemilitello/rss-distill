@@ -1,6 +1,6 @@
 # Deployment Guide — Local `dev` & NAS / Home Server `prd`
 
-This guide covers how to run `rss-distill` 24/7 in production (`prd`) on any Docker-capable NAS or Linux home server (Synology, TrueNAS, Unraid, Debian/Ubuntu, etc.) while continuing active development (`dev`) on your workstation.
+This guide covers how to run `rss-distill` 24/7 in production (`prd`) on any Docker-capable NAS or Linux home server while continuing active development (`dev`) on your workstation.
 
 ---
 
@@ -16,7 +16,7 @@ This guide covers how to run `rss-distill` 24/7 in production (`prd`) on any Doc
 | **Secrets (`.env`)** | Local `.env` | `<APP_DIR>/.env` (separate `RSS_DISTILL_TOKEN`) |
 | **Network binding** | `127.0.0.1:8080:8080` | `8080:8080` (LAN) or `127.0.0.1:8080:8080` behind a reverse proxy |
 
-> **Tip:** Replace `<APP_DIR>` with your preferred Docker stack directory—for example `/opt/rss-distill` on standard Linux, `/srv/docker/rss-distill`, or `/volume1/docker/rss-distill` on Synology DSM.
+> **Tip:** Replace `<APP_DIR>` with your preferred Docker stack directory—for example `/opt/rss-distill` or `/srv/docker/rss-distill`.
 
 **Key rule:** Code and tagged Docker images flow one way (`dev` → GitHub Actions → `prd`). Config, secrets, and SQLite state stay independent in each environment.
 
@@ -43,7 +43,7 @@ SSH into your NAS or Linux server and complete these steps once.
 
 ### 3.1 Create directories
 ```bash
-export APP_DIR=/opt/rss-distill   # e.g. /volume1/docker/rss-distill on Synology
+export APP_DIR=/opt/rss-distill
 mkdir -p "$APP_DIR"/{config,data,logs}
 cd "$APP_DIR"
 ```
@@ -124,17 +124,10 @@ Keeping your NAS off the public internet and deploying from your workstation ove
    ```
 3. **Restrict SSH in your firewall:** Allow port `22` **only from your LAN subnet** (or Tailscale/VPN) and never port-forward SSH on your router.
 4. **Allow your SSH user to run `docker` without `sudo` prompts:**
-   - Standard Linux:
-     ```bash
-     sudo usermod -aG docker "$USER"
-     ```
-     *(Log out and back in for the group change to apply.)*
-   - Synology DSM (if `usermod` is unavailable):
-     ```bash
-     sudo synogroup --add docker "$USER"
-     sudo chown root:docker /var/run/docker.sock
-     ```
-     *(Note: DSM may reset socket ownership on reboot; add a boot-up Triggered Task running `chown root:docker /var/run/docker.sock` as `root` if needed.)*
+   ```bash
+   sudo usermod -aG docker "$USER"
+   ```
+   *(Log out and back in for the group change to apply. On some NAS appliances that don't ship `usermod`, add your user to the `docker` group via the appliance's group management CLI/UI.)*
 
 ---
 

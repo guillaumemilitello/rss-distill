@@ -44,7 +44,7 @@ flowchart LR
 | :--- | :--- |
 | [docs/project.md](docs/project.md) | Scope, configuration, budget, CLI, milestones |
 | [docs/architecture.md](docs/architecture.md) | Modules, pipeline rules, AI contract, data model, UI |
-| [docs/deployment.md](docs/deployment.md) | Local `dev` vs Synology NAS `prd` deployment, migration, and release workflow |
+| [docs/deployment.md](docs/deployment.md) | Local `dev` vs NAS / home server `prd` deployment, migration, and release workflow |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Coding standards, testing, verification gate |
 | [AGENTS.md](AGENTS.md) | Entry point for AI coding agents |
 | [PLAN.md](PLAN.md) | Review log & decision record |

@@ -83,6 +83,7 @@ ignore_errors = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--disable-socket -m 'not live'"
+faulthandler_timeout = 10
 markers = [
     "live: live tests hitting real external APIs (opt-in)",
 ]

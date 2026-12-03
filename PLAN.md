@@ -75,11 +75,11 @@ A **single-user**, self-hosted app. It fetches RSS feeds on a schedule, **rememb
 | D17 | **v2 Config-driven `scheduler-svc`** triggering arbitrary stage chains over gRPC | Lets the user schedule `["fetch", "extract"]` every 30m and `["compress"]` on its own interval via `config.yaml` with zero code changes, plus scheduled DB retention cleanup. | Hard-coded 30-minute fetch/scrape loop. |
 | D18 | **Remove ranking (`rank-svc`, `core/ranking.py`, 4-tier rules)** in favor of `/articles`-first explorer | v1 focuses on listing all non-blocked articles cleanly by feed and date without ranking overhead. | Maintaining unused `rank-svc` process and 4-tier scoring weights. |
 | D19 | **Per-feed title `blocked_regex` inside `fetch`** + **two-tier scheduled DB retention** | Filtering titles during `fetch_stage` avoids an extra microservice hop while keeping blocked rows auditable in Diagnostics and hidden from `/articles`. Two-tier retention (`prune_text_after_days=30`, `delete_articles_after_days=90`, `cleanup_interval_hours=24`) bounds SQLite growth automatically. | Separate `filter-svc` gRPC service; unbounded DB growth. |
+| D20 | **Save / Read Later (`saved_at`)** with pinned super-feed on `/articles` | Bookmarking an article sets `saved_at`, extracts + compresses + caches its image on demand, protects it from retention cleanup (`prune_article_text` and `delete_old_articles`), and surfaces it in a pinned `Saved / Read Later` super-feed independent of date/read filters. | Separate `saved_articles` table duplicating article rows. |
 
 ---
 
 ## 4. Future Ideas (explicitly out of v1)
-- Per-story read/star tracking and "save for later".
 - Interest learning from clicks.
 - Full-text search across past Issues (SQLite FTS5).
 - OPML import/export.

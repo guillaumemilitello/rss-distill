@@ -16,7 +16,7 @@ services:
     env_file:
       - .env
     volumes:
-      # Local mounts first; on Synology NAS map /volume1/docker/rss-distill/{config,data,logs}
+      # Local mounts; for remote/NAS production see docs/deployment.md
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs

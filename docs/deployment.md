@@ -1,97 +1,90 @@
-# Deployment Guide — Local `dev` & Synology NAS `prd`
+# Deployment Guide — Local `dev` & NAS / Home Server `prd`
 
-This guide covers how to run `rss-distill` in production (`prd`) on a Synology NAS on your local network while continuing active development (`dev`) on your workstation without the two environments interfering with each other.
+This guide covers how to run `rss-distill` 24/7 in production (`prd`) on any Docker-capable NAS or Linux home server (Synology, TrueNAS, Unraid, Debian/Ubuntu, etc.) while continuing active development (`dev`) on your workstation.
 
 ---
 
 ## 1. Environment Separation (`dev` vs `prd`)
 
-| Concern | Local `dev` (Workstation) | Synology NAS `prd` |
+| Concern | Local `dev` (Workstation) | NAS / Home Server `prd` |
 | :--- | :--- | :--- |
-| **Compose file** | Repo root `docker-compose.yml` (builds locally) | `/volume1/docker/rss-distill/compose.yaml` (runs pre-built image) |
-| **Image tag** | `rss-distill:dev` | `rss-distill:<git-sha>` (or `ghcr.io/<owner>/rss-distill:<git-sha>`) |
-| **Config (`/app/config`)** | `./config` (read-write) | `/volume1/docker/rss-distill/config` (**read-write** for Settings UI) |
-| **Database (`/app/data`)** | `./data/rss_distill.db` | `/volume1/docker/rss-distill/data/rss_distill.db` |
-| **Logs (`/app/logs`)** | `./logs` | `/volume1/docker/rss-distill/logs` |
-| **Secrets (`.env`)** | Local `.env` | `/volume1/docker/rss-distill/.env` (separate `RSS_DISTILL_TOKEN`) |
-| **Network binding** | `127.0.0.1:8080:8080` | `8080:8080` (LAN) or `127.0.0.1:8080:8080` behind DSM Reverse Proxy |
+| **Compose file** | Repo root `docker-compose.yml` (builds locally) | `<APP_DIR>/compose.yaml` (runs pre-built image) |
+| **Image** | `rss-distill:dev` | `ghcr.io/<owner>/<repo>:<git-sha>` (or `:latest`) |
+| **Config (`/app/config`)** | `./config` (read-write) | `<APP_DIR>/config` (**read-write** for Settings UI) |
+| **Database (`/app/data`)** | `./data/rss_distill.db` | `<APP_DIR>/data/rss_distill.db` |
+| **Logs (`/app/logs`)** | `./logs` | `<APP_DIR>/logs` |
+| **Secrets (`.env`)** | Local `.env` | `<APP_DIR>/.env` (separate `RSS_DISTILL_TOKEN`) |
+| **Network binding** | `127.0.0.1:8080:8080` | `8080:8080` (LAN) or `127.0.0.1:8080:8080` behind a reverse proxy |
 
-**Key rule:** Code and tagged Docker images flow one way (`dev` → `prd`). Config, secrets, and SQLite state stay independent in each environment.
+> **Tip:** Replace `<APP_DIR>` with your preferred Docker stack directory—for example `/opt/rss-distill` on standard Linux, `/srv/docker/rss-distill`, or `/volume1/docker/rss-distill` on Synology DSM.
 
----
-
-## 2. Set Up a Git Remote (Recommended)
-
-Before shipping releases, connect the local repository to a remote (e.g. a private GitHub repository). This gives you clean commit history, `GIT_SHA` traceability in logs/diagnostics, and unlocks GHCR + GitHub Actions later.
-
-1. Verify ignored files are not staged (`.env`, `config/config.yaml`, `data/`, `logs/` should stay untracked):
-   ```powershell
-   git status
-   ```
-2. Run the verification gate and commit your current work:
-   ```powershell
-   uv run ruff format --check .
-   uv run ruff check .
-   uv run mypy src tests
-   uv run lint-imports
-   uv run pytest --cov=rss_distill --cov-fail-under=90
-   ```
-   ```powershell
-   git add -A
-   git commit -m "Prepare release for Synology deployment"
-   ```
-3. Create an empty private repository on GitHub (or your Git host), then link and push:
-   ```powershell
-   git remote add origin https://github.com/<owner>/rss_distill.git
-   git push -u origin master
-   ```
-   *(If you prefer `main` as your default branch, run `git branch -M main` before pushing.)*
+**Key rule:** Code and tagged Docker images flow one way (`dev` → GitHub Actions → `prd`). Config, secrets, and SQLite state stay independent in each environment.
 
 ---
 
-## 3. One-Time Synology NAS Setup
+## 2. How Automated CI Publishing Works
 
-SSH into your Synology NAS (enable SSH in **Control Panel → Terminal & SNMP** if not already enabled).
+Every push to `main` triggers [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+
+1. **`verify` job**: Runs `ruff format --check`, `ruff check`, `mypy`, `lint-imports`, and `pytest --cov=rss_distill --cov-fail-under=90`.
+2. **`publish` job** (runs **only if `verify` passes** on `main`):
+   - Builds the `linux/amd64` Docker image with `--build-arg GIT_SHA=<short-sha>`.
+   - Pushes two tags to GitHub Container Registry (GHCR) using the automatic `GITHUB_TOKEN` (no extra GitHub secrets needed):
+     - `ghcr.io/<owner>/<repo>:<short-sha>`
+     - `ghcr.io/<owner>/<repo>:latest`
+
+You never need to manually create version tags—every verified commit on `main` is automatically published and ready to pull.
+
+---
+
+## 3. One-Time NAS / Server Setup
+
+SSH into your NAS or Linux server and complete these steps once.
 
 ### 3.1 Create directories
 ```bash
-mkdir -p /volume1/docker/rss-distill/{config,data,logs}
-cd /volume1/docker/rss-distill
+export APP_DIR=/opt/rss-distill   # e.g. /volume1/docker/rss-distill on Synology
+mkdir -p "$APP_DIR"/{config,data,logs}
+cd "$APP_DIR"
 ```
 
 ### 3.2 Create `.env`
-Create `/volume1/docker/rss-distill/.env`:
+Create `$APP_DIR/.env`:
 ```ini
 GEMINI_API_KEY="your-gemini-api-key"
 RSS_DISTILL_TOKEN="generate-a-long-random-secret"
 ```
-> **Important:** `Dockerfile` sets `RSS_DISTILL__SERVER__HOST=0.0.0.0`, and the server refuses to start on a non-loopback host unless `RSS_DISTILL_TOKEN` is set. Use a strong random token (for example: `openssl rand -hex 32`).
+> **Important:** `Dockerfile` sets `RSS_DISTILL__SERVER__HOST=0.0.0.0`, and the server refuses to start on a non-loopback host unless `RSS_DISTILL_TOKEN` is set. Generate a strong random token (for example: `openssl rand -hex 32`).
 
 ### 3.3 Provide `config/config.yaml`
-Copy your production config into `/volume1/docker/rss-distill/config/config.yaml` (starting from `config/config.example.yaml` or your local `config/config.yaml`).
+Copy your production config into `$APP_DIR/config/config.yaml` (starting from `config/config.example.yaml` or your local `config/config.yaml`).
 
-Because you edit settings from the web UI, `/app/config` is mounted **read-write**. Changes saved in the NAS Settings UI stay on the NAS and will not be overwritten when you upgrade the Docker image.
+Because you can edit settings from the web UI, `/app/config` is mounted **read-write**. Changes saved in the Settings UI stay on the server and are never overwritten by image upgrades.
 
-### 3.4 Create `/volume1/docker/rss-distill/compose.yaml`
+### 3.4 Authenticate Docker to GHCR (read-only)
+If your repository is private, create a GitHub Personal Access Token (classic) with **only** the `read:packages` scope, then log in once on the server:
+```bash
+echo "<YOUR_READ_PACKAGES_PAT>" | docker login ghcr.io -u <github-username> --password-stdin
+```
+
+### 3.5 Create `$APP_DIR/compose.yaml`
 ```yaml
 services:
   rss-distill:
-    # Option A (SSH load): rss-distill:${TAG:-latest}
-    # Option B (GHCR):     ghcr.io/<owner>/rss-distill:${TAG:-latest}
-    image: rss-distill:${TAG:-latest}
+    image: ghcr.io/<owner>/<repo>:${TAG:-latest}
     platform: linux/amd64
     container_name: rss-distill
     restart: unless-stopped
     ports:
       # Accessible on your LAN at http://<nas-ip>:8080
-      # If you use DSM Reverse Proxy (HTTPS), change to "127.0.0.1:8080:8080"
+      # If you use an HTTPS reverse proxy on the same host, change to "127.0.0.1:8080:8080"
       - "8080:8080"
     env_file:
       - .env
     volumes:
-      - /volume1/docker/rss-distill/config:/app/config
-      - /volume1/docker/rss-distill/data:/app/data
-      - /volume1/docker/rss-distill/logs:/app/logs
+      - ./config:/app/config
+      - ./data:/app/data
+      - ./logs:/app/logs
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 30s
@@ -100,22 +93,52 @@ services:
       start_period: 15s
 ```
 
-### 3.5 Fix volume permissions (`appuser`)
-The container runs as non-root `appuser` (created with `useradd -r` in `Dockerfile`, typically UID/GID `999`). All three mounted directories (`config`, `data`, `logs`) must be writable by `appuser` so that:
+### 3.6 Fix volume permissions (`appuser`)
+The container runs as non-root `appuser` (created in `Dockerfile`, typically UID/GID `999`). All three mounted directories (`config`, `data`, `logs`) must be writable by `appuser` so that:
 - the Settings UI can save `config.yaml`,
 - SQLite can write `rss_distill.db` and its `-wal` / `-shm` files,
 - `supervisord` and all services can write logs.
 
-After loading or pulling the image for the first time, check the exact UID/GID and apply ownership on the NAS:
+Pull the image once, check the exact UID/GID, and apply ownership:
 ```bash
-docker run --rm rss-distill:latest id
+docker compose pull
+docker compose run --rm --no-deps --entrypoint id rss-distill
 # Example output: uid=999(appuser) gid=999(appuser)
-sudo chown -R 999:999 /volume1/docker/rss-distill/{config,data,logs}
+sudo chown -R 999:999 "$APP_DIR"/{config,data,logs}
 ```
+
+### 3.7 Set up passwordless SSH & Docker access (for 1-command deploys)
+Keeping your NAS off the public internet and deploying from your workstation over LAN SSH is both fast and secure:
+
+1. **Generate a dedicated `ed25519` SSH key on your workstation:**
+   ```powershell
+   ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\nas_deploy"
+   ```
+2. **Install the public key on the server:**
+   ```bash
+   mkdir -p ~/.ssh && chmod 700 ~/.ssh
+   cat >> ~/.ssh/authorized_keys <<'EOF'
+   <paste contents of nas_deploy.pub>
+   EOF
+   chmod 600 ~/.ssh/authorized_keys
+   ```
+3. **Restrict SSH in your firewall:** Allow port `22` **only from your LAN subnet** (or Tailscale/VPN) and never port-forward SSH on your router.
+4. **Allow your SSH user to run `docker` without `sudo` prompts:**
+   - Standard Linux:
+     ```bash
+     sudo usermod -aG docker "$USER"
+     ```
+     *(Log out and back in for the group change to apply.)*
+   - Synology DSM (if `usermod` is unavailable):
+     ```bash
+     sudo synogroup --add docker "$USER"
+     sudo chown root:docker /var/run/docker.sock
+     ```
+     *(Note: DSM may reset socket ownership on reboot; add a boot-up Triggered Task running `chown root:docker /var/run/docker.sock` as `root` if needed.)*
 
 ---
 
-## 4. Optional: Migrate Existing Local Data to the NAS
+## 4. Optional: Migrate Existing Local Data
 
 If you want `prd` to inherit your already-fetched feeds, history, and issues from `dev`:
 
@@ -123,101 +146,67 @@ If you want `prd` to inherit your already-fetched feeds, history, and issues fro
    ```powershell
    docker compose down
    ```
-2. **Copy `data/` and `config/config.yaml`** to the NAS (via `scp` or SMB share):
+2. **Copy `data/` and `config/config.yaml`** to the server:
    ```powershell
-   scp data/rss_distill.db* <nas-user>@<nas-ip>:/volume1/docker/rss-distill/data/
-   scp config/config.yaml <nas-user>@<nas-ip>:/volume1/docker/rss-distill/config/
+   scp data/rss_distill.db* <ssh-user>@<nas-ip>:<APP_DIR>/data/
+   scp config/config.yaml <ssh-user>@<nas-ip>:<APP_DIR>/config/
    ```
-3. **Re-apply ownership** on the NAS:
+3. **Re-apply ownership** on the server:
    ```bash
-   sudo chown -R 999:999 /volume1/docker/rss-distill/{config,data,logs}
+   sudo chown -R 999:999 "$APP_DIR"/{config,data,logs}
    ```
 
-If you prefer a clean start on the NAS, skip this section—the app creates a fresh `rss_distill.db` and runs all migrations automatically on startup.
+If you prefer a clean start, skip this section—the app creates a fresh `rss_distill.db` and runs all migrations automatically on startup.
 
 ---
 
-## 5. Shipping Images (`dev` → `prd`)
+## 5. Deploying from Your Workstation
 
-Choose whichever delivery method fits your workflow. Both use the exact same NAS directory layout and `compose.yaml`.
-
-### Option A — Direct LAN Transfer over SSH (Fastest, no registry required)
-
-From your Windows workstation:
+### Configure `.env.nas` once (gitignored, never committed)
 ```powershell
-$sha = git rev-parse --short HEAD
-docker build --platform linux/amd64 --build-arg GIT_SHA=$sha -t "rss-distill:$sha" -t "rss-distill:latest" .
-docker save "rss-distill:$sha" "rss-distill:latest" | ssh <nas-user>@<nas-ip> "docker load"
+Copy-Item .env.nas.example .env.nas
 ```
+Edit `.env.nas` with your server IP, SSH username, SSH key path, and `NAS_DIR` (`<APP_DIR>`).
 
-Then on the Synology NAS:
-```bash
-cd /volume1/docker/rss-distill
-TAG=<sha> docker compose up -d
-docker compose ps
+### Option A — Deploy Verified CI Build via GHCR (Recommended)
+1. Push your tested changes to `main` and wait for the GitHub Actions `verify` + `publish` jobs to turn green.
+2. Deploy to your NAS in one command:
+   ```powershell
+   .\scripts\deploy-nas.ps1
+   ```
+   This connects over SSH, backs up `data/rss_distill.db`, pulls the image matching your current `HEAD` commit from GHCR (`-Tag latest` also works if you are on another local branch), restarts the container, and prints `docker compose ps`.
+
+### Option B — Direct Local Build over SSH (For testing uncommitted changes)
+If you want to test local edits on the NAS before pushing to GitHub:
+```powershell
+.\scripts\deploy-nas.ps1 -Mode local
 ```
-
-### Option B — GitHub Container Registry (GHCR)
-
-Once your GitHub remote is configured:
-
-1. Authenticate Docker to GHCR (using a GitHub PAT with `write:packages` on your PC, and `read:packages` on the NAS):
-   ```powershell
-   echo $env:GHCR_TOKEN | docker login ghcr.io -u <github-username> --password-stdin
-   ```
-2. Build and push a tagged `linux/amd64` image from your workstation (or automate this in GitHub Actions on push/tag):
-   ```powershell
-   $sha = git rev-parse --short HEAD
-   docker build --platform linux/amd64 --build-arg GIT_SHA=$sha `
-     -t "ghcr.io/<owner>/rss-distill:$sha" `
-     -t "ghcr.io/<owner>/rss-distill:latest" .
-   docker push "ghcr.io/<owner>/rss-distill:$sha"
-   docker push "ghcr.io/<owner>/rss-distill:latest"
-   ```
-3. On the Synology NAS (make sure `compose.yaml` uses `image: ghcr.io/<owner>/rss-distill:${TAG:-latest}`):
-   ```bash
-   cd /volume1/docker/rss-distill
-   TAG=<sha> docker compose pull
-   TAG=<sha> docker compose up -d
-   docker compose ps
-   ```
+This builds `linux/amd64` locally, streams the image via `docker save | ssh docker load`, backs up SQLite, and restarts the container.
 
 ---
 
-## 6. Ongoing `dev` → `prd` Workflow
+## 6. Ongoing `dev` → `prd` Workflow & Rollback
 
-1. **Develop locally** on your workstation:
-   - Use `uv run ...` and local `docker compose up -d --build` against `./data/rss_distill.db` and `./config/config.yaml`.
-   - Keep the verification gate green before committing.
-2. **Back up before schema-changing releases** (whenever a new file is added in `src/rss_distill/adapters/migrations/`):
-   ```bash
-   # On the NAS
-   cp /volume1/docker/rss-distill/data/rss_distill.db \
-      /volume1/docker/rss-distill/data/rss_distill.db.bak-$(date +%Y%m%d-%H%M%S)
-   ```
-3. **Promote to `prd`**:
-   - Commit & push to your Git remote.
-   - Build & ship the image tagged with the new `GIT_SHA` (Option A or Option B).
-   - Restart the NAS container (`TAG=<new-sha> docker compose up -d`). Migrations run automatically and idempotently on startup.
+1. **Develop locally**: Use `uv run ...` and local `docker compose up -d --build` against `./data/rss_distill.db` and `./config/config.yaml`.
+2. **Push to `main`**: GitHub Actions runs the full verification gate and publishes the new image to GHCR.
+3. **Deploy**: Run `.\scripts\deploy-nas.ps1`. Migrations run automatically and idempotently on startup, and a timestamped `.bak` copy of `rss_distill.db` is created beforehand.
 4. **Verify**:
-   - Check container health: `docker compose ps` (should report `healthy`).
-   - Open `http://<nas-ip>:8080/diagnostics` and confirm the running `git_sha` matches `<new-sha>`.
+   - Confirm `docker compose ps` reports `healthy`.
+   - Open `http://<nas-ip>:8080/diagnostics` and confirm `git_sha` matches your commit.
 
 ### Rollback
-If a release has a bug:
-```bash
-cd /volume1/docker/rss-distill
-TAG=<previous-sha> docker compose up -d
+To roll back to any previously published commit:
+```powershell
+.\scripts\deploy-nas.ps1 -Tag <previous-short-sha>
 ```
-*(If the failed release applied a new DB migration, stop the container first and restore the `.bak` SQLite file before starting `<previous-sha>`.)*
+*(If the failed release applied a new DB migration, stop the container on the server first and restore the `.bak-*` SQLite file before starting `<previous-short-sha>`.)*
 
 ---
 
-## 7. Useful NAS Operations
+## 7. Useful Server Operations
 
+Run inside `$APP_DIR` on the server:
 ```bash
-cd /volume1/docker/rss-distill
-
 # Container status & logs
 docker compose ps
 docker compose logs -f --tail=100
@@ -232,9 +221,7 @@ docker compose exec -T rss-distill rss-distill status
 docker compose exec -T rss-distill rss-distill llm-check
 ```
 
-### Optional: HTTPS via Synology DSM Reverse Proxy
-To access the UI over HTTPS on your LAN (e.g. `https://news.nas.local`):
-1. Change `ports` in `/volume1/docker/rss-distill/compose.yaml` to `"127.0.0.1:8080:8080"`.
-2. In DSM, go to **Control Panel → Login Portal → Advanced → Reverse Proxy → Create**:
-   - Source: `HTTPS`, hostname `news.nas.local` (or your LAN domain), port `443`.
-   - Destination: `HTTP`, hostname `localhost`, port `8080`.
+### Optional: HTTPS via Reverse Proxy
+To serve the UI over HTTPS on your LAN (e.g. `https://news.home.arpa`):
+1. Change `ports` in `$APP_DIR/compose.yaml` to `"127.0.0.1:8080:8080"`.
+2. Point your reverse proxy (Caddy, Nginx, Traefik, or your NAS's built-in reverse proxy) at `http://127.0.0.1:8080`.

@@ -82,6 +82,13 @@ def test_root_redirects_to_articles_and_reading_tab_is_removed(tmp_path: Path) -
         articles_page = client.get("/articles")
         assert articles_page.status_code == 200
         assert ">Reading<" not in articles_page.text
+        assert ">Processing<" not in articles_page.text
+        assert "Last run:" not in articles_page.text
+        assert "Refresh in progress" not in articles_page.text
+        assert "feed-last-run" in articles_page.text
+        assert "feed-next-run" in articles_page.text
+        assert "feed-refresh-btn" in articles_page.text
+        assert "triggerRefreshAllFeeds()" in articles_page.text
         assert "TL;DR" in articles_page.text
         assert "Full Article" in articles_page.text
         assert "Extract & Compress" not in articles_page.text
@@ -186,16 +193,16 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert mark_data["feed_unread_count"] == 0
         assert mark_data["total_unread_count"] == 0
 
-        # Default /articles hides feeds with 0 unread articles
+        # Default /articles shows empty state when 0 unread, while keeping feed muted in sidebar
         empty_page = client.get("/articles")
         assert empty_page.status_code == 200
         assert "No unread articles found" in empty_page.text
-        assert '<details class="category-section feed-lazy"' not in empty_page.text
+        assert 'data-sidebar-feed-id="' in empty_page.text
+        assert "is-muted" in empty_page.text
 
-        # ?show_read=1 shows the feed with today's read articles
+        # ?show_read=1 sets data-only-unread="0" and data-read-since
         show_read_page = client.get("/articles", params={"show_read": "1"})
         assert show_read_page.status_code == 200
-        assert '<details class="category-section feed-lazy"' in show_read_page.text
         assert 'data-only-unread="0"' in show_read_page.text
         assert f'data-read-since="{today_start.isoformat()}"' in show_read_page.text
 
@@ -219,13 +226,12 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
             )
         default_after_ignored = client.get("/articles")
         assert default_after_ignored.status_code == 200
-        assert '<details class="category-section feed-lazy"' not in default_after_ignored.text
+        assert 'data-include-ignored="0"' in default_after_ignored.text
         api_no_ignored = client.get("/api/articles").json()
         assert all(a["status"] != "ignored" for a in api_no_ignored["articles"])
 
         show_ignored_page = client.get("/articles", params={"show_ignored": "1"})
         assert show_ignored_page.status_code == 200
-        assert '<details class="category-section feed-lazy"' in show_ignored_page.text
         assert 'data-include-ignored="1"' in show_ignored_page.text
         api_with_ignored = client.get("/api/articles", params={"include_ignored": "true"}).json()
         assert any(a["title"] == "Ignored Article" for a in api_with_ignored["articles"])
@@ -255,13 +261,16 @@ def test_save_unsave_api_and_saved_super_feed_ui(tmp_path: Path) -> None:
         assert save_data["article"]["has_image"] is True
         assert len(llm.calls) == 1
 
-        # Mark all read does not unsave the article, and Saved super-feed remains visible
+        # Mark all read keeps saved article, and Saved stays visible in sidebar with feed
         client.post("/api/articles/mark-read", json={})
         page = client.get("/articles")
         assert page.status_code == 200
-        assert 'id="saved-feed-section"' in page.text
-        assert "Saved / Read Later" in page.text
-        assert 'id="saved-count-badge"' in page.text
+        assert 'id="sidebar-link-saved"' in page.text
+        assert 'id="sidebar-saved-count"' in page.text
+        assert 'id="sidebar-saved-feeds"' in page.text
+        assert "Saved" in page.text
+        assert "Saved / Read Later" not in page.text
+        assert "Protected" not in page.text
 
         saved_api = client.get(
             "/api/articles",
@@ -284,12 +293,18 @@ def test_save_unsave_api_and_saved_super_feed_ui(tmp_path: Path) -> None:
         assert container.repository.get_article(art_id) is not None
         assert container.repository.get_article_image(art_id) is not None
 
-        # Unsaving clears saved_at and hides the Saved section
+        # Unsaving clears saved_at and keeps the Saved sidebar item visible in muted state
         unsave_resp = client.post(f"/api/articles/{art_id}/save", json={"saved": False})
         assert unsave_resp.status_code == 200
         unsave_data = unsave_resp.json()
         assert unsave_data["saved_count"] == 0
+        assert unsave_data["saved_counts_by_feed"] == {}
         assert unsave_data["article"]["saved_at"] is None
+        empty_page = client.get("/articles")
+        assert empty_page.status_code == 200
+        assert 'id="sidebar-link-saved"' in empty_page.text
+        assert "is-muted" in empty_page.text
+        assert 'id="sidebar-saved-count"' in empty_page.text
     finally:
         container.repository.close()
 
@@ -365,7 +380,8 @@ def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
         assert newest_page.status_code == 200
         assert 'option value="newest" selected' in newest_page.text
         assert 'data-sort-order="newest"' in newest_page.text
-        assert "/articles?preset=today&amp;sort=newest" in newest_page.text
+        assert 'id="filters-toggle-btn"' in newest_page.text
+        assert 'id="filters-panel"' in newest_page.text
 
         default_api = client.get("/api/articles").json()
         assert [a["id"] for a in default_api["articles"]] == [a_old.id, a_mid.id, a_new.id]
@@ -375,5 +391,158 @@ def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
 
         newest_api = client.get("/api/articles", params={"sort": "newest"}).json()
         assert [a["id"] for a in newest_api["articles"]] == [a_new.id, a_mid.id, a_old.id]
+    finally:
+        container.repository.close()
+
+
+def test_sidebar_groups_feeds_and_saved_by_feed_navigation(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "sidebar.db")),
+        reader=ReaderConfig(on_demand_processing=True),
+        llm=LLMConfig(enabled=False),
+        feeds=[
+            FeedConfig(name="Engadget", url="https://example.com/engadget", category="Tech"),
+            FeedConfig(name="HTG", url="https://example.com/htg", category="Tech"),
+            FeedConfig(name="La Presse", url="https://example.com/lapresse", category="News"),
+        ],
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": FixedClock(datetime(2026, 4, 2, 12, 0, tzinfo=UTC)),
+            "http": FakeHttpClient({}),
+        },
+    )
+    try:
+        now = container.clock.now()
+        f_eng = container.repository.upsert_feed("https://example.com/engadget", "Engadget", "Tech")
+        f_htg = container.repository.upsert_feed("https://example.com/htg", "HTG", "Tech")
+        f_lp = container.repository.upsert_feed("https://example.com/lapresse", "La Presse", "News")
+        with container.repository.transaction():
+            [a_eng, _a_lp] = container.repository.insert_articles(
+                [
+                    NewArticle(
+                        feed_id=f_eng.id,
+                        guid="g-eng",
+                        canonical_url="https://example.com/eng-1",
+                        url_hash="h-eng-1",
+                        uuid="u-eng-1",
+                        title="Engadget Story",
+                        published_at=now,
+                        discovered_at=now,
+                        status="pending",
+                    ),
+                    NewArticle(
+                        feed_id=f_lp.id,
+                        guid="g-lp",
+                        canonical_url="https://example.com/lp-1",
+                        url_hash="h-lp-1",
+                        uuid="u-lp-1",
+                        title="La Presse Story",
+                        published_at=now,
+                        discovered_at=now,
+                        status="pending",
+                    ),
+                ]
+            )
+            container.repository.set_article_saved(a_eng.id, now)
+
+        client = TestClient(create_app(container, enable_scheduler=False))
+
+        page = client.get("/articles")
+        assert page.status_code == 200
+        assert 'id="drawer-toggle"' in page.text
+        assert 'aria-label="Toggle sidebar"' in page.text
+        assert 'data-group-category="Tech"' in page.text
+        assert 'data-group-category="News"' in page.text
+        assert f'data-sidebar-feed-id="{f_htg.id}"' in page.text
+        assert f'data-saved-feed-id="{f_eng.id}"' in page.text
+
+        # Category group view & API filtering
+        group_page = client.get("/articles", params={"view": "group", "category": "Tech"})
+        assert group_page.status_code == 200
+        assert 'data-view="group"' in group_page.text
+        assert 'data-category="Tech"' in group_page.text
+        group_api = client.get("/api/articles", params={"category": "Tech"}).json()
+        assert [a["id"] for a in group_api["articles"]] == [a_eng.id]
+
+        # Saved filtered by feed
+        saved_feed_page = client.get(
+            "/articles", params={"view": "saved", "feed_id": str(f_eng.id)}
+        )
+        assert saved_feed_page.status_code == 200
+        assert "Saved · Engadget" in saved_feed_page.text
+        saved_eng = client.get(
+            "/api/articles", params={"only_saved": "true", "feed_id": str(f_eng.id)}
+        ).json()
+        assert [a["id"] for a in saved_eng["articles"]] == [a_eng.id]
+        saved_lp = client.get(
+            "/api/articles", params={"only_saved": "true", "feed_id": str(f_lp.id)}
+        ).json()
+        assert saved_lp["articles"] == []
+
+        # Mark group as read only marks feeds in that category
+        mark_group = client.post("/api/articles/mark-read", json={"category": "Tech"})
+        assert mark_group.status_code == 200
+        assert mark_group.json()["updated"] == 1
+        assert mark_group.json()["total_unread_count"] == 1
+    finally:
+        container.repository.close()
+
+
+def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) -> None:
+    from bs4 import BeautifulSoup
+
+    client, container, art_id, _llm = _make_client(tmp_path)
+    try:
+        feed = container.repository.list_feeds()[0]
+        with container.repository.transaction():
+            [html_art] = container.repository.insert_articles(
+                [
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="g-html",
+                        canonical_url="https://example.com/html-post",
+                        url_hash="hash-html",
+                        uuid="uuid-html",
+                        title="HTML Article",
+                        summary="<p>Hello <strong>world</strong> &amp; readers!</p>",
+                        rss_text="<p>Hello <strong>world</strong> &amp; readers!</p>",
+                        published_at=container.clock.now(),
+                        discovered_at=container.clock.now(),
+                        status="pending",
+                    )
+                ]
+            )
+
+        # Excerpt strips HTML and prefers compressed TL;DR once compressed
+        before_list = client.get("/api/articles").json()["articles"]
+        html_item = next(a for a in before_list if a["id"] == html_art.id)
+        assert html_item["excerpt"] == "Hello world & readers!"
+
+        comp_resp = client.post(f"/api/articles/{art_id}/compress")
+        assert comp_resp.status_code == 200
+        after_list = client.get("/api/articles").json()["articles"]
+        comp_item = next(a for a in after_list if a["id"] == art_id)
+        assert comp_item["excerpt"] == "Concise TLDR."
+
+        # Verify mobile-first layout structure across /articles, /settings, /diagnostics, /login
+        articles_soup = BeautifulSoup(client.get("/articles").text, "html.parser")
+        assert articles_soup.find(id="article-reader") is not None
+        assert articles_soup.find(id="mobile-bottom-nav") is not None
+        assert articles_soup.find(id="theme-toggle-btn") is not None
+        assert articles_soup.find(id="reader-back-btn") is not None
+        assert "triggerAutoCompress" in client.get("/articles").text
+
+        settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
+        assert settings_soup.find("nav", class_="settings-pills") is not None
+        assert settings_soup.find(id="mobile-bottom-nav") is not None
+
+        diag_soup = BeautifulSoup(client.get("/diagnostics").text, "html.parser")
+        assert diag_soup.find("table", class_="data-table") is not None
+        assert diag_soup.find("td", attrs={"data-label": "Feed"}) is not None
+
+        login_soup = BeautifulSoup(client.get("/login").text, "html.parser")
+        assert login_soup.find(id="mobile-bottom-nav") is None
     finally:
         container.repository.close()

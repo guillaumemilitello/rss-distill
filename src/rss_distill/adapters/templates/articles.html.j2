@@ -1,1492 +1,396 @@
 {% extends "base.html.j2" %}
-{% set has_sidebar = false %}
+{% set has_sidebar = true %}
 {% set active_tab = "articles" %}
+{% set body_class = "page-articles" %}
 {% block title %}Articles — {{ site_title }}{% endblock %}
 
 {% block head %}
-  <style>
-    .article-title-text {
-      color: var(--fg);
-    }
-    .article-rss-header {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--accent);
-      border-radius: 8px;
-      padding: 0.7rem 0.9rem;
-      margin-bottom: 0.75rem;
-    }
-    .article-rss-label {
-      font-size: 0.72rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-      margin-bottom: 0.3rem;
-    }
-    .article-reading-prose {
-      max-width: 72ch;
-      line-height: 1.65;
-      font-size: 0.94rem;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .article-sub-section {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--surface);
-      margin-bottom: 0.55rem;
-      overflow: hidden;
-    }
-    .article-sub-summary {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      padding: 0.55rem 0.8rem;
-      cursor: pointer;
-      list-style: none;
-      user-select: none;
-      font-weight: 600;
-      font-size: 0.9rem;
-      background: var(--surface-alt);
-    }
-    .article-sub-summary::-webkit-details-marker { display: none; }
-    .article-sub-title {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-    }
-    .article-sub-chevron::before {
-      content: "▸";
-      display: inline-block;
-      transition: transform 0.15s ease;
-    }
-    .article-sub-section[open] > .article-sub-summary .article-sub-chevron::before {
-      transform: rotate(90deg);
-    }
-    .article-sub-body {
-      padding: 0.75rem 0.9rem;
-      border-top: 1px solid var(--border);
-    }
-    .badge-count {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 32px;
-      height: 32px;
-      padding: 0 0.45rem;
-      border-radius: 999px;
-      font-size: 0.85rem;
-      font-weight: 700;
-      line-height: 1;
-      flex-shrink: 0;
-    }
-    .badge-count.badge-error {
-      border: 1px solid var(--err-fg);
-    }
-    .badge-count.badge-idle {
-      border: 1px solid var(--border);
-    }
-    .btn-original,
-    .article-save-btn,
-    .article-read-btn,
-    .feed-mark-read-btn,
-    .badge-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 32px;
-      height: 32px;
-      min-height: 32px;
-      padding: 0;
-      border-radius: 999px;
-      flex-shrink: 0;
-    }
-    .btn-mark-all-read {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      min-height: 36px;
-      padding: 0;
-      border-radius: 999px;
-      flex-shrink: 0;
-    }
-    .btn-original,
-    .article-save-btn,
-    .article-read-btn,
-    .feed-mark-read-btn,
-    .btn-mark-all-read {
-      text-decoration: none;
-      cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
-    }
-    .btn-original svg,
-    .article-save-btn svg,
-    .article-read-btn svg,
-    .feed-mark-read-btn svg,
-    .badge-icon svg {
-      width: 20px;
-      height: 20px;
-      display: block;
-    }
-    .btn-mark-all-read svg {
-      width: 22px;
-      height: 22px;
-      display: block;
-    }
-    .btn-original {
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid var(--accent);
-    }
-    .btn-original:hover {
-      background: var(--accent);
-      color: var(--bg);
-      text-decoration: none;
-    }
-    .article-read-btn,
-    .feed-mark-read-btn,
-    .btn-mark-all-read {
-      background: var(--ok-bg);
-      color: var(--ok-fg);
-      border: 1px solid var(--ok-fg);
-    }
-    .article-read-btn:hover,
-    .feed-mark-read-btn:hover:not(:disabled),
-    .btn-mark-all-read:hover:not(:disabled) {
-      background: var(--ok-fg);
-      color: var(--bg);
-    }
-    .feed-mark-read-btn:disabled,
-    .btn-mark-all-read:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-    .article-read .article-read-btn {
-      background: var(--idle-bg);
-      color: var(--idle-fg);
-      border-color: var(--idle-fg);
-    }
-    .article-read .article-read-btn:hover {
-      background: var(--idle-fg);
-      color: var(--bg);
-    }
-    .article-save-btn {
-      background: var(--surface-alt);
-      color: var(--muted);
-      border: 1px solid var(--border);
-    }
-    .article-save-btn:hover:not(:disabled) {
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-      border-color: var(--warn-fg);
-    }
-    .article-save-btn:disabled {
-      opacity: 0.55;
-      cursor: wait;
-    }
-    .article-saved .article-save-btn {
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-      border-color: var(--warn-fg);
-    }
-    .article-saved .article-save-btn:hover:not(:disabled) {
-      background: var(--warn-fg);
-      color: var(--bg);
-    }
-    .saved-super-feed {
-      border-left: 4px solid var(--accent);
-    }
-    .saved-section-icon {
-      width: 18px;
-      height: 18px;
-      color: var(--accent);
-      flex-shrink: 0;
-    }
-    .article-save-warning {
-      margin-bottom: 0.65rem;
-      padding: 0.45rem 0.7rem;
-      border-radius: 6px;
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-      font-size: 0.82rem;
-    }
-    .article-ignored {
-      opacity: 0.72;
-    }
-    .article-read .article-title-text,
-    .article-ignored .article-title-text {
-      color: var(--muted);
-    }
-    .badge-ignored {
-      filter: brightness(0.72) saturate(0.85);
-    }
-    .details-groups {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 0.75rem;
-    }
-    .details-group {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.6rem 0.75rem;
-      background: var(--surface-alt);
-    }
-    .details-group-title {
-      font-size: 0.74rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-      margin-bottom: 0.4rem;
-    }
-    .meta-kv {
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-    }
-    .meta-kv-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 0.75rem;
-      padding: 0.2rem 0;
-      border-top: 1px solid var(--border);
-      font-size: 0.82rem;
-    }
-    .meta-kv-row:first-child { border-top: none; }
-    .meta-kv-key { color: var(--muted); flex-shrink: 0; }
-    .meta-kv-val {
-      color: var(--fg);
-      text-align: right;
-      word-break: break-all;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.78rem;
-    }
-  </style>
+  <style>{% include "partials/_styles_articles.css" %}</style>
+{% endblock %}
+
+{% block sidebar %}
+  {% set filter_qs = ('&from_ts=' ~ (from_ts.isoformat()|urlencode) if from_ts else '')
+    ~ ('&to_ts=' ~ (to_ts.isoformat()|urlencode) if to_ts else '')
+    ~ ('&preset=' ~ preset if preset and preset != 'all' and not from_ts and not to_ts else '')
+    ~ ('&show_read=1' if show_read else '')
+    ~ ('&show_ignored=1' if show_ignored else '')
+    ~ ('&sort=' ~ sort_order if sort_order != 'oldest' else '') %}
+  <div class="sidebar-header">
+    <span>Navigation</span>
+    <label for="drawer-toggle" class="sidebar-close-btn" aria-label="Close sidebar">✕</label>
+  </div>
+
+  <nav id="articles-sidebar-nav" aria-label="Article sections and feeds">
+    <div class="sidebar-section-label">Sections</div>
+    <ul class="sidebar-nav-list">
+      <li>
+        <a href="/articles?view=all{{ filter_qs }}"
+           id="sidebar-link-all"
+           class="sidebar-nav-item{% if view_mode == 'all' %} active{% endif %}"
+           data-nav-view="all">
+          <span class="sidebar-item-left">
+            <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h16" />
+            </svg>
+            <span class="sidebar-item-label">All Articles</span>
+          </span>
+          <span class="sidebar-item-right">
+            <span id="sidebar-all-count" class="sidebar-count{% if total_unread_count > 0 %} has-unread{% endif %}">{{ total_unread_count }}</span>
+          </span>
+        </a>
+      </li>
+      <li>
+        <a href="/articles?view=saved{{ filter_qs }}"
+           id="sidebar-link-saved"
+           class="sidebar-nav-item{% if view_mode == 'saved' and not selected_feed_id %} active{% endif %}{% if saved_count == 0 %} is-muted{% endif %}"
+           data-nav-view="saved">
+          <span class="sidebar-item-left">
+            <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="sidebar-item-label">Saved</span>
+          </span>
+          <span class="sidebar-item-right">
+            <span id="sidebar-saved-count" class="sidebar-count{% if saved_count > 0 %} has-saved{% endif %}">{{ saved_count }}</span>
+          </span>
+        </a>
+        <ul class="sidebar-sublist" id="sidebar-saved-feeds" {% if not saved_feeds %}style="display:none;"{% endif %}>
+          {% for sf in saved_feeds %}
+            <li data-saved-feed-id="{{ sf.feed.id }}">
+              <a href="/articles?view=saved&amp;feed_id={{ sf.feed.id }}{{ filter_qs }}"
+                 class="sidebar-nav-item sidebar-subitem{% if view_mode == 'saved' and selected_feed_id == sf.feed.id %} active{% endif %}"
+                 data-nav-view="saved"
+                 data-feed-id="{{ sf.feed.id }}">
+                <span class="sidebar-item-left">
+                  <span class="sidebar-item-label">{{ sf.feed.name }}</span>
+                </span>
+                <span class="sidebar-item-right">
+                  <span class="sidebar-count has-saved sidebar-saved-feed-count">{{ sf.count }}</span>
+                </span>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      </li>
+    </ul>
+
+    <div class="sidebar-section-label">Groups</div>
+    <div id="sidebar-groups-container">
+      {% for grp in feed_groups %}
+        <div class="sidebar-group" data-group-category="{{ grp.category }}">
+          <div class="sidebar-group-row">
+            <button type="button" class="sidebar-group-toggle" aria-expanded="true" aria-label="Toggle {{ grp.category }}">▾</button>
+            <a href="/articles?view=group&amp;category={{ grp.category|urlencode }}{{ filter_qs }}"
+               class="sidebar-nav-item sidebar-group-link{% if view_mode == 'group' and selected_category == grp.category %} active{% endif %}{% if grp.unread_count == 0 %} is-muted{% endif %}"
+               data-nav-view="group"
+               data-category="{{ grp.category }}">
+              <span class="sidebar-item-left">
+                <span class="sidebar-item-label">{{ grp.category }}</span>
+              </span>
+              <span class="sidebar-item-right">
+                <span class="sidebar-count{% if grp.unread_count > 0 %} has-unread{% endif %} sidebar-group-count">{{ grp.unread_count }}</span>
+              </span>
+            </a>
+          </div>
+          <ul class="sidebar-sublist sidebar-group-feeds">
+            {% for fs in grp.feeds %}
+              <li data-sidebar-feed-id="{{ fs.feed.id }}">
+                <a href="/articles?view=feed&amp;feed_id={{ fs.feed.id }}{{ filter_qs }}"
+                   class="sidebar-nav-item sidebar-subitem{% if view_mode == 'feed' and selected_feed_id == fs.feed.id %} active{% endif %}{% if fs.unread_count == 0 %} is-muted{% endif %}"
+                   data-nav-view="feed"
+                   data-feed-id="{{ fs.feed.id }}"
+                   data-category="{{ fs.feed.category }}">
+                  <span class="sidebar-item-left">
+                    <span class="sidebar-status-dot{% if fs.refreshing %} is-refreshing{% elif fs.feed.consecutive_failures > 0 %} is-error{% endif %}" title="{% if fs.refreshing %}Refreshing…{% elif fs.feed.consecutive_failures > 0 %}Error ({{ fs.feed.consecutive_failures }}x){% endif %}"></span>
+                    <span class="sidebar-item-label">{{ fs.feed.name }}</span>
+                  </span>
+                  <span class="sidebar-item-right">
+                    <span class="sidebar-count{% if fs.unread_count > 0 %} has-unread{% endif %} sidebar-feed-count">{{ fs.unread_count }}</span>
+                  </span>
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% else %}
+        <p class="meta" style="padding:0.4rem 0.6rem; margin:0; font-size:0.82rem;">No feeds configured yet.</p>
+      {% endfor %}
+    </div>
+  </nav>
 {% endblock %}
 
 {% block content %}
-  <div class="container-wide">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
-      <div>
-        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
-          <h1 style="margin:0;">Articles Explorer</h1>
-          <span id="total-unread-badge" class="badge badge-count {% if total_unread_count > 0 %}badge-error{% else %}badge-idle{% endif %}" title="{{ total_unread_count }} new" aria-label="{{ total_unread_count }} new">{{ total_unread_count }}</span>
-        </div>
-        <p class="meta" style="margin:0.2rem 0 0;">Filter by local date &amp; time, expand a feed to lazy-load its articles, and expand any article to inspect all fields.</p>
-      </div>
-      <div>
-        <button type="button" id="mark-all-read-btn" class="btn-mark-all-read" title="Mark all as read" aria-label="Mark all as read" {% if total_unread_count == 0 %}disabled{% endif %}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 7 17l-5-5" />
-            <path d="m22 10-7.5 7.5L13 16" />
-          </svg>
-        </button>
-      </div>
-    </div>
+  {% set has_active_filters = (preset != 'all') or (from_ts is not none) or (to_ts is not none) or show_read or show_ignored or (sort_order != 'oldest') %}
+  <div class="articles-workspace"
+       id="articles-app"
+       data-view="{{ view_mode }}"
+       data-category="{{ selected_category or '' }}"
+       data-feed-id="{{ selected_feed_id or '' }}"
+       data-from-ts="{{ from_ts.isoformat() if from_ts else '' }}"
+       data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}"
+       data-preset="{{ preset }}"
+       data-only-unread="{{ '0' if show_read else '1' }}"
+       data-show-read="{{ '1' if show_read else '0' }}"
+       data-include-ignored="{{ '1' if show_ignored else '0' }}"
+       data-sort-order="{{ sort_order }}"
+       data-read-since="{{ read_since.isoformat() if read_since else '' }}"
+       data-total-unread="{{ total_unread_count }}"
+       data-saved-count="{{ saved_count }}">
 
-    <section class="card">
-      <form method="get" action="/articles" id="articles-filter-form">
-        <div class="form-grid">
-          <div class="field">
-            <label>From (Local)
-              <input type="datetime-local" id="filter-from-local" data-iso="{{ from_ts.isoformat() if from_ts else '' }}">
-              <input type="hidden" name="from_ts" id="filter-from-utc" value="{{ from_ts.isoformat() if from_ts else '' }}">
-            </label>
+    <!-- Pane 2: Scrollable Article List -->
+    <section class="articles-list-pane" aria-label="Articles list">
+      <div class="view-header" id="articles-view-header">
+        <div class="view-header-left">
+          <div class="view-title-row">
+            <h1 id="view-title">
+              {% if view_mode == 'saved' %}
+                {% if selected_feed_id and feeds_meta.get(selected_feed_id|string) %}
+                  Saved · {{ feeds_meta[selected_feed_id|string].name }}
+                {% else %}
+                  Saved
+                {% endif %}
+              {% elif view_mode == 'group' and selected_category %}
+                {{ selected_category }}
+              {% elif view_mode == 'feed' and selected_feed_id and feeds_meta.get(selected_feed_id|string) %}
+                {{ feeds_meta[selected_feed_id|string].name }}
+              {% else %}
+                All Articles
+              {% endif %}
+            </h1>
+            <span id="view-category-badge" class="badge badge-idle" style="display:none;"></span>
+            <span id="total-unread-badge"
+                  class="badge badge-count {% if view_mode == 'saved' %}{% if saved_count > 0 %}badge-warning{% else %}badge-idle{% endif %}{% else %}{% if total_unread_count > 0 %}badge-new{% else %}badge-idle{% endif %}{% endif %}"
+                  title="{% if view_mode == 'saved' %}{{ saved_count }} saved{% else %}{{ total_unread_count }} new{% endif %}"
+                  aria-label="{% if view_mode == 'saved' %}{{ saved_count }} saved{% else %}{{ total_unread_count }} new{% endif %}">
+              {% if view_mode == 'saved' %}{{ saved_count }}{% else %}{{ total_unread_count }}{% endif %}
+            </span>
+            <span id="view-refreshing-badge" class="badge badge-running" style="display:none;">Refreshing…</span>
+            <span id="view-error-badge" class="badge badge-error" style="display:none;">Error</span>
           </div>
-          <div class="field">
-            <label>To (Local)
-              <input type="datetime-local" id="filter-to-local" data-iso="{{ to_ts.isoformat() if to_ts else '' }}">
-              <input type="hidden" name="to_ts" id="filter-to-utc" value="{{ to_ts.isoformat() if to_ts else '' }}">
-            </label>
-          </div>
-          <div class="field">
-            <label>Order
-              <select name="sort" id="filter-sort-order" onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()">
-                <option value="oldest" {% if sort_order == "oldest" %}selected{% endif %}>Oldest first</option>
-                <option value="newest" {% if sort_order == "newest" %}selected{% endif %}>Newest first</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        <div class="inline-actions" style="margin-top:0;">
-          <button type="submit" class="btn-primary">Apply Filter</button>
-          {% set flag_q = ('&show_read=1' if show_read else '') ~ ('&show_ignored=1' if show_ignored else '') ~ ('&sort=' ~ sort_order if sort_order != 'oldest' else '') %}
-          {% set clear_q = flag_q[1:] if flag_q else '' %}
-          <a href="/articles{% if clear_q %}?{{ clear_q }}{% endif %}" class="btn">Clear</a>
-          <a href="/articles?preset=today{{ flag_q }}" class="btn">Today</a>
-          <a href="/articles?preset=24h{{ flag_q }}" class="btn">Last 24h</a>
-          <a href="/articles?preset=7d{{ flag_q }}" class="btn">Last 7d</a>
-          <a href="/articles?preset=all{{ flag_q }}" class="btn">All</a>
-          <div style="display:inline-flex; align-items:center; gap:0.85rem; flex-wrap:wrap; margin-left:auto;">
-            <label style="display:inline-flex; align-items:center; gap:0.3rem; font-size:0.78rem; color:var(--muted); cursor:pointer;">
-              <input type="checkbox" name="show_read" value="1" {% if show_read %}checked{% endif %} onchange="this.form.submit()">
-              Show mark as read articles
-            </label>
-            <label style="display:inline-flex; align-items:center; gap:0.3rem; font-size:0.78rem; color:var(--muted); cursor:pointer;">
-              <input type="checkbox" name="show_ignored" value="1" {% if show_ignored %}checked{% endif %} onchange="this.form.submit()">
-              Show ignored articles
-            </label>
+          <div id="view-feed-meta" class="feed-schedule-meta" style="display:none;">
+            <span>Last: <span class="feed-last-run" id="view-feed-last-run" data-iso="">never</span></span>
+            <span>·</span>
+            <span><span class="feed-next-run" id="view-feed-next-run" data-iso="" data-interval="0">manual</span></span>
+            <span class="feed-error-detail" id="view-feed-error-detail" style="display:none;"></span>
           </div>
         </div>
-      </form>
+
+        <div class="view-header-actions">
+          <button type="button"
+                  id="filters-toggle-btn"
+                  class="icon-pill-btn{% if has_active_filters %} is-active{% endif %}"
+                  aria-expanded="false"
+                  aria-controls="filters-panel"
+                  title="Filters &amp; Sort"
+                  aria-label="Filters and Sort">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="6" x2="20" y2="6" />
+              <line x1="7" y1="12" x2="17" y2="12" />
+              <line x1="10" y1="18" x2="14" y2="18" />
+            </svg>
+            <span class="btn-label">Filters</span>
+            <span id="filters-active-dot" class="filter-active-dot" {% if not has_active_filters %}style="display:none;"{% endif %}></span>
+          </button>
+
+          <button type="button"
+                  id="view-refresh-btn"
+                  class="icon-pill-btn feed-refresh-btn"
+                  title="Refresh feeds"
+                  aria-label="Refresh feeds"
+                  {% if view_mode == 'saved' %}style="display:none;"{% endif %}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+          </button>
+
+          <button type="button"
+                  id="mark-all-read-btn"
+                  class="icon-pill-btn btn-mark-all-read"
+                  title="Mark all as read"
+                  aria-label="Mark all as read"
+                  {% if view_mode == 'saved' %}style="display:none;"{% endif %}
+                  {% if total_unread_count == 0 %}disabled{% endif %}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 7 17l-5-5" />
+              <path d="m22 10-7.5 7.5L13 16" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="active-filter-chips" class="active-chips-bar" {% if not has_active_filters %}style="display:none;"{% endif %}></div>
+
+      <div id="filters-backdrop" class="filters-backdrop"></div>
+      <section class="filters-panel" id="filters-panel" hidden>
+        <div class="filters-sheet-head">
+          <span class="filters-sheet-title">Filters &amp; Sort</span>
+          <button type="button" id="filters-close-btn" class="filters-close-btn" aria-label="Close filters">✕</button>
+        </div>
+        <form method="get" action="/articles" id="articles-filter-form">
+          <input type="hidden" name="view" id="filter-view-input" value="{{ view_mode }}">
+          <input type="hidden" name="category" id="filter-category-input" value="{{ selected_category or '' }}">
+          <input type="hidden" name="feed_id" id="filter-feed-id-input" value="{{ selected_feed_id or '' }}">
+
+          <div id="filters-non-saved-fields" {% if view_mode == 'saved' %}style="display:none;"{% endif %}>
+            <div class="preset-pills" id="filter-preset-pills">
+              <button type="button" class="preset-pill{% if preset == 'all' and not from_ts and not to_ts %} active{% endif %}" data-preset="all">All</button>
+              <button type="button" class="preset-pill{% if preset == 'today' %} active{% endif %}" data-preset="today">Today</button>
+              <button type="button" class="preset-pill{% if preset == '24h' %} active{% endif %}" data-preset="24h">Last 24h</button>
+              <button type="button" class="preset-pill{% if preset == '7d' %} active{% endif %}" data-preset="7d">Last 7d</button>
+            </div>
+
+            <div class="form-grid">
+              <div class="field" style="margin-bottom:0;">
+                <label>From (Local)
+                  <input type="datetime-local" id="filter-from-local" data-iso="{{ from_ts.isoformat() if from_ts else '' }}">
+                  <input type="hidden" name="from_ts" id="filter-from-utc" value="{{ from_ts.isoformat() if from_ts else '' }}">
+                </label>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label>To (Local)
+                  <input type="datetime-local" id="filter-to-local" data-iso="{{ to_ts.isoformat() if to_ts else '' }}">
+                  <input type="hidden" name="to_ts" id="filter-to-utc" value="{{ to_ts.isoformat() if to_ts else '' }}">
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid" style="margin-top:0.75rem; margin-bottom:0.75rem;">
+            <div class="field" style="margin-bottom:0;">
+              <label>Order
+                <select name="sort" id="filter-sort-order">
+                  <option value="oldest" {% if sort_order == "oldest" %}selected{% endif %}>Oldest first</option>
+                  <option value="newest" {% if sort_order == "newest" %}selected{% endif %}>Newest first</option>
+                </select>
+              </label>
+            </div>
+            <div id="filters-checkboxes" style="display:{{ 'none' if view_mode == 'saved' else 'flex' }}; flex-direction:column; justify-content:center; gap:0.25rem;">
+              <label class="checkbox-row">
+                <input type="checkbox" name="show_read" id="filter-show-read" value="1" {% if show_read %}checked{% endif %}>
+                <span>Show mark as read articles</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" name="show_ignored" id="filter-show-ignored" value="1" {% if show_ignored %}checked{% endif %}>
+                <span>Show ignored articles</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="inline-actions" style="margin-top:0;">
+            <button type="submit" class="btn-primary">Apply</button>
+            <button type="button" id="filters-reset-btn" class="btn">Reset</button>
+          </div>
+        </form>
+      </section>
+
+      <div id="articles-list" class="articles-list-scroll" aria-live="polite">
+        {% if view_mode != 'saved' and total_unread_count == 0 and not show_read %}
+          <div class="card empty-articles-card">
+            <p class="meta" style="margin:0;">No unread articles found for the selected time range.</p>
+          </div>
+        {% else %}
+          <p class="meta" style="padding:1.25rem 1rem;">Loading articles…</p>
+        {% endif %}
+      </div>
     </section>
 
-    <details id="saved-feed-section"
-             class="category-section saved-super-feed"
-             data-sort-order="{{ sort_order }}"
-             {% if saved_count == 0 %}style="display:none;"{% endif %}>
-      <summary class="category-summary">
-        <span class="category-title">
-          <span class="category-chevron"></span>
-          <svg class="saved-section-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-          </svg>
-          Saved / Read Later
-          <span class="badge badge-new">Protected</span>
-        </span>
-        <span class="meta" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
-          <span id="saved-count-badge" class="badge badge-count badge-new" title="{{ saved_count }} saved" aria-label="{{ saved_count }} saved">{{ saved_count }}</span>
-        </span>
-      </summary>
-      <div class="category-body saved-articles-body">
-        <p class="meta">Expand to load saved articles…</p>
-      </div>
-    </details>
+    <!-- Pane 3: Dedicated Editorial Reader (Slide-over Sheet on <1100px, Split Pane on >=1100px) -->
+    <section id="article-reader" class="article-reader-pane" aria-label="Article reader">
+      <div class="reader-topbar">
+        <div class="reader-topbar-left">
+          <button type="button" id="reader-back-btn" class="reader-back-btn" aria-label="Back to articles">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+            <span>Back</span>
+          </button>
+          <span id="reader-topbar-meta" class="reader-topbar-meta"></span>
+        </div>
 
-    <div id="feeds-container">
-    {% if feed_summaries %}
-      {% for fs in feed_summaries %}
-        <details class="category-section feed-lazy"
-                 data-feed-id="{{ fs.feed.id }}"
-                 data-from-ts="{{ from_ts.isoformat() if from_ts else '' }}"
-                 data-to-ts="{{ to_ts.isoformat() if to_ts else '' }}"
-                 data-only-unread="{{ '0' if show_read else '1' }}"
-                 data-include-ignored="{{ '1' if show_ignored else '0' }}"
-                 data-sort-order="{{ sort_order }}"
-                 data-read-since="{{ read_since.isoformat() if read_since else '' }}">
-          <summary class="category-summary">
-            <span class="category-title">
-              <span class="category-chevron"></span>
-              {{ fs.feed.name }}
-              <span class="badge badge-idle">{{ fs.feed.category }}</span>
-            </span>
-            <span class="meta" style="display:inline-flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
-              <span class="badge badge-count {% if fs.unread_count > 0 %}badge-error{% else %}badge-idle{% endif %} feed-unread-badge" title="{{ fs.unread_count }} new" aria-label="{{ fs.unread_count }} new">{{ fs.unread_count }}</span>
-              <span class="badge badge-count badge-idle" title="{{ fs.article_count }} articles" aria-label="{{ fs.article_count }} articles">{{ fs.article_count }}</span>
-              <button type="button" class="btn-sm feed-mark-read-btn" data-feed-id="{{ fs.feed.id }}" title="Mark all read" aria-label="Mark all read" {% if fs.unread_count == 0 %}disabled{% endif %}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M18 6 7 17l-5-5" />
-                  <path d="m22 10-7.5 7.5L13 16" />
-                </svg>
-              </button>
-            </span>
-          </summary>
-          <div class="category-body feed-articles-body">
-            <p class="meta">Expand to load articles…</p>
+        <div class="reader-topbar-actions">
+          <div class="reader-nav-group">
+            <span id="reader-pos-label" class="reader-pos-label"></span>
+            <button type="button" id="reader-prev-btn" class="icon-pill-btn" title="Previous article (k)" aria-label="Previous article" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 15l-6-6-6 6" />
+              </svg>
+            </button>
+            <button type="button" id="reader-next-btn" class="icon-pill-btn" title="Next article (j)" aria-label="Next article" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
           </div>
-        </details>
-      {% endfor %}
-    {% else %}
-      <div class="card empty-feeds-card">
-        <p class="meta" style="margin:0;">{% if show_read %}No feeds or articles found for the selected time range.{% else %}No unread articles found for the selected time range.{% endif %}</p>
+
+          <div class="reader-desktop-actions">
+            <button type="button" id="reader-save-desktop" class="btn-sm reader-pill-btn" disabled>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+              </svg>
+              <span class="btn-label">Save</span>
+            </button>
+            <a href="#" id="reader-orig-desktop" target="_blank" rel="noopener" class="btn btn-sm reader-pill-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                <path d="M15 3h6v6" />
+                <path d="M10 14L21 3" />
+              </svg>
+              <span>Original</span>
+            </a>
+            <button type="button" id="reader-read-desktop" class="btn-sm btn-primary reader-pill-btn" disabled>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+              <span class="btn-label">Mark Read</span>
+            </button>
+          </div>
+        </div>
       </div>
-    {% endif %}
-    </div>
+
+      <div id="reader-scroll-body" class="reader-scroll-body">
+        <div id="reader-empty-state" class="reader-empty-state">
+          <div class="reader-empty-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+            </svg>
+          </div>
+          <div style="font-weight:700; color:var(--fg);">Select an article to read</div>
+          <p class="meta" style="margin:0; max-width:34ch;">
+            <strong>TL;DR</strong> generates automatically on open, with instant switching to <strong>Full Article</strong>, RSS, and details.
+          </p>
+        </div>
+        <div id="reader-article-wrap" hidden></div>
+      </div>
+
+      <div class="reader-mobile-bar">
+        <div class="reader-mobile-bar-left">
+          <button type="button" id="reader-save-mobile" class="reader-pill-btn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="btn-label">Save</span>
+          </button>
+          <a href="#" id="reader-orig-mobile" target="_blank" rel="noopener" class="btn reader-pill-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <path d="M15 3h6v6" />
+              <path d="M10 14L21 3" />
+            </svg>
+            <span>Original</span>
+          </a>
+        </div>
+        <button type="button" id="reader-read-mobile" class="btn-primary reader-pill-btn" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 6L9 17l-5-5" />
+          </svg>
+          <span class="btn-label">Mark Read</span>
+        </button>
+      </div>
+    </section>
   </div>
 
-  <script>
-    (function () {
-      const PAGE_SIZE = 50;
-
-      function htmlToCleanText(str) {
-        const doc = new DOMParser().parseFromString(str, "text/html");
-        doc.querySelectorAll("script, style, noscript, svg, iframe").forEach((n) => n.remove());
-
-        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-          if (!node.parentElement || !node.parentElement.closest("pre, code")) {
-            node.nodeValue = node.nodeValue.replace(/\s+/g, " ");
-          }
-        }
-
-        doc.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
-        doc.querySelectorAll("li").forEach((li) => {
-          li.prepend(document.createTextNode("\n• "));
-          li.append(document.createTextNode("\n"));
-        });
-        doc
-          .querySelectorAll("p, div, h1, h2, h3, h4, h5, h6, blockquote, tr, section, article, ul, ol, hr")
-          .forEach((blk) => {
-            blk.prepend(document.createTextNode("\n\n"));
-            blk.append(document.createTextNode("\n\n"));
-          });
-        return doc.body.textContent || "";
-      }
-
-      function formatReadableText(raw) {
-        if (!raw) return "";
-        let text = String(raw)
-          .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
-          .replace(/\u00a0/g, " ")
-          .replace(/\r\n?|\u2028|\u2029/g, "\n");
-
-        const htmlTagRe = /<\/?(p|br|div|a|span|ul|ol|li|strong|em|b|i|h[1-6]|blockquote|section|article|table|tr|td|img)\b[^>]*>/i;
-        const entityRe = /&(?:#\d+|#x[0-9a-f]+|[a-z]+);/i;
-        if (htmlTagRe.test(text) || entityRe.test(text)) {
-          text = htmlToCleanText(text);
-          if (htmlTagRe.test(text)) {
-            text = htmlToCleanText(text);
-          }
-        }
-
-        const paragraphs = text
-          .replace(/\r\n?/g, "\n")
-          .split(/\n[ \t]*\n+/)
-          .map((para) => {
-            const lines = para
-              .split("\n")
-              .map((l) => l.replace(/[ \t]+/g, " ").trim())
-              .filter(Boolean);
-            if (lines.length === 0) return "";
-            const out = [];
-            for (const line of lines) {
-              const isBullet = /^(?:[•\-*–—]|\d+[.)])\s+/.test(line);
-              if (out.length === 0 || isBullet) {
-                out.push(line);
-              } else {
-                const prev = out[out.length - 1];
-                if (/[a-z]-$/i.test(prev) && /^[a-z]/.test(line)) {
-                  out[out.length - 1] = prev.slice(0, -1) + line;
-                } else {
-                  out[out.length - 1] = `${prev} ${line}`;
-                }
-              }
-            }
-            return out.join("\n");
-          })
-          .filter(Boolean);
-
-        return paragraphs.join("\n\n").trim();
-      }
-
-      function formatTimeAgo(iso) {
-        if (!iso) return "—";
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return String(iso);
-        const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-        if (diffSec < 60) return `${diffSec}s`;
-        const diffMin = Math.floor(diffSec / 60);
-        if (diffMin < 60) return `${diffMin}m`;
-        const diffHr = Math.floor(diffMin / 60);
-        if (diffHr < 24) return `${diffHr}h`;
-        const diffDay = Math.floor(diffHr / 24);
-        return `${diffDay}d`;
-      }
-
-      function formatLocalTs(iso) {
-        if (!iso) return "—";
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return String(iso);
-        const pad = (n) => String(n).padStart(2, "0");
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      }
-
-      function toLocalInputValue(iso) {
-        if (!iso) return "";
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return "";
-        const pad = (n) => String(n).padStart(2, "0");
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      }
-
-      const filterForm = document.getElementById("articles-filter-form");
-      const fromLocalEl = document.getElementById("filter-from-local");
-      const toLocalEl = document.getElementById("filter-to-local");
-      const fromUtcEl = document.getElementById("filter-from-utc");
-      const toUtcEl = document.getElementById("filter-to-utc");
-      if (fromLocalEl && fromLocalEl.dataset.iso) {
-        fromLocalEl.value = toLocalInputValue(fromLocalEl.dataset.iso);
-      }
-      if (toLocalEl && toLocalEl.dataset.iso) {
-        toLocalEl.value = toLocalInputValue(toLocalEl.dataset.iso);
-      }
-      if (filterForm) {
-        filterForm.addEventListener("submit", () => {
-          if (fromLocalEl && fromUtcEl) {
-            fromUtcEl.value = fromLocalEl.value ? new Date(fromLocalEl.value).toISOString() : "";
-          }
-          if (toLocalEl && toUtcEl) {
-            toUtcEl.value = toLocalEl.value ? new Date(toLocalEl.value).toISOString() : "";
-          }
-        });
-      }
-
-      function el(tag, className, text) {
-        const node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== undefined && text !== null) node.textContent = String(text);
-        return node;
-      }
-
-      function renderFieldBox(label, value) {
-        const box = el("div", "metric-box");
-        box.appendChild(el("div", "metric-label", label));
-        const val = el("div", "meta", value === null || value === undefined || value === "" ? "—" : String(value));
-        val.style.wordBreak = "break-word";
-        val.style.color = "var(--fg)";
-        val.style.marginTop = "0.15rem";
-        box.appendChild(val);
-        return box;
-      }
-
-      function renderTextBlock(title, content) {
-        const wrap = el("div", "dropdown-box");
-        wrap.style.marginTop = "0.55rem";
-        const heading = el("div", "metric-label", title);
-        heading.style.marginBottom = "0.3rem";
-        wrap.appendChild(heading);
-        const body = el("div", null, content ? content : "—");
-        body.style.whiteSpace = "pre-wrap";
-        body.style.fontSize = "0.88rem";
-        wrap.appendChild(body);
-        return wrap;
-      }
-
-      function createSvgIcon(paths) {
-        const svgNS = "http://www.w3.org/2000/svg";
-        const svg = document.createElementNS(svgNS, "svg");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("fill", "none");
-        svg.setAttribute("stroke", "currentColor");
-        svg.setAttribute("stroke-width", "2");
-        svg.setAttribute("stroke-linecap", "round");
-        svg.setAttribute("stroke-linejoin", "round");
-        svg.setAttribute("aria-hidden", "true");
-        for (const d of paths) {
-          const path = document.createElementNS(svgNS, "path");
-          path.setAttribute("d", d);
-          svg.appendChild(path);
-        }
-        return svg;
-      }
-
-      function createIconBadge(className, label, paths) {
-        const badge = el("span", `badge badge-icon ${className}`);
-        badge.title = label;
-        badge.setAttribute("aria-label", label);
-        badge.appendChild(createSvgIcon(paths));
-        return badge;
-      }
-
-      function setReadButtonState(btn, isRead) {
-        const label = isRead ? "Mark unread" : "Mark as read";
-        btn.title = label;
-        btn.setAttribute("aria-label", label);
-        btn.textContent = "";
-        btn.appendChild(
-          createSvgIcon(
-            isRead
-              ? ["M3 7v6h6", "M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"]
-              : ["M20 6L9 17l-5-5"],
-          ),
-        );
-      }
-
-      function setSaveButtonState(btn, isSaved) {
-        const label = isSaved ? "Remove from Saved" : "Save for later";
-        btn.title = label;
-        btn.setAttribute("aria-label", label);
-        btn.textContent = "";
-        const svg = createSvgIcon(["M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"]);
-        if (isSaved) svg.setAttribute("fill", "currentColor");
-        btn.appendChild(svg);
-      }
-
-      function createExtractedIconBadge() {
-        return createIconBadge("badge-pending badge-extracted", "Extracted", [
-          "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
-          "M14 2v6h6",
-          "M16 13H8",
-          "M16 17H8",
-          "M10 9H8",
-        ]);
-      }
-
-      function createCompressedIconBadge() {
-        return createIconBadge("badge-done badge-compressed", "Compressed", [
-          "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z",
-          "M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z",
-        ]);
-      }
-
-      function updateCardHeader(detailsEl, art) {
-        const right = detailsEl.querySelector(".article-badges");
-        if (right) {
-          const anchor = right.querySelector(".badge-read-state") || right.querySelector(".btn-original");
-          if (art.extracted_text && !right.querySelector(".badge-extracted")) {
-            const badge = createExtractedIconBadge();
-            if (anchor) right.insertBefore(badge, anchor);
-            else right.appendChild(badge);
-          }
-          if (art.compressed_text && !right.querySelector(".badge-compressed")) {
-            const badge = createCompressedIconBadge();
-            if (anchor) right.insertBefore(badge, anchor);
-            else right.appendChild(badge);
-          }
-        }
-        const left = detailsEl.querySelector(".article-title-left");
-        if (left && art.has_image && !left.querySelector(".article-thumb")) {
-          const thumb = el("img", "article-thumb");
-          thumb.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
-          thumb.alt = "";
-          thumb.loading = "lazy";
-          thumb.addEventListener("error", () => thumb.remove());
-          left.insertBefore(thumb, left.firstChild);
-        }
-      }
-
-      async function runArticleAction(detailsEl, action) {
-        const key = action === "compress" ? "_inFlightCompress" : "_inFlightExtract";
-        if (detailsEl[key]) return detailsEl[key];
-        const promise = (async () => {
-          const resp = await fetch(
-            `/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}/${action}`,
-            { method: "POST" },
-          );
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const art = await resp.json();
-          detailsEl._articleData = art;
-          updateCardHeader(detailsEl, art);
-          return art;
-        })();
-        detailsEl[key] = promise;
-        try {
-          return await promise;
-        } finally {
-          detailsEl[key] = null;
-        }
-      }
-
-      function createSubSection(title, badgeText) {
-        const sec = el("details", "article-sub-section");
-        const sum = el("summary", "article-sub-summary");
-        const left = el("span", "article-sub-title");
-        left.appendChild(el("span", "article-sub-chevron"));
-        left.appendChild(el("span", null, title));
-        const badge = el("span", "badge badge-idle article-sub-badge", badgeText);
-        sum.appendChild(left);
-        sum.appendChild(badge);
-        const body = el("div", "article-sub-body");
-        sec.appendChild(sum);
-        sec.appendChild(body);
-        return { sec, badge, body };
-      }
-
-      function renderTldrBody(body, art) {
-        body.textContent = "";
-        let parsedComp = null;
-        if (art.compressed_text && art.compressed_text.trim().startsWith("{")) {
-          try {
-            const obj = JSON.parse(art.compressed_text);
-            if (obj && (typeof obj.tldr === "string" || Array.isArray(obj.key_points))) {
-              parsedComp = obj;
-            }
-          } catch (_e) {
-            parsedComp = null;
-          }
-        }
-        if (parsedComp) {
-          if (parsedComp.tldr) {
-            const tldr = el("div", "article-reading-prose", parsedComp.tldr);
-            tldr.style.marginBottom = "0.6rem";
-            body.appendChild(tldr);
-          }
-          const kps = parsedComp.key_points || [];
-          if (kps.length > 0) {
-            const kpHeading = el("div", "article-rss-label", "Key Takeaways");
-            body.appendChild(kpHeading);
-            const ul = document.createElement("ul");
-            ul.style.margin = "0.2rem 0 0 1.15rem";
-            ul.style.padding = "0";
-            ul.style.fontSize = "0.9rem";
-            ul.style.lineHeight = "1.55";
-            kps.forEach((pt) => {
-              const li = document.createElement("li");
-              li.textContent = String(pt);
-              li.style.marginBottom = "0.25rem";
-              ul.appendChild(li);
-            });
-            body.appendChild(ul);
-          }
-        } else if (art.compressed_text) {
-          body.appendChild(el("div", "article-reading-prose", art.compressed_text));
-        } else {
-          body.appendChild(el("p", "meta", "No TL;DR available."));
-        }
-      }
-
-      function renderRssBody(body, art) {
-        body.textContent = "";
-        const pretty = formatReadableText(art.rss_text);
-        if (pretty) {
-          body.appendChild(el("div", "article-reading-prose", pretty));
-        } else {
-          body.appendChild(el("p", "meta", "No RSS summary text available."));
-        }
-      }
-
-      function renderFullArticleBody(body, art) {
-        body.textContent = "";
-        const pretty = formatReadableText(art.extracted_text);
-        if (pretty) {
-          body.appendChild(el("div", "article-reading-prose", pretty));
-        } else {
-          body.appendChild(el("p", "meta", "No extracted article text available."));
-        }
-      }
-
-      function renderPicturesBody(body, art) {
-        body.textContent = "";
-        if (art.has_image) {
-          const hero = el("img", "article-hero-img");
-          hero.src = `/api/articles/${encodeURIComponent(art.id)}/image`;
-          hero.alt = art.title || "";
-          hero.loading = "lazy";
-          hero.addEventListener("error", () => hero.remove());
-          body.appendChild(hero);
-          if (art.image_url) {
-            const srcLink = el("a", "meta", art.image_url);
-            srcLink.href = art.image_url;
-            srcLink.target = "_blank";
-            srcLink.rel = "noopener";
-            srcLink.style.wordBreak = "break-all";
-            body.appendChild(srcLink);
-          }
-        } else {
-          body.appendChild(el("p", "meta", "No image available for this article."));
-        }
-      }
-
-      function renderDetailsGroup(title, rows) {
-        const group = el("div", "details-group");
-        group.appendChild(el("div", "details-group-title", title));
-        const dl = el("dl", "meta-kv");
-        rows.forEach(([label, value]) => {
-          const row = el("div", "meta-kv-row");
-          row.appendChild(el("dt", "meta-kv-key", label));
-          const val = value === null || value === undefined || value === "" ? "—" : String(value);
-          row.appendChild(el("dd", "meta-kv-val", val));
-          dl.appendChild(row);
-        });
-        group.appendChild(dl);
-        return group;
-      }
-
-      function renderDetailsBody(body, art) {
-        body.textContent = "";
-        const groups = el("div", "details-groups");
-        const costLabel =
-          art.compression_cost_usd === null || art.compression_cost_usd === undefined
-            ? "—"
-            : `$${Number(art.compression_cost_usd).toFixed(6)}`;
-        groups.appendChild(
-          renderDetailsGroup("Identity & Links", [
-            ["ID", art.id],
-            ["UUID", art.uuid],
-            ["GUID", art.guid],
-            ["Issue / Story", `${art.issue_id ?? "—"} / ${art.story_id ?? "—"}`],
-            ["URL Hash", art.url_hash],
-            ["Canonical URL", art.canonical_url],
-            ["Image URL", art.image_url],
-          ]),
-        );
-        groups.appendChild(
-          renderDetailsGroup("Timestamps", [
-            ["Published At", formatLocalTs(art.published_at)],
-            ["Discovered At", formatLocalTs(art.discovered_at)],
-            ["Read At", formatLocalTs(art.read_at)],
-            ["Saved At", formatLocalTs(art.saved_at)],
-            ["Compressed At", formatLocalTs(art.compressed_at)],
-          ]),
-        );
-        groups.appendChild(
-          renderDetailsGroup("Processing & Extraction", [
-            ["Status", art.status],
-            ["Ignore Reason", art.ignore_reason],
-            ["Attempts", art.attempts],
-            ["Extraction Method", art.extraction_method],
-          ]),
-        );
-        groups.appendChild(
-          renderDetailsGroup("Compression & Cost", [
-            ["Provider", art.compression_provider],
-            ["Model", art.compression_model],
-            [
-              "Tokens (In / Out)",
-              `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`,
-            ],
-            ["Estimated Cost", costLabel],
-          ]),
-        );
-        body.appendChild(groups);
-      }
-
-      function renderArticleDetail(detailsEl, art) {
-        detailsEl._articleData = art;
-        const body = detailsEl.querySelector(".article-detail-body");
-        body.textContent = "";
-
-        // 1. RSS Feed (collapsible section, uncollapsed by default)
-        const rssSec = createSubSection(
-          "RSS Feed",
-          art.rss_text ? "Available" : "None",
-        );
-        rssSec.sec.open = true;
-        renderRssBody(rssSec.body, art);
-        body.appendChild(rssSec.sec);
-
-        // 2. TL;DR (collapsed by default; uncollapsing triggers extract & compress)
-        const tldrSec = createSubSection(
-          "TL;DR",
-          art.compressed_text ? "Ready" : "Click to extract & compress",
-        );
-        if (art.compressed_text) {
-          renderTldrBody(tldrSec.body, art);
-        } else {
-          tldrSec.body.appendChild(el("p", "meta", "Expand to extract and compress…"));
-        }
-
-        // 3. Full Article (collapsed by default; uncollapsing triggers extract only)
-        const fullSec = createSubSection(
-          "Full Article",
-          art.extracted_text ? (art.extraction_method || "Extracted") : "Click to extract",
-        );
-        if (art.extracted_text) {
-          renderFullArticleBody(fullSec.body, art);
-        } else {
-          fullSec.body.appendChild(el("p", "meta", "Expand to extract full article…"));
-        }
-
-        // 4. Pictures (collapsed by default; extracts if needed)
-        const picBadge = art.has_image ? "1 image" : (art.extracted_text ? "None" : "Click to extract");
-        const picSec = createSubSection("Pictures", picBadge);
-        if (art.has_image) {
-          renderPicturesBody(picSec.body, art);
-        } else if (art.extracted_text) {
-          picSec.body.appendChild(el("p", "meta", "No image available for this article."));
-        } else {
-          picSec.body.appendChild(el("p", "meta", "Expand to extract picture…"));
-        }
-
-        // 6. Details (collapsed by default; reworked DB info)
-        const detBadge = art.status && art.status !== "pending" ? `ID #${art.id} · ${art.status}` : `ID #${art.id}`;
-        const detSec = createSubSection("Details", detBadge);
-        renderDetailsBody(detSec.body, art);
-
-        function syncSiblingSections(updated) {
-          tldrSec.badge.textContent = updated.compressed_text ? "Ready" : "Click to extract & compress";
-          if (updated.compressed_text) renderTldrBody(tldrSec.body, updated);
-          fullSec.badge.textContent = updated.extracted_text
-            ? (updated.extraction_method || "Extracted")
-            : "Click to extract";
-          if (updated.extracted_text) renderFullArticleBody(fullSec.body, updated);
-          picSec.badge.textContent = updated.has_image
-            ? "1 image"
-            : (updated.extracted_text ? "None" : "Click to extract");
-          if (updated.has_image || updated.extracted_text) renderPicturesBody(picSec.body, updated);
-          detSec.badge.textContent = updated.status && updated.status !== "pending"
-            ? `ID #${updated.id} · ${updated.status}`
-            : `ID #${updated.id}`;
-          renderDetailsBody(detSec.body, updated);
-        }
-
-        tldrSec.sec.addEventListener("toggle", async () => {
-          const cur = detailsEl._articleData || art;
-          if (!tldrSec.sec.open || cur.compressed_text) return;
-          tldrSec.body.textContent = "Extracting & compressing…";
-          try {
-            const updated = await runArticleAction(detailsEl, "compress");
-            syncSiblingSections(updated);
-          } catch (err) {
-            tldrSec.body.textContent = `Failed: ${err.message}`;
-          }
-        });
-
-        fullSec.sec.addEventListener("toggle", async () => {
-          const cur = detailsEl._articleData || art;
-          if (!fullSec.sec.open || cur.extracted_text) return;
-          fullSec.body.textContent = "Extracting full article…";
-          try {
-            const updated = await runArticleAction(detailsEl, "extract");
-            syncSiblingSections(updated);
-          } catch (err) {
-            fullSec.body.textContent = `Failed: ${err.message}`;
-          }
-        });
-
-        picSec.sec.addEventListener("toggle", async () => {
-          const cur = detailsEl._articleData || art;
-          if (!picSec.sec.open || cur.has_image || cur.extracted_text) return;
-          picSec.body.textContent = "Extracting picture…";
-          try {
-            const updated = await runArticleAction(detailsEl, "extract");
-            syncSiblingSections(updated);
-          } catch (err) {
-            picSec.body.textContent = `Failed: ${err.message}`;
-          }
-        });
-
-        body.appendChild(tldrSec.sec);
-        body.appendChild(fullSec.sec);
-        body.appendChild(picSec.sec);
-        body.appendChild(detSec.sec);
-      }
-
-      async function loadArticleDetail(detailsEl) {
-        if (detailsEl.dataset.loaded === "1" || detailsEl.dataset.loading === "1") return;
-        detailsEl.dataset.loading = "1";
-        const body = detailsEl.querySelector(".article-detail-body");
-        body.textContent = "Loading article details…";
-        try {
-          const resp = await fetch(`/api/articles/${encodeURIComponent(detailsEl.dataset.articleId)}`);
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const art = await resp.json();
-          renderArticleDetail(detailsEl, art);
-          detailsEl.dataset.loaded = "1";
-        } catch (err) {
-          body.textContent = `Failed to load article: ${err.message}`;
-        } finally {
-          detailsEl.dataset.loading = "0";
-        }
-      }
-
-      function updateGlobalUnreadBadges(filteredUnread, totalUnread) {
-        const pageBadge = document.getElementById("total-unread-badge");
-        if (pageBadge) {
-          pageBadge.textContent = String(filteredUnread);
-          pageBadge.title = `${filteredUnread} new`;
-          pageBadge.setAttribute("aria-label", `${filteredUnread} new`);
-          pageBadge.className = `badge badge-count ${filteredUnread > 0 ? "badge-error" : "badge-idle"}`;
-        }
-        const markAllBtn = document.getElementById("mark-all-read-btn");
-        if (markAllBtn) {
-          markAllBtn.disabled = filteredUnread === 0;
-        }
-        const navBadge = document.getElementById("nav-unread-badge");
-        if (navBadge && totalUnread !== undefined && totalUnread !== null) {
-          navBadge.textContent = String(totalUnread);
-          navBadge.style.display = totalUnread > 0 ? "inline-flex" : "none";
-        }
-      }
-
-      function updateFeedUnreadBadge(feedEl, feedUnread) {
-        if (!feedEl) return;
-        const badge = feedEl.querySelector(".feed-unread-badge");
-        if (badge) {
-          badge.textContent = String(feedUnread);
-          badge.title = `${feedUnread} new`;
-          badge.setAttribute("aria-label", `${feedUnread} new`);
-          badge.className = `badge badge-count ${feedUnread > 0 ? "badge-error" : "badge-idle"} feed-unread-badge`;
-        }
-        const btn = feedEl.querySelector(".feed-mark-read-btn");
-        if (btn) {
-          btn.disabled = feedUnread === 0;
-        }
-      }
-
-      function applyCardReadState(card, isRead) {
-        card.dataset.isRead = isRead ? "1" : "0";
-        card.classList.toggle("article-read", isRead);
-        const badges = card.querySelector(".article-badges");
-        if (badges) {
-          const existingRead = badges.querySelector(".badge-read-state");
-          if (isRead && !existingRead) {
-            const readBadge = el("span", "badge badge-idle badge-read-state", "Read");
-            const btn = badges.querySelector(".article-read-btn");
-            if (btn) badges.insertBefore(readBadge, btn);
-            else badges.appendChild(readBadge);
-          } else if (!isRead && existingRead) {
-            existingRead.remove();
-          }
-          const btn = badges.querySelector(".article-read-btn");
-          if (btn) {
-            setReadButtonState(btn, isRead);
-          }
-        }
-      }
-
-      function ensureEmptyStateIfNeeded() {
-        const container = document.getElementById("feeds-container");
-        if (!container) return;
-        if (container.querySelectorAll("details.feed-lazy").length === 0 && !container.querySelector(".empty-feeds-card")) {
-          const card = el("div", "card empty-feeds-card");
-          const msg = el("p", "meta", "No unread articles found for the selected time range.");
-          msg.style.margin = "0";
-          card.appendChild(msg);
-          container.appendChild(card);
-        }
-      }
-
-      async function toggleArticleRead(card, btn) {
-        const currentlyRead = card.dataset.isRead === "1";
-        const nextRead = !currentlyRead;
-        const feedEl = card.closest("details.feed-lazy");
-        const inSaved = Boolean(card.closest("#saved-feed-section"));
-        const sourceFeedEl = feedEl || document.querySelector(`details.feed-lazy[data-feed-id="${card.dataset.feedId}"]`);
-        btn.disabled = true;
-        try {
-          const resp = await fetch(`/api/articles/${encodeURIComponent(card.dataset.articleId)}/read`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              read: nextRead,
-              from_ts: sourceFeedEl ? sourceFeedEl.dataset.fromTs || null : null,
-              to_ts: sourceFeedEl ? sourceFeedEl.dataset.toTs || null : null,
-              include_ignored: sourceFeedEl ? sourceFeedEl.dataset.includeIgnored === "1" : false,
-            }),
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          if (sourceFeedEl) {
-            updateFeedUnreadBadge(sourceFeedEl, data.feed_unread_count);
-          }
-          updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-          document.querySelectorAll(`details.article-lazy[data-article-id="${card.dataset.articleId}"]`).forEach((c) => {
-            const cFeed = c.closest("details.feed-lazy");
-            if (cFeed && cFeed.dataset.onlyUnread === "1" && nextRead) {
-              c.remove();
-              if (data.feed_unread_count === 0) {
-                cFeed.remove();
-                ensureEmptyStateIfNeeded();
-              }
-            } else {
-              applyCardReadState(c, nextRead);
-              if (c.dataset.loaded === "1") {
-                renderArticleDetail(c, data.article);
-              }
-            }
-          });
-          if (inSaved && card.dataset.loaded === "1") {
-            renderArticleDetail(card, data.article);
-          }
-        } catch (_err) {
-          btn.disabled = false;
-          return;
-        }
-        btn.disabled = false;
-      }
-
-      function updateSavedSectionBadge(savedCount) {
-        const sec = document.getElementById("saved-feed-section");
-        const badge = document.getElementById("saved-count-badge");
-        if (badge) {
-          badge.textContent = String(savedCount);
-          badge.title = `${savedCount} saved`;
-          badge.setAttribute("aria-label", `${savedCount} saved`);
-        }
-        if (sec) {
-          sec.style.display = savedCount > 0 ? "" : "none";
-        }
-      }
-
-      function applyCardSavedState(card, art) {
-        const isSaved = Boolean(art.saved_at);
-        card.dataset.isSaved = isSaved ? "1" : "0";
-        card.classList.toggle("article-saved", isSaved);
-        const btn = card.querySelector(".article-save-btn");
-        if (btn) setSaveButtonState(btn, isSaved);
-        updateCardHeader(card, art);
-        if (card.dataset.loaded === "1") {
-          renderArticleDetail(card, art);
-        }
-      }
-
-      async function toggleArticleSave(card, btn) {
-        const currentlySaved = card.dataset.isSaved === "1";
-        const nextSaved = !currentlySaved;
-        btn.disabled = true;
-        btn.title = nextSaved ? "Saving, extracting & compressing…" : "Removing from Saved…";
-        try {
-          const resp = await fetch(`/api/articles/${encodeURIComponent(card.dataset.articleId)}/save`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ saved: nextSaved }),
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          const art = data.article;
-          updateSavedSectionBadge(data.saved_count);
-          const savedSec = document.getElementById("saved-feed-section");
-          const savedBody = savedSec ? savedSec.querySelector(".saved-articles-body") : null;
-          document.querySelectorAll(`details.article-lazy[data-article-id="${card.dataset.articleId}"]`).forEach((c) => {
-            if (!nextSaved && c.closest("#saved-feed-section")) {
-              c.remove();
-            } else {
-              applyCardSavedState(c, art);
-            }
-          });
-          if (nextSaved && savedSec && savedBody && savedSec.dataset.loaded === "1") {
-            const existing = savedBody.querySelector(`details.article-lazy[data-article-id="${art.id}"]`);
-            if (!existing) {
-              const emptyMsg = savedBody.querySelector(".saved-empty-msg");
-              if (emptyMsg) emptyMsg.remove();
-              savedBody.prepend(buildArticleCard(art, true));
-            }
-          }
-          if (data.warning) {
-            btn.title = data.warning;
-            const body = card.querySelector(".article-detail-body");
-            if (body && card.dataset.loaded === "1") {
-              const prevWarn = body.querySelector(".article-save-warning");
-              if (prevWarn) prevWarn.remove();
-              body.prepend(el("div", "article-save-warning", data.warning));
-            }
-          }
-        } catch (_err) {
-          setSaveButtonState(btn, currentlySaved);
-        } finally {
-          btn.disabled = false;
-        }
-      }
-
-      function buildArticleCard(item, inSavedSection = false) {
-        const isRead = Boolean(item.is_read || item.read_at);
-        const isSaved = Boolean(item.is_saved || item.saved_at);
-        const isIgnored = item.status === "ignored";
-        const card = el(
-          "details",
-          `card article-lazy${isRead ? " article-read" : ""}${isSaved ? " article-saved" : ""}${isIgnored ? " article-ignored" : ""}`,
-        );
-        card.style.marginBottom = "0.65rem";
-        card.dataset.articleId = item.id;
-        card.dataset.feedId = item.feed_id;
-        card.dataset.isRead = isRead ? "1" : "0";
-        card.dataset.isSaved = isSaved ? "1" : "0";
-
-        const summary = el("summary");
-        summary.style.cursor = "pointer";
-        summary.style.display = "flex";
-        summary.style.justifyContent = "space-between";
-        summary.style.alignItems = "center";
-        summary.style.flexWrap = "nowrap";
-        summary.style.gap = "0.75rem";
-
-        const left = el("span", "article-title-left");
-        left.style.fontWeight = "600";
-        left.style.display = "inline-flex";
-        left.style.alignItems = "center";
-        left.style.gap = "0.55rem";
-        left.style.flex = "1 1 0";
-        left.style.minWidth = "0";
-        if (item.has_image) {
-          const thumb = el("img", "article-thumb");
-          thumb.src = `/api/articles/${encodeURIComponent(item.id)}/image`;
-          thumb.alt = "";
-          thumb.loading = "lazy";
-          thumb.addEventListener("error", () => thumb.remove());
-          left.appendChild(thumb);
-        }
-        if (inSavedSection && item.feed_name) {
-          left.appendChild(el("span", "source-pill", item.feed_name));
-        }
-        left.appendChild(el("span", "article-title-text", item.title));
-
-        const right = el("span", "meta article-badges");
-        right.style.display = "inline-flex";
-        right.style.gap = "0.35rem";
-        right.style.alignItems = "center";
-        right.style.flexWrap = "nowrap";
-        right.style.flexShrink = "0";
-        right.style.marginLeft = "auto";
-        const tsIso = item.published_at || item.discovered_at;
-        const tsEl = el("span", null, formatTimeAgo(tsIso));
-        tsEl.title = formatLocalTs(tsIso);
-        right.appendChild(tsEl);
-        if (item.status && item.status !== "pending") {
-          right.appendChild(el("span", `badge ${isIgnored ? "badge-warning badge-ignored" : "badge-idle"}`, item.status));
-        }
-        if (item.has_extracted) right.appendChild(createExtractedIconBadge());
-        if (item.has_compressed) right.appendChild(createCompressedIconBadge());
-        if (isRead) right.appendChild(el("span", "badge badge-idle badge-read-state", "Read"));
-
-        const origBtn = el("a", "btn-sm btn-original");
-        origBtn.href = item.canonical_url;
-        origBtn.target = "_blank";
-        origBtn.rel = "noopener";
-        origBtn.title = "Open original";
-        origBtn.setAttribute("aria-label", "Open original");
-        origBtn.appendChild(
-          createSvgIcon([
-            "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
-            "M15 3h6v6",
-            "M10 14L21 3",
-          ]),
-        );
-        origBtn.addEventListener("click", (e) => e.stopPropagation());
-        right.appendChild(origBtn);
-
-        const saveBtn = el("button", "btn-sm article-save-btn");
-        saveBtn.type = "button";
-        setSaveButtonState(saveBtn, isSaved);
-        saveBtn.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleArticleSave(card, saveBtn);
-        });
-        right.appendChild(saveBtn);
-
-        const readBtn = el("button", "btn-sm article-read-btn");
-        readBtn.type = "button";
-        setReadButtonState(readBtn, isRead);
-        readBtn.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleArticleRead(card, readBtn);
-        });
-        right.appendChild(readBtn);
-
-        summary.appendChild(left);
-        summary.appendChild(right);
-        card.appendChild(summary);
-
-        const body = el("div", "article-detail-body");
-        body.style.marginTop = "0.75rem";
-        body.style.paddingTop = "0.65rem";
-        body.style.borderTop = "1px solid var(--border)";
-        body.textContent = "Expand to load full article data…";
-        card.appendChild(body);
-
-        card.addEventListener("toggle", () => {
-          if (card.open) loadArticleDetail(card);
-        });
-        return card;
-      }
-
-      async function loadFeedArticles(feedDetails, offset) {
-        const body = feedDetails.querySelector(".feed-articles-body");
-        const feedId = feedDetails.dataset.feedId;
-        const fromTs = feedDetails.dataset.fromTs || "";
-        const toTs = feedDetails.dataset.toTs || "";
-        if (offset === 0) {
-          body.textContent = "Loading articles…";
-        }
-        const params = new URLSearchParams({
-          feed_id: feedId,
-          sort: feedDetails.dataset.sortOrder || "oldest",
-          offset: String(offset),
-          limit: String(PAGE_SIZE),
-        });
-        if (fromTs) params.set("from_ts", fromTs);
-        if (toTs) params.set("to_ts", toTs);
-        if (feedDetails.dataset.onlyUnread === "1") {
-          params.set("only_unread", "true");
-        } else if (feedDetails.dataset.readSince) {
-          params.set("read_since", feedDetails.dataset.readSince);
-        }
-        if (feedDetails.dataset.includeIgnored === "1") {
-          params.set("include_ignored", "true");
-        }
-        try {
-          const resp = await fetch(`/api/articles?${params.toString()}`);
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          if (offset === 0) body.textContent = "";
-          const existingBtn = body.querySelector(".load-more-btn");
-          if (existingBtn) existingBtn.remove();
-
-          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
-            body.appendChild(el("p", "meta", "No articles in this feed for the selected range."));
-            feedDetails.dataset.loaded = "1";
-            return;
-          }
-          for (const item of data.articles) {
-            body.appendChild(buildArticleCard(item));
-          }
-          if (data.has_more) {
-            const moreBtn = el("button", "load-more-btn", "Load more articles");
-            moreBtn.type = "button";
-            moreBtn.addEventListener("click", () => loadFeedArticles(feedDetails, offset + PAGE_SIZE));
-            body.appendChild(moreBtn);
-          }
-          feedDetails.dataset.loaded = "1";
-        } catch (err) {
-          if (offset === 0) body.textContent = `Failed to load articles: ${err.message}`;
-        }
-      }
-
-      async function loadSavedArticles(savedSec, offset) {
-        const body = savedSec.querySelector(".saved-articles-body");
-        if (offset === 0) {
-          body.textContent = "Loading saved articles…";
-        }
-        const params = new URLSearchParams({
-          only_saved: "true",
-          sort: savedSec.dataset.sortOrder || "oldest",
-          offset: String(offset),
-          limit: String(PAGE_SIZE),
-        });
-        try {
-          const resp = await fetch(`/api/articles?${params.toString()}`);
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          if (offset === 0) body.textContent = "";
-          const existingBtn = body.querySelector(".load-more-btn");
-          if (existingBtn) existingBtn.remove();
-
-          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
-            body.appendChild(el("p", "meta saved-empty-msg", "No saved articles yet."));
-            savedSec.dataset.loaded = "1";
-            return;
-          }
-          for (const item of data.articles) {
-            body.appendChild(buildArticleCard(item, true));
-          }
-          if (data.has_more) {
-            const moreBtn = el("button", "load-more-btn", "Load more saved articles");
-            moreBtn.type = "button";
-            moreBtn.addEventListener("click", () => loadSavedArticles(savedSec, offset + PAGE_SIZE));
-            body.appendChild(moreBtn);
-          }
-          savedSec.dataset.loaded = "1";
-        } catch (err) {
-          if (offset === 0) body.textContent = `Failed to load saved articles: ${err.message}`;
-        }
-      }
-
-      const savedSection = document.getElementById("saved-feed-section");
-      if (savedSection) {
-        savedSection.addEventListener("toggle", () => {
-          if (savedSection.open && savedSection.dataset.loaded !== "1") {
-            loadSavedArticles(savedSection, 0);
-          }
-        });
-      }
-
-      document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
-        feedEl.addEventListener("toggle", () => {
-          if (feedEl.open && feedEl.dataset.loaded !== "1") {
-            loadFeedArticles(feedEl, 0);
-          }
-        });
-        const feedMarkBtn = feedEl.querySelector(".feed-mark-read-btn");
-        if (feedMarkBtn) {
-          feedMarkBtn.addEventListener("click", async (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            feedMarkBtn.disabled = true;
-            try {
-              const resp = await fetch("/api/articles/mark-read", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  feed_id: Number(feedEl.dataset.feedId),
-                  from_ts: feedEl.dataset.fromTs || null,
-                  to_ts: feedEl.dataset.toTs || null,
-                  include_ignored: feedEl.dataset.includeIgnored === "1",
-                }),
-              });
-              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-              const data = await resp.json();
-              updateFeedUnreadBadge(feedEl, data.feed_unread_count ?? 0);
-              updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-              if (feedEl.dataset.onlyUnread === "1") {
-                feedEl.remove();
-                ensureEmptyStateIfNeeded();
-              } else if (feedEl.dataset.loaded === "1") {
-                feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
-              }
-            } catch (_err) {
-              feedMarkBtn.disabled = false;
-            }
-          });
-        }
-      });
-
-      const markAllBtn = document.getElementById("mark-all-read-btn");
-      if (markAllBtn) {
-        markAllBtn.addEventListener("click", async () => {
-          markAllBtn.disabled = true;
-          const firstFeed = document.querySelector("details.feed-lazy");
-          const fromTs = firstFeed ? firstFeed.dataset.fromTs || null : null;
-          const toTs = firstFeed ? firstFeed.dataset.toTs || null : null;
-          const includeIgnored = firstFeed ? firstFeed.dataset.includeIgnored === "1" : false;
-          try {
-            const resp = await fetch("/api/articles/mark-read", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ from_ts: fromTs, to_ts: toTs, include_ignored: includeIgnored }),
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const data = await resp.json();
-            updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-            async function loadSavedArticles(savedSec, offset) {
-        const body = savedSec.querySelector(".saved-articles-body");
-        if (offset === 0) {
-          body.textContent = "Loading saved articles…";
-        }
-        const params = new URLSearchParams({
-          only_saved: "true",
-          sort: savedSec.dataset.sortOrder || "oldest",
-          offset: String(offset),
-          limit: String(PAGE_SIZE),
-        });
-        try {
-          const resp = await fetch(`/api/articles?${params.toString()}`);
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          if (offset === 0) body.textContent = "";
-          const existingBtn = body.querySelector(".load-more-btn");
-          if (existingBtn) existingBtn.remove();
-
-          if (offset === 0 && (!data.articles || data.articles.length === 0)) {
-            body.appendChild(el("p", "meta saved-empty-msg", "No saved articles yet."));
-            savedSec.dataset.loaded = "1";
-            return;
-          }
-          for (const item of data.articles) {
-            body.appendChild(buildArticleCard(item, true));
-          }
-          if (data.has_more) {
-            const moreBtn = el("button", "load-more-btn", "Load more saved articles");
-            moreBtn.type = "button";
-            moreBtn.addEventListener("click", () => loadSavedArticles(savedSec, offset + PAGE_SIZE));
-            body.appendChild(moreBtn);
-          }
-          savedSec.dataset.loaded = "1";
-        } catch (err) {
-          if (offset === 0) body.textContent = `Failed to load saved articles: ${err.message}`;
-        }
-      }
-
-      const savedSection = document.getElementById("saved-feed-section");
-      if (savedSection) {
-        savedSection.addEventListener("toggle", () => {
-          if (savedSection.open && savedSection.dataset.loaded !== "1") {
-            loadSavedArticles(savedSection, 0);
-          }
-        });
-      }
-
-      document.querySelectorAll("details.feed-lazy").forEach((feedEl) => {
-              updateFeedUnreadBadge(feedEl, 0);
-              if (feedEl.dataset.onlyUnread === "1") {
-                feedEl.remove();
-              } else if (feedEl.dataset.loaded === "1") {
-                feedEl.querySelectorAll("details.article-lazy").forEach((c) => applyCardReadState(c, true));
-              }
-            });
-            ensureEmptyStateIfNeeded();
-          } catch (_err) {
-            markAllBtn.disabled = false;
-          }
-        });
-      }
-    })();
-  </script>
+  <script type="application/json" id="feeds-meta-json">{{ feeds_meta | tojson }}</script>
+  <script>{% include "partials/_articles_script.js" %}</script>
 {% endblock %}

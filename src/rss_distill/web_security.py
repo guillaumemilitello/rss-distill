@@ -15,7 +15,7 @@ from rss_distill.domain import (
     HealthStatus,
 )
 from rss_distill.logging_config import get_recent_logs
-from rss_distill.pipeline import is_run_in_progress
+from rss_distill.pipeline import get_refreshing_feed_ids, is_run_in_progress
 from rss_distill.ports import RepositoryError
 from rss_distill.version import get_git_sha
 
@@ -78,17 +78,11 @@ def active_llm_label(config: AppConfig) -> str:
 
 
 def build_header_status(container: AppContainer) -> HeaderStatus:
-    """Assemble compact header status for all web pages."""
-    runs = container.repository.list_runs(limit=1)
-    feeds = container.repository.list_feeds()
-    failing = [f for f in feeds if f.consecutive_failures > 0]
+    """Assemble compact header status for the navigation bar unread badge."""
     return HeaderStatus(
-        last_run=runs[0] if runs else None,
-        next_run_at=container.scheduler.next_run_at(),
-        run_in_progress=is_run_in_progress(),
-        failing_feeds=failing,
-        active_llm=active_llm_label(container.config),
+        run_in_progress=is_run_in_progress() or bool(get_refreshing_feed_ids()),
         unread_count=container.repository.count_unread_articles(),
+        saved_count=container.repository.count_saved_articles(),
     )
 
 
@@ -122,7 +116,7 @@ def build_health_status(container: AppContainer) -> HealthStatus:
     return HealthStatus(
         status="degraded" if is_degraded else "ok",
         db_ok=db_ok,
-        run_in_progress=is_run_in_progress(),
+        run_in_progress=is_run_in_progress() or bool(get_refreshing_feed_ids()),
         last_run=last_run,
         next_run_at=container.scheduler.next_run_at(),
         failing_feeds=failing_summaries,

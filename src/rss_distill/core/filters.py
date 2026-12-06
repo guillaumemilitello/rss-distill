@@ -1,7 +1,7 @@
 """Pure deterministic filters for bootstrap, target calendar day, and blocked keywords/regex."""
 
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from rss_distill.domain import ArticleStatus, IgnoreReason
 
@@ -66,10 +66,16 @@ def classify_entry(
     blocked_keywords: list[str],
     blocked_regex: list[str] | None = None,
     title_blocked_regex: list[str] | None = None,
+    max_age_hours: int | None = None,
 ) -> tuple[ArticleStatus, IgnoreReason | None]:
-    """Determine initial status and ignore_reason for a feed entry on the target day."""
+    """Determine initial status and ignore_reason for a feed entry."""
     target_date = discovered_at.astimezone(UTC).date()
-    if is_before_target_day(published_at, target_date):
+    if max_age_hours is not None:
+        if published_at is not None and (discovered_at - published_at) > timedelta(
+            hours=max_age_hours
+        ):
+            return "ignored", "too_old"
+    elif is_before_target_day(published_at, target_date):
         return "ignored", "too_old"
     if not bootstrapped and index >= bootstrap_items_per_feed:
         return "ignored", "bootstrap"

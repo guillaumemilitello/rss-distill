@@ -322,3 +322,34 @@ def test_scheduler_service_runs_db_retention_cleanup_on_interval() -> None:
         repo_factory=lambda: repo,
     )
     assert disabled_sched.is_cleanup_due(clock.now()) is False
+
+
+def test_scheduler_service_reloads_config_on_tick() -> None:
+    clock = FixedClock(datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    client = _FakeStageClient()
+    configs = [
+        AppConfig(
+            scheduler={
+                "jobs": [ScheduledJobConfig(name="ingest", interval_minutes=30, stages=["fetch"])]
+            }
+        ),
+        AppConfig(
+            scheduler={
+                "jobs": [
+                    ScheduledJobConfig(
+                        name="ingest", interval_minutes=10, stages=["fetch"], enabled=False
+                    )
+                ]
+            }
+        ),
+    ]
+    idx = {"i": 0}
+
+    def _loader() -> AppConfig:
+        val = configs[idx["i"]]
+        idx["i"] = min(idx["i"] + 1, len(configs) - 1)
+        return val
+
+    svc = SchedulerService(config=configs[0], clock=clock, client=client, config_loader=_loader)
+    assert svc.tick() == 1
+    assert svc.tick() == 0

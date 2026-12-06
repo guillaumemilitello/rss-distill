@@ -3,7 +3,7 @@
 import os
 import re
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -16,6 +16,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 KNOWN_LLM_PROVIDERS = frozenset({"gemini", "fake"})
 KNOWN_EXTRACTION_STRATEGIES = frozenset({"rss_content", "trafilatura", "bs4", "rss_summary"})
 KNOWN_DEDUPE_STRATEGIES = frozenset({"shingle"})
+FeedProcessingMode = Literal["on_demand", "extract", "compress"]
 
 
 class ConfigModel(BaseModel):
@@ -181,7 +182,10 @@ class FeedConfig(ConfigModel):
     url: str
     category: str = "General"
     full_content_in_rss: bool = False
-    refresh_interval_minutes: int | None = Field(default=None, ge=1)
+    refresh_interval_minutes: int | None = Field(default=None, ge=0)
+    processing_mode: FeedProcessingMode | None = None
+    max_age_hours: int | None = Field(default=None, ge=1)
+    bootstrap_items: int | None = Field(default=None, ge=1)
     blocked_keywords: list[str] = Field(default_factory=list)
     blocked_regex: list[str] = Field(default_factory=list)
     compress_provider: str | None = None
@@ -354,6 +358,50 @@ class AppConfig(BaseSettings):
                 raise ValueError(f"Duplicate feed URL: '{feed.url}'")
             seen.add(feed.url)
         return value
+
+
+def effective_refresh_interval(feed_cfg: FeedConfig, config: AppConfig) -> int:
+    """Return effective refresh interval in minutes (0 = manual only)."""
+    if feed_cfg.refresh_interval_minutes is not None:
+        return feed_cfg.refresh_interval_minutes
+    return config.reader.refresh_interval_minutes
+
+
+def effective_processing_mode(feed_cfg: FeedConfig, config: AppConfig) -> FeedProcessingMode:
+    """Return effective processing mode for a feed."""
+    if feed_cfg.processing_mode is not None:
+        return feed_cfg.processing_mode
+    return "on_demand" if config.reader.on_demand_processing else "compress"
+
+
+def effective_bootstrap_items(feed_cfg: FeedConfig, config: AppConfig) -> int:
+    """Return effective bootstrap item count for a feed."""
+    if feed_cfg.bootstrap_items is not None:
+        return feed_cfg.bootstrap_items
+    return config.reader.bootstrap_items_per_feed
+
+
+def min_active_refresh_interval(config: AppConfig) -> int:
+    """Return smallest positive refresh interval across feeds (0 if all manual)."""
+    if not config.feeds:
+        return config.reader.refresh_interval_minutes
+    positive = [
+        iv for feed_cfg in config.feeds if (iv := effective_refresh_interval(feed_cfg, config)) > 0
+    ]
+    return min(positive) if positive else 0
+
+
+def planned_next_run_at(
+    last_checked_at: datetime | None,
+    interval_minutes: int,
+    now: datetime,
+) -> datetime | None:
+    """Return planned next UTC run timestamp for a feed, or None if manual."""
+    if interval_minutes <= 0:
+        return None
+    if last_checked_at is None:
+        return now
+    return last_checked_at + timedelta(minutes=interval_minutes)
 
 
 def resolve_config_path(path: Path | None = None) -> Path:

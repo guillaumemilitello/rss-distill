@@ -39,7 +39,6 @@ from rss_distill.domain import (
     RunStatus,
     RunTrigger,
     SettingSection,
-    StageStat,
     Story,
 )
 from rss_distill.ports import HttpError, LLMOutputError, LLMProvider
@@ -334,6 +333,7 @@ class FakeRepository:
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
@@ -345,6 +345,8 @@ class FakeRepository:
         offset: int = 0,
     ) -> list[Article]:
         """Return articles matching optional timestamp, feed, and processing filters."""
+        if feed_ids is not None and not feed_ids:
+            return []
         items = list(self._articles.values())
         if from_ts is not None:
             items = [a for a in items if (a.published_at or a.discovered_at) >= from_ts]
@@ -352,6 +354,9 @@ class FakeRepository:
             items = [a for a in items if (a.published_at or a.discovered_at) <= to_ts]
         if feed_id is not None:
             items = [a for a in items if a.feed_id == feed_id]
+        elif feed_ids is not None:
+            allowed = set(feed_ids)
+            items = [a for a in items if a.feed_id in allowed]
         if only_unextracted:
             items = [a for a in items if a.extracted_text is None]
         if only_uncompressed:
@@ -467,6 +472,14 @@ class FakeRepository:
             if a.saved_at is not None and a.ignore_reason != "blocked"
         )
 
+    def count_saved_articles_by_feed(self) -> dict[int, int]:
+        """Return {feed_id: saved_count} for feeds with at least one saved article."""
+        counts: dict[int, int] = {}
+        for art in self._articles.values():
+            if art.saved_at is not None and art.ignore_reason != "blocked":
+                counts[art.feed_id] = counts.get(art.feed_id, 0) + 1
+        return counts
+
     def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
         """Set or clear an article's saved_at timestamp."""
         art = self._articles.get(article_id)
@@ -491,16 +504,22 @@ class FakeRepository:
         read_at: datetime,
         *,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
     ) -> int:
         """Mark unread articles as read within optional feed and time range."""
+        if feed_ids is not None and not feed_ids:
+            return 0
+        allowed_feeds = set(feed_ids) if feed_ids is not None else None
         updated_count = 0
         affected_feeds: set[int] = set()
         for aid, art in list(self._articles.items()):
             if art.read_at is not None or art.ignore_reason == "blocked":
                 continue
             if feed_id is not None and art.feed_id != feed_id:
+                continue
+            if allowed_feeds is not None and art.feed_id not in allowed_feeds:
                 continue
             ts = art.published_at or art.discovered_at
             if from_ts is not None and ts < from_ts:
@@ -880,19 +899,6 @@ class FakeRenderer:
         """Render Articles."""
         _ = header_status
         return f"<html><body>Articles ({len(view.feed_summaries)} feeds)</body></html>"
-
-    def render_processing(
-        self,
-        stages: list[StageStat],
-        *,
-        message: str | None = None,
-        latest_issue_id: int | None = None,
-        is_running: bool = False,
-        header_status: HeaderStatus | None = None,
-    ) -> str:
-        """Render Processing."""
-        _ = (message, latest_issue_id, is_running, header_status)
-        return f"<html><body>Processing ({len(stages)} stages)</body></html>"
 
     def render_settings(
         self,

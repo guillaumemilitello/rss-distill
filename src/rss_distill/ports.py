@@ -38,7 +38,6 @@ from rss_distill.domain import (
     RunStatus,
     RunTrigger,
     SettingSection,
-    StageStat,
     Story,
 )
 
@@ -192,6 +191,7 @@ class Repository(Protocol):
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
@@ -217,6 +217,8 @@ class Repository(Protocol):
 
     def count_saved_articles(self) -> int: ...
 
+    def count_saved_articles_by_feed(self) -> dict[int, int]: ...
+
     def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None: ...
 
     def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None: ...
@@ -226,6 +228,7 @@ class Repository(Protocol):
         read_at: datetime,
         *,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
     ) -> int: ...
@@ -347,7 +350,7 @@ class Repository(Protocol):
 
 
 class Renderer(Protocol):
-    """Renders Reading, Processing, Settings, Diagnostics, and Login pages to HTML."""
+    """Renders Reading, Settings, Diagnostics, and Login pages to HTML."""
 
     def render_issue(
         self,
@@ -364,16 +367,6 @@ class Renderer(Protocol):
         self,
         view: ArticlesView,
         *,
-        header_status: HeaderStatus | None = None,
-    ) -> str: ...
-
-    def render_processing(
-        self,
-        stages: list[StageStat],
-        *,
-        message: str | None = None,
-        latest_issue_id: int | None = None,
-        is_running: bool = False,
         header_status: HeaderStatus | None = None,
     ) -> str: ...
 

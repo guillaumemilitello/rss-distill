@@ -107,20 +107,20 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
             SettingField(
                 name="refresh_interval_minutes",
                 config_path="reader.refresh_interval_minutes",
-                label="Refresh interval (minutes, 0 = manual)",
+                label="Default refresh interval (minutes, 0 = manual)",
                 kind="number",
                 min_value=0,
             ),
             SettingField(
                 name="on_demand_processing",
                 config_path="reader.on_demand_processing",
-                label="On-demand extract & compress (fetch-only schedule)",
+                label="Default to on-demand extract & compress (fetch-only)",
                 kind="checkbox",
             ),
             SettingField(
                 name="max_age_hours",
                 config_path="reader.max_age_hours",
-                label="Max article age (hours)",
+                label="Default max article age (hours)",
                 kind="number",
                 min_value=1,
             ),
@@ -135,7 +135,7 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
             SettingField(
                 name="bootstrap_items_per_feed",
                 config_path="reader.bootstrap_items_per_feed",
-                label="Bootstrap items/feed",
+                label="Default bootstrap items/feed",
                 kind="number",
                 min_value=1,
             ),

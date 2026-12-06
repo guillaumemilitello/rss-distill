@@ -667,6 +667,57 @@ class RepositoryContract:
             a1.id,
         ]
 
+    def test_feed_ids_filtering_and_saved_counts_by_feed(self, repo: Repository) -> None:
+        now = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+        f1 = repo.upsert_feed("https://example.com/tech1", "Tech One", "Tech")
+        f2 = repo.upsert_feed("https://example.com/tech2", "Tech Two", "Tech")
+        f3 = repo.upsert_feed("https://example.com/news1", "News One", "News")
+        [a1, a2, a3] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=f1.id,
+                    guid="fg1",
+                    canonical_url="https://example.com/f1",
+                    url_hash="fh1",
+                    title="F1",
+                    discovered_at=now,
+                ),
+                NewArticle(
+                    feed_id=f2.id,
+                    guid="fg2",
+                    canonical_url="https://example.com/f2",
+                    url_hash="fh2",
+                    title="F2",
+                    discovered_at=now + timedelta(minutes=1),
+                ),
+                NewArticle(
+                    feed_id=f3.id,
+                    guid="fg3",
+                    canonical_url="https://example.com/f3",
+                    url_hash="fh3",
+                    title="F3",
+                    discovered_at=now + timedelta(minutes=2),
+                ),
+            ]
+        )
+        assert [a.id for a in repo.list_articles_in_range(feed_ids=[f1.id, f2.id])] == [
+            a1.id,
+            a2.id,
+        ]
+        assert repo.list_articles_in_range(feed_ids=[]) == []
+
+        repo.set_article_saved(a1.id, now)
+        repo.set_article_saved(a3.id, now)
+        assert repo.count_saved_articles_by_feed() == {f1.id: 1, f3.id: 1}
+        assert [a.id for a in repo.list_articles_in_range(only_saved=True, feed_id=f1.id)] == [
+            a1.id
+        ]
+
+        updated = repo.mark_articles_read(now, feed_ids=[f1.id, f2.id])
+        assert updated == 2
+        assert repo.mark_articles_read(now, feed_ids=[]) == 0
+        assert [a.id for a in repo.list_articles_in_range(only_unread=True)] == [a3.id]
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

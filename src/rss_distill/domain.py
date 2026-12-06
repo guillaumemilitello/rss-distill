@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ArticleStatus = Literal["pending", "delivered", "ignored"]
 ArticleSortOrder = Literal["newest", "oldest"]
+ArticlesViewMode = Literal["all", "group", "feed", "saved"]
 IgnoreReason = Literal["bootstrap", "too_old", "blocked", "repeat"]
 StoryKind = Literal["new", "followup", "passthrough", "other"]
 RunTrigger = Literal["schedule", "startup", "manual", "cli"]
@@ -325,6 +326,10 @@ class FeedArticleSummary(DomainModel):
     unextracted_count: int = 0
     compressed_count: int = 0
     uncompressed_count: int = 0
+    refresh_interval_minutes: int = 0
+    next_run_at: datetime | None = None
+    refreshing: bool = False
+    processing_mode: Literal["on_demand", "extract", "compress"] = "on_demand"
 
 
 class ArticlesView(DomainModel):
@@ -336,6 +341,8 @@ class ArticlesView(DomainModel):
     from_ts: datetime | None = None
     to_ts: datetime | None = None
     feed_id: int | None = None
+    view_mode: ArticlesViewMode = "all"
+    selected_category: str | None = None
     preset: str = "all"
     only_unread: bool = False
     show_read: bool = False
@@ -344,6 +351,7 @@ class ArticlesView(DomainModel):
     read_since: datetime | None = None
     total_unread_count: int = 0
     saved_count: int = 0
+    saved_counts_by_feed: dict[int, int] = Field(default_factory=dict)
 
 
 class StageStat(DomainModel):
@@ -403,6 +411,7 @@ class HeaderStatus(DomainModel):
     failing_feeds: list[Feed] = Field(default_factory=list)
     active_llm: str = "passthrough"
     unread_count: int = 0
+    saved_count: int = 0
 
 
 class HealthStatus(DomainModel):

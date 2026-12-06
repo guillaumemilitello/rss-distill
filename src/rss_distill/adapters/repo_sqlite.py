@@ -2,11 +2,12 @@
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from rss_distill.core.canonical import article_uuid
 from rss_distill.domain import (
@@ -139,6 +140,27 @@ def _row_to_run(row: sqlite3.Row) -> Run:
     )
 
 
+class _LockedConnection:
+    """Thread-safe wrapper around sqlite3.Connection using a reentrant lock."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._raw = conn
+        self._lock = lock
+
+    @property
+    def in_transaction(self) -> bool:
+        with self._lock:
+            return self._raw.in_transaction
+
+    def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+        with self._lock:
+            return self._raw.execute(sql, parameters)
+
+    def close(self) -> None:
+        with self._lock:
+            self._raw.close()
+
+
 class SqliteRepository:
     """SQLite implementation of the Repository port."""
 
@@ -147,12 +169,14 @@ class SqliteRepository:
         if str(db_path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self._conn = sqlite3.connect(
+            self._lock = threading.RLock()
+            raw_conn = sqlite3.connect(
                 str(db_path),
                 check_same_thread=False,
                 isolation_level=None,
             )
-            self._conn.row_factory = sqlite3.Row
+            raw_conn.row_factory = sqlite3.Row
+            self._conn = _LockedConnection(raw_conn, self._lock)
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute("PRAGMA busy_timeout=15000;")
@@ -199,19 +223,20 @@ class SqliteRepository:
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """Execute a block inside a SQLite transaction."""
-        if self._conn.in_transaction:
-            yield
-            return
-        try:
-            self._conn.execute("BEGIN IMMEDIATE;")
-            yield
-            self._conn.execute("COMMIT;")
-        except Exception as exc:
+        with self._lock:
             if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK;")
-            if isinstance(exc, sqlite3.Error):
-                raise RepositoryError(f"Transaction failed: {exc}") from exc
-            raise
+                yield
+                return
+            try:
+                self._conn.execute("BEGIN IMMEDIATE;")
+                yield
+                self._conn.execute("COMMIT;")
+            except Exception as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                if isinstance(exc, sqlite3.Error):
+                    raise RepositoryError(f"Transaction failed: {exc}") from exc
+                raise
 
     def upsert_account(self, slug: str, display_name: str, created_at: datetime) -> Account:
         """Insert or update an account by slug."""
@@ -385,6 +410,7 @@ class SqliteRepository:
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
         only_uncompressed: bool = False,
         only_unread: bool = False,
@@ -397,6 +423,8 @@ class SqliteRepository:
     ) -> list[Article]:
         """Return articles matching optional timestamp, feed, and processing filters."""
         try:
+            if feed_ids is not None and not feed_ids:
+                return []
             clauses: list[str] = []
             params: list[object] = []
             if from_ts is not None:
@@ -408,6 +436,10 @@ class SqliteRepository:
             if feed_id is not None:
                 clauses.append("feed_id = ?")
                 params.append(feed_id)
+            elif feed_ids is not None:
+                placeholders = ",".join("?" for _ in feed_ids)
+                clauses.append(f"feed_id IN ({placeholders})")
+                params.extend(feed_ids)
             if only_unextracted:
                 clauses.append("extracted_text IS NULL")
             if only_uncompressed:
@@ -568,6 +600,18 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_saved_articles failed: {exc}") from exc
 
+    def count_saved_articles_by_feed(self) -> dict[int, int]:
+        """Return {feed_id: saved_count} for feeds with at least one saved article."""
+        try:
+            rows = self._conn.execute(
+                "SELECT feed_id, COUNT(*) AS cnt FROM articles "
+                "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked' "
+                "GROUP BY feed_id"
+            ).fetchall()
+            return {int(r["feed_id"]): int(r["cnt"]) for r in rows}
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_saved_articles_by_feed failed: {exc}") from exc
+
     def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
         """Set or clear an article's saved_at timestamp."""
         try:
@@ -609,16 +653,23 @@ class SqliteRepository:
         read_at: datetime,
         *,
         feed_id: int | None = None,
+        feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
     ) -> int:
         """Mark unread articles as read within optional feed and time range."""
         try:
+            if feed_ids is not None and not feed_ids:
+                return 0
             clauses = ["read_at IS NULL", "COALESCE(ignore_reason, '') != 'blocked'"]
             params: list[object] = [read_at.isoformat()]
             if feed_id is not None:
                 clauses.append("feed_id = ?")
                 params.append(feed_id)
+            elif feed_ids is not None:
+                placeholders = ",".join("?" for _ in feed_ids)
+                clauses.append(f"feed_id IN ({placeholders})")
+                params.extend(feed_ids)
             if from_ts is not None:
                 clauses.append("COALESCE(published_at, discovered_at) >= ?")
                 params.append(from_ts.isoformat())
@@ -632,7 +683,12 @@ class SqliteRepository:
             )
             updated = int(cur.rowcount)
             if updated > 0:
-                self._refresh_feed_stats({feed_id} if feed_id is not None else None)
+                if feed_id is not None:
+                    self._refresh_feed_stats({feed_id})
+                elif feed_ids is not None:
+                    self._refresh_feed_stats(set(feed_ids))
+                else:
+                    self._refresh_feed_stats(None)
             return updated
         except sqlite3.Error as exc:
             raise RepositoryError(f"mark_articles_read failed: {exc}") from exc

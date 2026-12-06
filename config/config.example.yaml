@@ -65,6 +65,8 @@ feeds:
     url: "https://feeds.arstechnica.com/arstechnica/index"
     category: "Tech"
     full_content_in_rss: false
+    refresh_interval_minutes: 30
+    processing_mode: "on_demand"
     blocked_regex: ["^Sponsored:", "\\bDeal\\b"]
   - name: "Simon Willison"
     url: "https://simonwillison.net/atom/everything/"

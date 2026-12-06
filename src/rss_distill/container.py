@@ -22,7 +22,7 @@ from rss_distill.adapters.llm_decorators import (
 from rss_distill.adapters.render_jinja import JinjaRenderer
 from rss_distill.adapters.repo_sqlite import SqliteRepository
 from rss_distill.adapters.scheduler import AsyncIntervalScheduler
-from rss_distill.config import AppConfig, ModelProfileConfig
+from rss_distill.config import AppConfig, ModelProfileConfig, min_active_refresh_interval
 from rss_distill.core.compression import (
     MultiStageCompressor,
     PassthroughCompressor,
@@ -277,7 +277,7 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
     scheduler: Scheduler = (
         ovr["scheduler"]
         if "scheduler" in ovr
-        else AsyncIntervalScheduler(config.reader.refresh_interval_minutes, clock)
+        else AsyncIntervalScheduler(min_active_refresh_interval(config), clock)
     )
     return AppContainer(
         config=config,
@@ -302,7 +302,7 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
 def rebuild_for_config(container: AppContainer, new_config: AppConfig) -> AppContainer:
     """Rebuild config-dependent services while preserving stateful repository/clock/http."""
     if isinstance(container.scheduler, AsyncIntervalScheduler):
-        container.scheduler.update_interval(new_config.reader.refresh_interval_minutes)
+        container.scheduler.update_interval(min_active_refresh_interval(new_config))
     return replace(
         container,
         config=new_config,

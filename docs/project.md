@@ -98,7 +98,7 @@ retention:
   max_config_backups: 20
 
 feeds:
-  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech", blocked_regex: ["^Sponsored:", "\\bDeal\\b"], compress_provider: "gemini", compress_model: "gemini-3.5-flash", compress_prompt: null }
+  - { name: "Ars Technica",   url: "https://feeds.arstechnica.com/arstechnica/index", category: "Tech", refresh_interval_minutes: 30, processing_mode: "on_demand", max_age_hours: 48, bootstrap_items: 5, blocked_keywords: ["sponsored"], blocked_regex: ["^Sponsored:", "\\bDeal\\b"], compress_provider: "gemini", compress_model: "gemini-3.5-flash", compress_prompt: null }
   - { name: "Simon Willison", url: "https://simonwillison.net/atom/everything/",      category: "AI & Dev" }
 ```
 

@@ -111,9 +111,13 @@ def test_concurrent_refresh_runs_once_and_healthz_shows_failing_feeds(tmp_path: 
         health = client.get("/healthz").json()
         assert health["status"] == "degraded"
         assert len(health["failing_feeds"]) == 1
-        page = client.get("/processing").text
-        assert "Refresh now" in page
-        assert "1 failing feed(s)" in page
+        assert client.get("/processing").status_code == 404
+        articles_page = client.get("/articles").text
+        assert "Last run:" not in articles_page
+        assert "LLM:" not in articles_page
+        assert ">Processing<" not in articles_page
+        diag_page = client.get("/diagnostics").text
+        assert "connection refused" in diag_page
 
 
 @pytest.mark.enable_socket

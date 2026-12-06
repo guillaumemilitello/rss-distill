@@ -1,20 +1,27 @@
 {% extends "base.html.j2" %}
+{% set has_sidebar = false %}
 {% block title %}Archive — {{ site_title }}{% endblock %}
 {% block content %}
-  <h1>Archive</h1>
-  {% if not issues %}
-    <p class="meta">No issues yet.</p>
-  {% else %}
-    <ul>
-      {% for issue in issues %}
-        <li>
-          {% if issue.opened_at is none %}<strong>●</strong> {% endif %}
-          <a href="/issues/{{ issue.id }}">
-            Issue #{{ issue.id }} — {{ issue.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
-          </a>
-          <span class="meta">({{ issue.story_count }} stories)</span>
-        </li>
-      {% endfor %}
-    </ul>
-  {% endif %}
+  <div class="container-narrow">
+    <h1 style="margin:0 0 1rem; font-size:1.45rem; letter-spacing:-0.02em;">Archive</h1>
+    {% if not issues %}
+      <div class="card">
+        <p class="meta" style="margin:0;">No issues yet.</p>
+      </div>
+    {% else %}
+      <div class="card" style="padding:0.25rem 1rem;">
+        <ul style="list-style:none; margin:0; padding:0;">
+          {% for issue in issues %}
+            <li style="padding:0.75rem 0; border-bottom:1px solid var(--border-subtle); display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+              <a href="/issues/{{ issue.id }}" style="font-weight:650;">
+                {% if issue.opened_at is none %}<span class="unread-dot">●</span>{% endif %}
+                Issue #{{ issue.id }} — <span class="tabular">{{ issue.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+              </a>
+              <span class="badge badge-idle tabular">{{ issue.story_count }} stories</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  </div>
 {% endblock %}

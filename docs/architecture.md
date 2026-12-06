@@ -401,22 +401,25 @@ erDiagram
 | Route | Method | Behaviour |
 | :--- | :--- | :--- |
 | `/` | GET | Redirects (`303`) to `/articles` (Reading view decommissioned). |
-| `/articles` | GET | Articles Explorer with UTC date/time filtering, collapsible feeds, lazy-loaded article details, and on-demand extract/compress actions. |
-| `/api/articles` | GET | JSON list of article headers for a feed and `[from_ts, to_ts]` range (paginated, supports `only_unread`). |
+| `/articles` | GET | Mobile-first Articles Explorer with a responsive collapsible sidebar (burger toggle on desktop/mobile), 3-pane desktop split view / full-screen mobile reader sheet (`#article-reader`), bottom-sheet / inline filter drawer + active filter chips, per-feed Last/planned Next run & errors, segmented reader tabs (`TL;DR`, `Full Article`, `RSS`, `Details`), and automatic on-demand TL;DR generation when an article is opened. |
+| `/api/feeds/refresh` | POST | Triggers an asynchronous forced refresh for all configured feeds and returns initial per-feed status JSON. |
+| `/api/feeds/{id}/refresh` | POST | Triggers an asynchronous forced refresh for a single feed and returns its status JSON. |
+| `/api/feeds/status` | GET | Returns live per-feed refresh state, `last_checked_at`, planned `next_run_at`, error info, filtered unread/total counts, and per-feed saved counts. |
+| `/api/articles` | GET | JSON list of article headers (including plain-text `excerpt` preferring cached TL;DR) for a feed, category group, saved scope (optionally scoped by `feed_id`), or all feeds within `[from_ts, to_ts]` (paginated, supports `only_unread` and `only_saved`). |
 | `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `compressed_text`, `read_at`, `image_url`, `has_image`, etc.). |
 | `/api/articles/{id}/read` | POST | Mark a single article as read (`read: true`) or unread (`read: false`) and return updated unread counters. |
-| `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id` / `[from_ts, to_ts]`). |
+| `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id`, `category`, or `[from_ts, to_ts]`). |
 | `/api/articles/{id}/extract` | POST | On-demand single-article text extraction and lead image caching. |
 | `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
 | `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |
 | `/issues/{id}` | GET | Issue page. Sets `opened_at` if it is null. |
-| `/refresh` | POST | Starts a background run if none is running. Redirects with `303`. |
+| `/refresh` | POST | Starts a background forced run if none is running. Redirects with `303`. |
 | `/healthz` | GET | JSON: last run, failing feeds, active provider/model. |
 
-- **Header**: last/next run, "Refresh now" (disabled while a run is in progress), failing feeds in `<details>`, active `provider:model`.
-- **Constraints**: zero JS frameworks (minimal dependency-free vanilla JS only for `/articles` lazy loading), embedded CSS, dark mode, `72ch`. Autoescape on; lazy-loaded DOM uses safe `textContent`. LLM/feed text is never marked `|safe`.
+- **Navigation & Shell**: Responsive top navigation (`Articles` + unread badge, `Settings`, `Diagnostics`, plus Light/Dark theme toggle) on tablet/desktop and fixed bottom navigation (`Articles`, `Saved`, `Settings`, `Diagnostics`) on mobile. Run status, planned next run, failing feed errors, and refresh controls live per-feed on `/articles`, while LLM provider/model details live inside each article's **Details** tab.
+- **Constraints**: zero JS frameworks (minimal dependency-free vanilla JS only for `/articles` lazy loading & reader shell), embedded CSS via Jinja partials, Light/Dark themes, `66ch` editorial prose. Autoescape on; lazy-loaded DOM uses safe `textContent`. LLM/feed text is never marked `|safe`.
 - **Security**: binds `127.0.0.1`. A non-loopback bind requires `RSS_DISTILL_TOKEN`.
 - **Scheduler**: the `Scheduler` port is started in the FastAPI lifespan. On startup, a run happens if the last successful run is older than the interval. Runs execute in a thread behind a lock. A stale `running` row is marked `failed` on startup. uvicorn runs with 1 worker.
 

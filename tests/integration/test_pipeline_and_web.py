@@ -112,7 +112,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
 
     articles_resp = client.get("/articles")
     assert articles_resp.status_code == 200
-    assert "Articles Explorer" in articles_resp.text
+    assert "All Articles" in articles_resp.text
     assert "Good" in articles_resp.text
 
     for preset in ("today", "24h", "7d", "all"):
@@ -146,12 +146,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     assert img_resp.headers["x-content-type-options"] == "nosniff"
     assert img_resp.content == png_bytes
 
-    proc_resp = client.post(
-        "/processing/run/extract",
-        data={"from_ts": "2026-01-01T00:00", "to_ts": "2026-12-31T23:59"},
-        follow_redirects=False,
-    )
-    assert proc_resp.status_code == 303
+    assert client.get("/processing").status_code == 404
 
     soup = BeautifulSoup(articles_resp.text, "html.parser")
     assert soup.find("h1") is not None
@@ -437,13 +432,79 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
 
 
 @pytest.mark.enable_socket  # FastAPI TestClient uses asyncio socketpair on Windows
-def test_processing_page_runs_all_vertical_steps(tmp_path: Path) -> None:
-    cfg = AppConfig(server=ServerConfig(db_path=str(tmp_path / "proc.db")))
-    container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
-    client = TestClient(create_app(container))
+def test_per_feed_settings_and_refresh_api(tmp_path: Path) -> None:
+    import time
 
-    assert client.get("/processing").status_code == 200
-    for step in ("fetch", "extract", "dedupe", "compress", "run-once"):
-        resp = client.post(f"/processing/run/{step}", follow_redirects=False)
-        assert resp.status_code == 303
-    assert "Pipeline Processing" in client.get("/processing").text
+    feed_url = "https://example.com/feed.xml"
+    cfg_path = tmp_path / "config.yaml"
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "per_feed.db")),
+        feeds=[FeedConfig(name="Feed One", url=feed_url, category="Tech")],
+    )
+    http = FakeHttpClient(
+        responses={
+            feed_url: HttpResponse(
+                status_code=200,
+                body=(
+                    b'<?xml version="1.0"?><rss version="2.0"><channel><title>F1</title>'
+                    b"<item><title>Story 1</title><link>https://example.com/s1</link>"
+                    b"<guid>s1</guid><description>Desc</description></item></channel></rss>"
+                ),
+                headers={},
+                final_url=feed_url,
+            )
+        }
+    )
+    container = build_app(
+        cfg, overrides={"clock": FixedClock(), "http": http, "scheduler": ManualScheduler()}
+    )
+    with TestClient(create_app(container, config_path=cfg_path)) as client:
+        assert client.get("/processing").status_code == 404
+        assert client.post("/processing/run/fetch").status_code == 404
+
+        # Update per-feed settings via /settings/feeds/update
+        upd = client.post(
+            "/settings/feeds/update",
+            data={
+                "original_url": feed_url,
+                "name": "Feed One",
+                "category": "Tech",
+                "refresh_interval_minutes": "15",
+                "processing_mode": "extract",
+                "max_age_hours": "12",
+                "bootstrap_items": "5",
+                "blocked_keywords": "sponsor\npromo",
+                "blocked_regex": "",
+            },
+            follow_redirects=False,
+        )
+        assert upd.status_code == 303
+        reloaded = load_config(cfg_path)
+        assert reloaded.feeds[0].refresh_interval_minutes == 15
+        assert reloaded.feeds[0].processing_mode == "extract"
+        assert reloaded.feeds[0].max_age_hours == 12
+        assert reloaded.feeds[0].bootstrap_items == 5
+        assert reloaded.feeds[0].blocked_keywords == ["sponsor", "promo"]
+
+        # Trigger async refresh for all feeds and poll status
+        ref_resp = client.post("/api/feeds/refresh")
+        assert ref_resp.status_code == 200
+        for _ in range(40):
+            status_resp = client.get("/api/feeds/status").json()
+            if not status_resp["any_refreshing"] and status_resp["feeds"][0]["last_checked_at"]:
+                break
+            time.sleep(0.05)
+
+        status_resp = client.get("/api/feeds/status").json()
+        assert status_resp["any_refreshing"] is False
+        feed_st = status_resp["feeds"][0]
+        assert feed_st["refresh_interval_minutes"] == 15
+        assert feed_st["processing_mode"] == "extract"
+        assert feed_st["last_checked_at"] is not None
+        assert feed_st["next_run_at"] is not None
+        assert feed_st["unread_count"] == 1
+
+        # Single feed refresh endpoint
+        single_resp = client.post(f"/api/feeds/{feed_st['id']}/refresh")
+        assert single_resp.status_code == 200
+        assert client.post("/api/feeds/999999/refresh").status_code == 404

@@ -3,10 +3,122 @@
 {% set active_tab = "settings" %}
 {% block title %}Settings — {{ site_title }}{% endblock %}
 
+{% block head %}
+  <style>
+    .settings-pills {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      overflow-x: auto;
+      padding: 0.15rem 0 0.85rem;
+      margin-bottom: 0.35rem;
+      -webkit-overflow-scrolling: touch;
+    }
+    @media (min-width: 768px) {
+      .settings-pills { display: none; }
+    }
+    .settings-pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 0.3rem 0.85rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg-2);
+      font-size: 0.84rem;
+      font-weight: 600;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .settings-pill:hover { text-decoration: none; border-color: var(--accent-border); }
+    .settings-pill.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .settings-page-title {
+      margin: 0 0 0.2rem;
+      font-size: 1.35rem;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+    }
+    .feed-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.95rem 1.05rem;
+      margin-bottom: 0.75rem;
+      box-shadow: var(--shadow-sm);
+    }
+    .feed-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+    .feed-card-title {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--fg);
+    }
+    .feed-card-url {
+      font-size: 0.8rem;
+      color: var(--muted);
+      word-break: break-all;
+      margin-top: 0.15rem;
+    }
+    .feed-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.55rem;
+    }
+    .feed-edit-details {
+      margin-top: 0.75rem;
+      padding-top: 0.7rem;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .feed-edit-summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 650;
+      color: var(--accent);
+      list-style: none;
+      user-select: none;
+    }
+    .feed-edit-summary::-webkit-details-marker { display: none; }
+    .sub-disclosure {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.65rem 0.85rem;
+      background: var(--bg);
+      margin-bottom: 0.9rem;
+    }
+    .sub-disclosure summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 650;
+      color: var(--accent);
+      user-select: none;
+    }
+    .backup-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding: 0.7rem 0;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .backup-row:last-child { border-bottom: none; }
+  </style>
+{% endblock %}
+
 {% block sidebar %}
   <div class="sidebar-header">
     <span>Settings</span>
-    <label for="drawer-toggle" style="cursor:pointer;">✕</label>
+    <label for="drawer-toggle" class="sidebar-close-btn" aria-label="Close sidebar">✕</label>
   </div>
   <ul class="sidebar-list">
     {% for sec in sections %}
@@ -27,6 +139,20 @@
 
 {% block content %}
   <div class="container-wide">
+    <nav class="settings-pills" aria-label="Settings sections">
+      {% for sec in sections %}
+        <a href="/settings?section={{ sec.id }}" class="settings-pill {% if section == sec.id %}active{% endif %}">
+          {% if sec.id == "feeds" %}
+            Feeds ({{ config.feeds|length }})
+          {% elif sec.id == "backups" %}
+            Backups ({{ backups|length }})
+          {% else %}
+            {{ sec.nav_label }}
+          {% endif %}
+        </a>
+      {% endfor %}
+    </nav>
+
     {% if read_only %}
       <div class="banner banner-err">Config file is mounted read-only; settings cannot be saved from the UI.</div>
     {% endif %}
@@ -39,129 +165,222 @@
 
     {% if section == "feeds" %}
       <section class="card">
-        <h1 style="margin-top:0;">Feeds ({{ config.feeds|length }})</h1>
-        {% if config.feeds %}
-          <ul style="list-style:none; padding:0; margin:0 0 1.25rem;">
-            {% for feed in config.feeds %}
-              <li style="padding: 0.75rem 0; border-bottom: 1px solid var(--border);">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-                  <div>
-                    <strong>{{ feed.name }}</strong> <span class="badge badge-idle">{{ feed.category }}</span>
-                    {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
-                    {% if feed.compress_provider or feed.compress_model %}
-                      <span class="badge badge-pending">{{ feed.compress_provider or "default" }}/{{ feed.compress_model or "default" }}</span>
-                    {% endif %}
-                    {% if feed.compress_prompt %}
-                      <span class="badge badge-running">Custom prompt</span>
-                    {% endif %}
-                    {% if feed.blocked_regex %}
-                      <span class="badge badge-warning">{{ feed.blocked_regex|length }} title filter(s)</span>
-                    {% endif %}
-                    <div class="meta">{{ feed.url }}</div>
-                  </div>
-                  <form method="post" action="/settings/feeds/delete" style="margin:0;">
-                    <input type="hidden" name="url" value="{{ feed.url }}">
-                    <button type="submit" {% if read_only %}disabled{% endif %}>Remove</button>
-                  </form>
-                </div>
-                <details style="margin-top:0.45rem;">
-                  <summary class="meta" style="cursor:pointer; font-weight:600;">Edit feed &amp; LLM settings</summary>
-                  <form method="post" action="/settings/feeds/update" style="margin-top:0.55rem;">
-                    <input type="hidden" name="original_url" value="{{ feed.url }}">
-                    <div class="form-grid">
-                      <div class="field"><label>Name <input type="text" name="name" value="{{ feed.name }}" required></label></div>
-                      <div class="field"><label>Category <input type="text" name="category" value="{{ feed.category }}"></label></div>
-                      <div class="field">
-                        <label>Compress Provider
-                          <select name="compress_provider">
-                            <option value="" {% if not feed.compress_provider %}selected{% endif %}>Default (global)</option>
-                            <option value="gemini" {% if feed.compress_provider == "gemini" %}selected{% endif %}>gemini</option>
-                            <option value="fake" {% if feed.compress_provider == "fake" %}selected{% endif %}>fake</option>
-                          </select>
-                        </label>
-                      </div>
-                      <div class="field"><label>Compress Model <input type="text" name="compress_model" value="{{ feed.compress_model or '' }}" placeholder="e.g. gemini-3.5-flash"></label></div>
-                    </div>
-                    <div class="field">
-                      <label>Custom Compress Prompt (optional)
-                        <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt">{{ feed.compress_prompt or '' }}</textarea>
-                      </label>
-                    </div>
-                    <div class="field">
-                      <label>Title Blocking Regex (one per line, case-insensitive)
-                        <textarea name="blocked_regex" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b">{{ feed.blocked_regex | join('\n') }}</textarea>
-                      </label>
-                    </div>
-                    <div class="field">
-                      <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
-                        <input type="checkbox" name="full_content_in_rss" value="1" {% if feed.full_content_in_rss %}checked{% endif %} style="width:auto;">
-                        Full article already in RSS (skip website fetch)
-                      </label>
-                    </div>
-                    <button type="submit" {% if read_only %}disabled{% endif %}>Save Feed</button>
-                  </form>
-                </details>
-              </li>
-            {% endfor %}
-          </ul>
-        {% else %}
-          <p class="meta">No feeds configured.</p>
-        {% endif %}
-
-        <h2>Add Feed</h2>
+        <h1 class="settings-page-title">Add Feed</h1>
+        <p class="meta" style="margin:0 0 1rem;">Subscribe to an RSS or Atom feed with optional per-feed schedule, filter, or LLM overrides.</p>
         <form method="post" action="/settings/feeds/add">
+          <div class="field"><label>RSS / Atom URL <input type="url" name="url" placeholder="https://example.com/feed.xml" required></label></div>
           <div class="form-grid">
-            <div class="field"><label>Name <input type="text" name="name" required></label></div>
+            <div class="field"><label>Name <input type="text" name="name" placeholder="Site Name" required></label></div>
             <div class="field"><label>Category <input type="text" name="category" value="General"></label></div>
+          </div>
+
+          <details class="sub-disclosure">
+            <summary>Schedule, Filters &amp; LLM Overrides (optional)</summary>
+            <div class="form-grid" style="margin-top:0.85rem;">
+              <div class="field">
+                <label>Refresh Frequency (minutes, 0 = manual)
+                  <input type="number" name="refresh_interval_minutes" min="0" placeholder="Default ({{ config.reader.refresh_interval_minutes }}m)">
+                </label>
+              </div>
+              <div class="field">
+                <label>Processing Mode
+                  <select name="processing_mode">
+                    <option value="">Default ({{ 'on_demand' if config.reader.on_demand_processing else 'compress' }})</option>
+                    <option value="on_demand">on_demand (fetch only)</option>
+                    <option value="extract">extract (fetch + extract)</option>
+                    <option value="compress">compress (fetch + extract + compress)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field">
+                <label>Max Article Age (hours)
+                  <input type="number" name="max_age_hours" min="1" placeholder="Default ({{ config.reader.max_age_hours }}h)">
+                </label>
+              </div>
+              <div class="field">
+                <label>Bootstrap Items
+                  <input type="number" name="bootstrap_items" min="1" placeholder="Default ({{ config.reader.bootstrap_items_per_feed }})">
+                </label>
+              </div>
+              <div class="field">
+                <label>Compress Provider
+                  <select name="compress_provider">
+                    <option value="">Default (global)</option>
+                    <option value="gemini">gemini</option>
+                    <option value="fake">fake</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field"><label>Compress Model <input type="text" name="compress_model" placeholder="e.g. gemini-3.5-flash"></label></div>
+            </div>
             <div class="field">
-              <label>Compress Provider
-                <select name="compress_provider">
-                  <option value="">Default (global)</option>
-                  <option value="gemini">gemini</option>
-                  <option value="fake">fake</option>
-                </select>
+              <label>Custom Compress Prompt (optional)
+                <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt"></textarea>
               </label>
             </div>
-            <div class="field"><label>Compress Model <input type="text" name="compress_model" placeholder="e.g. gemini-3.5-flash"></label></div>
-          </div>
-          <div class="field"><label>RSS/Atom URL <input type="url" name="url" required></label></div>
-          <div class="field">
-            <label>Custom Compress Prompt (optional)
-              <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt"></textarea>
+            <div class="form-grid">
+              <div class="field">
+                <label>Blocked Keywords (one per line, case-insensitive)
+                  <textarea name="blocked_keywords" class="mono-input" rows="2" placeholder="sponsored&#10;promo code"></textarea>
+                </label>
+              </div>
+              <div class="field">
+                <label>Title Blocking Regex (one per line, case-insensitive)
+                  <textarea name="blocked_regex" class="mono-input" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b"></textarea>
+                </label>
+              </div>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" name="full_content_in_rss" value="1">
+              <span>Full article already in RSS (skip website fetch)</span>
             </label>
-          </div>
-          <div class="field">
-            <label>Title Blocking Regex (one per line, case-insensitive)
-              <textarea name="blocked_regex" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b"></textarea>
-            </label>
-          </div>
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
-              <input type="checkbox" name="full_content_in_rss" value="1" style="width:auto;">
-              Full article already in RSS (skip website fetch)
-            </label>
-          </div>
+          </details>
+
           <button type="submit" class="btn-primary" {% if read_only %}disabled{% endif %}>Add Feed</button>
         </form>
       </section>
 
+      <div style="display:flex; align-items:center; justify-content:space-between; margin:1.15rem 0 0.65rem;">
+        <h2 style="margin:0; font-size:1.05rem;">Configured Feeds ({{ config.feeds|length }})</h2>
+      </div>
+
+      {% if config.feeds %}
+        {% for feed in config.feeds %}
+          <article class="feed-card">
+            <div class="feed-card-top">
+              <div style="min-width:0;">
+                <div class="feed-card-title">{{ feed.name }}</div>
+                <div class="feed-card-url">{{ feed.url }}</div>
+              </div>
+              <form method="post" action="/settings/feeds/delete" style="margin:0; flex-shrink:0;">
+                <input type="hidden" name="url" value="{{ feed.url }}">
+                <button type="submit" class="btn-sm btn-danger" {% if read_only %}disabled{% endif %}>Remove</button>
+              </form>
+            </div>
+
+            <div class="feed-badges">
+              <span class="badge badge-idle">{{ feed.category }}</span>
+              {% set eff_interval = feed.refresh_interval_minutes if feed.refresh_interval_minutes is not none else config.reader.refresh_interval_minutes %}
+              {% if eff_interval == 0 %}
+                <span class="badge badge-warning">Manual refresh</span>
+              {% elif feed.refresh_interval_minutes is not none %}
+                <span class="badge badge-new">Every {{ eff_interval }}m</span>
+              {% else %}
+                <span class="badge badge-idle">Every {{ eff_interval }}m (default)</span>
+              {% endif %}
+              {% if feed.processing_mode %}
+                <span class="badge badge-done">{{ feed.processing_mode }}</span>
+              {% endif %}
+              {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
+              {% if feed.compress_provider or feed.compress_model %}
+                <span class="badge badge-pending">{{ feed.compress_provider or "default" }}/{{ feed.compress_model or "default" }}</span>
+              {% endif %}
+              {% if feed.compress_prompt %}
+                <span class="badge badge-running">Custom prompt</span>
+              {% endif %}
+              {% if feed.blocked_regex %}
+                <span class="badge badge-warning">{{ feed.blocked_regex|length }} title filter(s)</span>
+              {% endif %}
+              {% if feed.blocked_keywords %}
+                <span class="badge badge-warning">{{ feed.blocked_keywords|length }} keyword(s)</span>
+              {% endif %}
+            </div>
+
+            <details class="feed-edit-details">
+              <summary class="feed-edit-summary">Edit feed &amp; LLM settings</summary>
+              <form method="post" action="/settings/feeds/update" style="margin-top:0.85rem;">
+                <input type="hidden" name="original_url" value="{{ feed.url }}">
+                <div class="form-grid">
+                  <div class="field"><label>Name <input type="text" name="name" value="{{ feed.name }}" required></label></div>
+                  <div class="field"><label>Category <input type="text" name="category" value="{{ feed.category }}"></label></div>
+                  <div class="field">
+                    <label>Refresh Frequency (minutes, 0 = manual)
+                      <input type="number" name="refresh_interval_minutes" min="0" value="{{ feed.refresh_interval_minutes if feed.refresh_interval_minutes is not none else '' }}" placeholder="Default ({{ config.reader.refresh_interval_minutes }}m)">
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Processing Mode
+                      <select name="processing_mode">
+                        <option value="" {% if not feed.processing_mode %}selected{% endif %}>Default ({{ 'on_demand' if config.reader.on_demand_processing else 'compress' }})</option>
+                        <option value="on_demand" {% if feed.processing_mode == "on_demand" %}selected{% endif %}>on_demand (fetch only)</option>
+                        <option value="extract" {% if feed.processing_mode == "extract" %}selected{% endif %}>extract (fetch + extract)</option>
+                        <option value="compress" {% if feed.processing_mode == "compress" %}selected{% endif %}>compress (fetch + extract + compress)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Max Article Age (hours)
+                      <input type="number" name="max_age_hours" min="1" value="{{ feed.max_age_hours if feed.max_age_hours is not none else '' }}" placeholder="Default ({{ config.reader.max_age_hours }}h)">
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Bootstrap Items
+                      <input type="number" name="bootstrap_items" min="1" value="{{ feed.bootstrap_items if feed.bootstrap_items is not none else '' }}" placeholder="Default ({{ config.reader.bootstrap_items_per_feed }})">
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Compress Provider
+                      <select name="compress_provider">
+                        <option value="" {% if not feed.compress_provider %}selected{% endif %}>Default (global)</option>
+                        <option value="gemini" {% if feed.compress_provider == "gemini" %}selected{% endif %}>gemini</option>
+                        <option value="fake" {% if feed.compress_provider == "fake" %}selected{% endif %}>fake</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="field"><label>Compress Model <input type="text" name="compress_model" value="{{ feed.compress_model or '' }}" placeholder="e.g. gemini-3.5-flash"></label></div>
+                </div>
+                <div class="field">
+                  <label>Custom Compress Prompt (optional)
+                    <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt">{{ feed.compress_prompt or '' }}</textarea>
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Blocked Keywords (one per line, case-insensitive)
+                      <textarea name="blocked_keywords" class="mono-input" rows="2" placeholder="sponsored&#10;promo code">{{ feed.blocked_keywords | join('\n') }}</textarea>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Title Blocking Regex (one per line, case-insensitive)
+                      <textarea name="blocked_regex" class="mono-input" rows="2" placeholder="^Sponsored:&#10;\bDaily Deal\b">{{ feed.blocked_regex | join('\n') }}</textarea>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="checkbox-row">
+                    <input type="checkbox" name="full_content_in_rss" value="1" {% if feed.full_content_in_rss %}checked{% endif %}>
+                    <span>Full article already in RSS (skip website fetch)</span>
+                  </label>
+                </div>
+                <button type="submit" class="btn-primary" {% if read_only %}disabled{% endif %}>Save Feed</button>
+              </form>
+            </details>
+          </article>
+        {% endfor %}
+      {% else %}
+        <div class="card">
+          <p class="meta" style="margin:0;">No feeds configured yet. Add one above to get started.</p>
+        </div>
+      {% endif %}
+
     {% elif section == "backups" %}
       <section class="card">
-        <h1 style="margin-top:0;">Config Backups</h1>
+        <h1 class="settings-page-title">Config Backups</h1>
+        <p class="meta" style="margin:0 0 1rem;">A timestamped backup is saved to <code>config/history/</code> on every settings change.</p>
         {% if backups %}
-          <ul style="list-style:none; padding:0; margin:0;">
+          <div>
             {% for b in backups %}
-              <li style="padding:0.55rem 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
-                <code>{{ b }}</code>
+              <div class="backup-row">
+                <code style="font-size:0.84rem;">{{ b }}</code>
                 <form method="post" action="/settings/backups/restore" style="margin:0;">
                   <input type="hidden" name="filename" value="{{ b }}">
-                  <button type="submit" {% if read_only %}disabled{% endif %}>Restore</button>
+                  <button type="submit" class="btn-sm" {% if read_only %}disabled{% endif %}>Restore</button>
                 </form>
-              </li>
+              </div>
             {% endfor %}
-          </ul>
+          </div>
         {% else %}
-          <p class="meta">No backups yet. A timestamped backup is saved to <code>config/history/</code> on every settings change.</p>
+          <p class="meta" style="margin:0;">No backups yet.</p>
         {% endif %}
       </section>
 
@@ -169,8 +388,8 @@
       {% for sec in sections %}
         {% if sec.id == section and sec.kind == "fields" %}
           <section class="card">
-            <h1 style="margin-top:0;">{{ sec.title }}</h1>
-            <form method="post" action="/settings/update">
+            <h1 class="settings-page-title">{{ sec.title }}</h1>
+            <form method="post" action="/settings/update" style="margin-top:1rem;">
               <input type="hidden" name="section" value="{{ sec.id }}">
               <div class="form-grid">
                 {% for f in sec.fields %}
@@ -202,15 +421,15 @@
                 {% set cur_val = get_config_value(config, f.config_path) %}
                 {% if f.kind == "checkbox" %}
                   <div class="field">
-                    <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500;">
-                      <input type="checkbox" name="{{ f.name }}" value="1" {% if cur_val %}checked{% endif %} style="width:auto;">
-                      {{ f.label }}
+                    <label class="checkbox-row">
+                      <input type="checkbox" name="{{ f.name }}" value="1" {% if cur_val %}checked{% endif %}>
+                      <span>{{ f.label }}</span>
                     </label>
                   </div>
                 {% elif f.kind == "lines" %}
                   <div class="field">
                     <label>{{ f.label }}
-                      <textarea name="{{ f.name }}" rows="{{ f.rows }}">{{ cur_val | join("\n") }}</textarea>
+                      <textarea name="{{ f.name }}" class="mono-input" rows="{{ f.rows }}">{{ cur_val | join("\n") }}</textarea>
                     </label>
                   </div>
                 {% elif f.kind == "textarea" %}

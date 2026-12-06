@@ -14,7 +14,6 @@ from rss_distill.domain import (
     Issue,
     IssueView,
     SettingSection,
-    StageStat,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, get_config_value
 
@@ -66,9 +65,51 @@ class JinjaRenderer:
     ) -> str:
         """Render the lazy-loaded Articles explorer page."""
         template = self._env.get_template("articles.html.j2")
+        grouped: dict[str, list[object]] = {}
+        for fs in view.feed_summaries:
+            grouped.setdefault(fs.feed.category, []).append(fs)
+        feed_groups = [
+            {
+                "category": cat,
+                "feeds": items,
+                "unread_count": sum(getattr(i, "unread_count", 0) for i in items),
+                "article_count": sum(getattr(i, "article_count", 0) for i in items),
+            }
+            for cat, items in grouped.items()
+        ]
+        saved_feeds = [
+            {"feed": feed, "count": view.saved_counts_by_feed[fid]}
+            for fid, feed in sorted(view.feeds_by_id.items(), key=lambda kv: kv[1].name.lower())
+            if view.saved_counts_by_feed.get(fid, 0) > 0
+        ]
+        feeds_meta = {
+            str(fs.feed.id): {
+                "id": fs.feed.id,
+                "name": fs.feed.name,
+                "category": fs.feed.category,
+                "article_count": fs.article_count,
+                "unread_count": fs.unread_count,
+                "saved_count": view.saved_counts_by_feed.get(fs.feed.id, 0),
+                "last_checked_at": (
+                    fs.feed.last_checked_at.isoformat() if fs.feed.last_checked_at else None
+                ),
+                "next_run_at": fs.next_run_at.isoformat() if fs.next_run_at else None,
+                "refresh_interval_minutes": fs.refresh_interval_minutes,
+                "refreshing": fs.refreshing,
+                "consecutive_failures": fs.feed.consecutive_failures,
+                "last_error": fs.feed.last_error,
+            }
+            for fs in view.feed_summaries
+        }
         return template.render(
             site_title=self._title,
             feed_summaries=view.feed_summaries,
+            feed_groups=feed_groups,
+            saved_feeds=saved_feeds,
+            feeds_meta=feeds_meta,
+            view_mode=view.view_mode,
+            selected_category=view.selected_category,
+            selected_feed_id=view.feed_id,
             from_ts=view.from_ts,
             to_ts=view.to_ts,
             preset=view.preset,
@@ -79,26 +120,7 @@ class JinjaRenderer:
             read_since=view.read_since,
             total_unread_count=view.total_unread_count,
             saved_count=view.saved_count,
-            header_status=header_status,
-        )
-
-    def render_processing(
-        self,
-        stages: list[StageStat],
-        *,
-        message: str | None = None,
-        latest_issue_id: int | None = None,
-        is_running: bool = False,
-        header_status: HeaderStatus | None = None,
-    ) -> str:
-        """Render the vertical Processing pipeline page."""
-        template = self._env.get_template("processing.html.j2")
-        return template.render(
-            site_title=self._title,
-            stages=stages,
-            message=message,
-            latest_issue_id=latest_issue_id,
-            is_running=is_running,
+            saved_counts_by_feed=view.saved_counts_by_feed,
             header_status=header_status,
         )
 

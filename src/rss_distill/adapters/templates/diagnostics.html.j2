@@ -3,14 +3,66 @@
 {% set active_tab = "diagnostics" %}
 {% block title %}Diagnostics — {{ site_title }}{% endblock %}
 
+{% block head %}
+  <style>
+    .diag-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .diag-title {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+    }
+    .log-stream {
+      max-height: 340px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.7rem;
+    }
+    .log-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.35rem;
+      padding: 0.3rem 0;
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-wrap: anywhere;
+    }
+    .log-line:last-child { border-bottom: none; }
+    .diag-disclosure summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 1rem;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      user-select: none;
+    }
+    .diag-disclosure summary::-webkit-details-marker { display: none; }
+  </style>
+{% endblock %}
+
 {% block content %}
   <div class="container-wide">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+    <div class="diag-header">
       <div>
-        <h1 style="margin:0;">NAS Diagnostics</h1>
+        <h1 class="diag-title">NAS Diagnostics</h1>
         <p class="meta" style="margin:0.2rem 0 0;">Live logs, storage retention, run history, and article filter audit.</p>
       </div>
-      <a href="/diagnostics/logs.txt?level={{ level_filter }}&q={{ query }}" class="btn">Download Logs (.txt)</a>
+      <a href="/diagnostics/logs.txt?level={{ level_filter }}&q={{ query }}" class="btn btn-sm">Download Logs (.txt)</a>
     </div>
 
     <div class="metrics-grid">
@@ -24,7 +76,7 @@
       </div>
       <div class="metric-box">
         <div class="metric-label">Articles</div>
-        <div class="metric-value">{{ view.article_counts.delivered }} del / {{ view.article_counts.pending }} pend / {{ view.article_counts.ignored }} ign</div>
+        <div class="metric-value" style="font-size:0.95rem;">{{ view.article_counts.delivered }} del · {{ view.article_counts.pending }} pend · {{ view.article_counts.ignored }} ign</div>
       </div>
       <div class="metric-box">
         <div class="metric-label">Log Level</div>
@@ -33,23 +85,23 @@
     </div>
 
     <section class="card">
-      <h2 style="margin-top:0;">Live Ring-Buffer Logs ({{ view.logs|length }})</h2>
-      <form method="get" action="/diagnostics" class="inline-actions" style="margin-bottom:0.75rem;">
-        <select name="level" style="width:auto; min-width:120px;">
+      <h2 style="margin:0 0 0.75rem; font-size:1.05rem;">Live Ring-Buffer Logs ({{ view.logs|length }})</h2>
+      <form method="get" action="/diagnostics" class="inline-actions" style="margin:0 0 0.85rem;">
+        <select name="level" style="width:auto; min-width:110px;">
           {% for lvl in ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"] %}
             <option value="{{ lvl }}" {% if level_filter == lvl %}selected{% endif %}>{{ lvl }}</option>
           {% endfor %}
         </select>
-        <input type="text" name="q" value="{{ query }}" placeholder="Filter logs..." style="flex:1; min-width:160px;">
+        <input type="text" name="q" value="{{ query }}" placeholder="Filter logs…" style="flex:1; min-width:160px;">
         <button type="submit" class="btn-primary">Filter</button>
       </form>
-      <div style="max-height:320px; overflow:auto; font-family:monospace; font-size:0.8rem; background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:0.6rem;">
+      <div class="log-stream">
         {% if view.logs %}
           {% for log in view.logs %}
-            <div style="padding:0.15rem 0; border-bottom:1px solid var(--border);">
-              <span class="meta">{{ log.timestamp }}</span>
+            <div class="log-line">
+              <span class="meta tabular">{{ log.timestamp }}</span>
               <span class="badge {% if log.level == 'ERROR' %}badge-error{% elif log.level == 'WARNING' %}badge-warning{% else %}badge-idle{% endif %}">{{ log.level }}</span>
-              <span>{{ log.logger }}:</span>
+              <span style="font-weight:600;">{{ log.logger }}:</span>
               <span>{{ log.message }}</span>
             </div>
           {% endfor %}
@@ -59,25 +111,28 @@
       </div>
     </section>
 
-    <details class="card" open>
-      <summary style="cursor:pointer; font-weight:700; font-size:1.05rem;">Recent Runs ({{ view.runs|length }})</summary>
-      <div style="overflow-x:auto; margin-top:0.75rem;">
-        <table style="width:100%; border-collapse:collapse; font-size:0.86rem;">
+    <details class="card diag-disclosure" open>
+      <summary>
+        <span>Recent Runs ({{ view.runs|length }})</span>
+        <span class="meta" style="font-weight:500;">▾</span>
+      </summary>
+      <div style="margin-top:0.85rem;">
+        <table class="data-table">
           <thead>
-            <tr style="text-align:left; border-bottom:1px solid var(--border);">
-              <th style="padding:0.4rem;">ID</th><th>Trigger</th><th>Status</th><th>Feeds</th><th>New</th><th>Tokens</th><th>Error</th>
+            <tr>
+              <th>ID</th><th>Trigger</th><th>Status</th><th>Feeds</th><th>New</th><th>Tokens</th><th>Error</th>
             </tr>
           </thead>
           <tbody>
             {% for r in view.runs %}
-              <tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:0.4rem;">#{{ r.id }}</td>
-                <td>{{ r.trigger }}</td>
-                <td><span class="badge {% if r.status == 'ok' %}badge-done{% elif r.status == 'partial' %}badge-warning{% elif r.status == 'failed' %}badge-error{% else %}badge-running{% endif %}">{{ r.status }}</span></td>
-                <td>{{ r.feeds_ok }} / {{ r.feeds_failed }}</td>
-                <td>{{ r.new_articles }}</td>
-                <td>{{ r.llm_input_tokens }}</td>
-                <td class="meta">{{ r.error or "" }}</td>
+              <tr>
+                <td data-label="ID" class="tabular">#{{ r.id }}</td>
+                <td data-label="Trigger">{{ r.trigger }}</td>
+                <td data-label="Status"><span class="badge {% if r.status == 'ok' %}badge-done{% elif r.status == 'partial' %}badge-warning{% elif r.status == 'failed' %}badge-error{% else %}badge-running{% endif %}">{{ r.status }}</span></td>
+                <td data-label="Feeds (OK / Fail)" class="tabular">{{ r.feeds_ok }} / {{ r.feeds_failed }}</td>
+                <td data-label="New" class="tabular">{{ r.new_articles }}</td>
+                <td data-label="Tokens" class="tabular">{{ r.llm_input_tokens }}</td>
+                <td data-label="Error" class="meta">{{ r.error or "—" }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -85,23 +140,28 @@
       </div>
     </details>
 
-    <details class="card" open>
-      <summary style="cursor:pointer; font-weight:700; font-size:1.05rem;">Feed Statistics ({{ view.feeds|length }})</summary>
-      <div style="overflow-x:auto; margin-top:0.75rem;">
-        <table style="width:100%; border-collapse:collapse; font-size:0.86rem;">
+    <details class="card diag-disclosure" open>
+      <summary>
+        <span>Feed Statistics ({{ view.feeds|length }})</span>
+        <span class="meta" style="font-weight:500;">▾</span>
+      </summary>
+      <div style="margin-top:0.85rem;">
+        <table class="data-table">
           <thead>
-            <tr style="text-align:left; border-bottom:1px solid var(--border);">
-              <th style="padding:0.4rem;">Feed</th><th>Total</th><th>Read / Unread</th><th>Extracted / Unextracted</th><th>Compressed / Uncompressed</th>
+            <tr>
+              <th>Feed</th><th>Total</th><th>Read / Unread</th><th>Extracted / Unextracted</th><th>Compressed / Uncompressed</th><th>Last Checked</th><th>Errors</th>
             </tr>
           </thead>
           <tbody>
             {% for f in view.feeds %}
-              <tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:0.4rem;">{{ f.name }}</td>
-                <td>{{ f.article_count }}</td>
-                <td>{{ f.read_count }} / {{ f.unread_count }}</td>
-                <td>{{ f.extracted_count }} / {{ f.unextracted_count }}</td>
-                <td>{{ f.compressed_count }} / {{ f.uncompressed_count }}</td>
+              <tr>
+                <td data-label="Feed" style="font-weight:600;">{{ f.name }}</td>
+                <td data-label="Total" class="tabular">{{ f.article_count }}</td>
+                <td data-label="Read / Unread" class="tabular">{{ f.read_count }} / {{ f.unread_count }}</td>
+                <td data-label="Extracted / Unextracted" class="tabular">{{ f.extracted_count }} / {{ f.unextracted_count }}</td>
+                <td data-label="Compressed / Uncompressed" class="tabular">{{ f.compressed_count }} / {{ f.uncompressed_count }}</td>
+                <td data-label="Last Checked" class="meta tabular">{{ f.last_checked_at.strftime("%Y-%m-%d %H:%M UTC") if f.last_checked_at else "never" }}</td>
+                <td data-label="Status" class="meta">{% if f.consecutive_failures > 0 %}<span class="badge badge-error">{{ f.consecutive_failures }}x</span> {{ f.last_error or "error" }}{% else %}<span class="badge badge-done">ok</span>{% endif %}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -109,24 +169,27 @@
       </div>
     </details>
 
-    <details class="card">
-      <summary style="cursor:pointer; font-weight:700; font-size:1.05rem;">Recent Articles Filter &amp; Status Audit ({{ view.recent_articles|length }})</summary>
-      <div style="overflow-x:auto; margin-top:0.75rem;">
-        <table style="width:100%; border-collapse:collapse; font-size:0.84rem;">
+    <details class="card diag-disclosure">
+      <summary>
+        <span>Recent Articles Filter &amp; Status Audit ({{ view.recent_articles|length }})</span>
+        <span class="meta" style="font-weight:500;">▾</span>
+      </summary>
+      <div style="margin-top:0.85rem;">
+        <table class="data-table">
           <thead>
-            <tr style="text-align:left; border-bottom:1px solid var(--border);">
-              <th style="padding:0.4rem;">ID</th><th>Status</th><th>Reason</th><th>Method</th><th>Attempts</th><th>Title</th>
+            <tr>
+              <th>ID</th><th>Status</th><th>Reason</th><th>Method</th><th>Attempts</th><th>Title</th>
             </tr>
           </thead>
           <tbody>
             {% for a in view.recent_articles %}
-              <tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:0.4rem;">{{ a.id }}</td>
-                <td>{{ a.status }}</td>
-                <td class="meta">{{ a.ignore_reason or "" }}</td>
-                <td class="meta">{{ a.extraction_method or "" }}</td>
-                <td>{{ a.attempts }}</td>
-                <td>{{ a.title }}</td>
+              <tr>
+                <td data-label="ID" class="tabular">#{{ a.id }}</td>
+                <td data-label="Status"><span class="badge {% if a.status == 'ignored' %}badge-warning{% elif a.status == 'delivered' %}badge-done{% else %}badge-idle{% endif %}">{{ a.status }}</span></td>
+                <td data-label="Reason" class="meta">{{ a.ignore_reason or "—" }}</td>
+                <td data-label="Method" class="meta">{{ a.extraction_method or "—" }}</td>
+                <td data-label="Attempts" class="tabular">{{ a.attempts }}</td>
+                <td data-label="Title">{{ a.title }}</td>
               </tr>
             {% endfor %}
           </tbody>

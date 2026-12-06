@@ -26,9 +26,9 @@ def test_ring_buffer_logging_and_live_level_switch() -> None:
     configure_logging("WARNING", file_path=None, ring_buffer_size=50)
     logger = logging.getLogger("rss_distill.test_diag")
     logger.info("should be filtered out")
-    logger.warning("nas warning message")
-    logs = get_recent_logs(level="WARNING", search="nas warning")
-    assert any("nas warning message" in entry.message for entry in logs)
+    logger.warning("sample warning message")
+    logs = get_recent_logs(level="WARNING", search="sample warning")
+    assert any("sample warning message" in entry.message for entry in logs)
 
     set_log_level("DEBUG")
     logger.debug("debug after live switch")

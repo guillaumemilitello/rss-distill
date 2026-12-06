@@ -185,7 +185,7 @@ Every milestone ends with the **verification gate** ([CONTRIBUTING §1](../CONTR
 
 ---
 
-## 6. v2 Milestones — Multi-Service Backend (Synology NAS, All-in-One Container)
+## 6. v2 Milestones — Multi-Service Backend (All-in-One Container)
 
 Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC microservices (`fetch`, `extract`, `compress`, `scheduler`, `web`) under `supervisord`, with external mounts for `/app/config`, `/app/data` (SQLite WAL), and `/app/logs`.
 
@@ -199,7 +199,7 @@ Target: a single `linux/amd64` Docker image running independent 24/7 Python gRPC
 - `.proto` contracts and generated stubs for `fetch`, `extract`, and `compress`.
 - Console entrypoints in `pyproject.toml` (`rss-distill-fetch`, `rss-distill-extract`, `rss-distill-compress`, `rss-distill-scheduler`, `rss-distill-web`).
 
-### v2-M3 — Config-Driven `scheduler-svc` & All-in-One Synology Docker Image
+### v2-M3 — Config-Driven `scheduler-svc` & All-in-One Docker Image
 - Config-driven `scheduler.jobs` in `config.yaml` (e.g. `["fetch"]` every 30m) plus scheduled DB retention cleanup (`retention.cleanup_interval_hours`, default `24`h).
 - Multi-stage `linux/amd64` `Dockerfile` (`python:3.12-slim` + `uv` + `supervisord` + `--build-arg GIT_SHA`) and `docker-compose.yml` with `/app/config`, `/app/data`, `/app/logs` mounts.
 

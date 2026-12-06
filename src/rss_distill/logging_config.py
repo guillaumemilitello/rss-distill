@@ -1,4 +1,4 @@
-"""Structured stdout, rotating file, and ring-buffer logging for CLI and NAS Docker."""
+"""Structured stdout, rotating file, and ring-buffer logging for CLI and Docker."""
 
 import contextvars
 import json

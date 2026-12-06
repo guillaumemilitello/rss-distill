@@ -160,7 +160,7 @@ class JinjaRenderer:
         query: str = "",
         header_status: HeaderStatus | None = None,
     ) -> str:
-        """Render the NAS Diagnostics page."""
+        """Render the Diagnostics page."""
         template = self._env.get_template("diagnostics.html.j2")
         return template.render(
             site_title=self._title,

@@ -148,6 +148,6 @@ def test_cli_status_prune_preview_and_non_loopback_serve(tmp_path: Path) -> None
     )
     assert out_html.exists()
 
-    non_loopback_cfg = tmp_path / "nas.yaml"
+    non_loopback_cfg = tmp_path / "remote.yaml"
     non_loopback_cfg.write_text("server:\n  host: '0.0.0.0'\nfeeds: []\n", encoding="utf-8")
     assert main(["serve", "--config", str(non_loopback_cfg)]) == 1

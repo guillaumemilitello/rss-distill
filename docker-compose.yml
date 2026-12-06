@@ -16,7 +16,6 @@ services:
     env_file:
       - .env
     volumes:
-      # Local mounts; for remote/NAS production see docs/deployment.md
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs

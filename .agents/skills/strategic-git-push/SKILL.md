@@ -29,7 +29,7 @@ git log -n 10 --oneline
 ### 2. Hygiene & safety checks
 
 Before staging anything, verify:
-- **No secrets or local-only artifacts** are staged (`.env`, `.env.nas`, `data/`, `logs/`, `config/history/`).
+- **No secrets or local-only artifacts** are staged (`.env`, `data/`, `logs/`, `config/history/`).
 - **Tracked local config (`config/config.yaml`)**: Check `git diff config/config.yaml` carefully. If changes are personal feed/runtime settings rather than intended repo defaults, confirm with the user before committing (or leave them unstaged / restore them).
 - **Docs & migrations**: Per `CONTRIBUTING.md`, doc updates belong in the same commit as the code change they describe, and DB schema changes require a new `migrations/NNNN_name.sql` file + tests.
 

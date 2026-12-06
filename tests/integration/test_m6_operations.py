@@ -18,9 +18,9 @@ from rss_distill.web import create_app
 _RSS_SAMPLE = b"""<?xml version="1.0" encoding="UTF-8" ?>
 <rss version="2.0"><channel><title>Tech</title>
   <item>
-    <title>NAS Article 1</title>
-    <link>https://example.com/nas-1</link>
-    <guid>nas-1</guid>
+    <title>Sample Article 1</title>
+    <link>https://example.com/sample-1</link>
+    <guid>sample-1</guid>
     <description>Body</description>
   </item>
 </channel></rss>"""
@@ -67,7 +67,7 @@ def test_lifespan_recovers_stale_runs_and_triggers_catchup(tmp_path: Path) -> No
 
         diag = client.get("/diagnostics")
         assert diag.status_code == 200
-        assert "NAS Diagnostics" in diag.text
+        assert "Diagnostics" in diag.text
         assert client.get("/diagnostics/logs.txt").status_code == 200
 
     runs_after = {r.id: r for r in container.repository.list_runs(limit=10)}
@@ -134,7 +134,7 @@ def test_non_loopback_requires_token_and_login_flow(
     with pytest.raises(RuntimeError, match="RSS_DISTILL_TOKEN"):
         create_app(container, config_path=tmp_path / "config.yaml")
 
-    monkeypatch.setenv("RSS_DISTILL_TOKEN", "nas-secret-123")
+    monkeypatch.setenv("RSS_DISTILL_TOKEN", "test-secret-123")
     app = create_app(container, config_path=tmp_path / "config.yaml", close_repo_on_shutdown=False)
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
@@ -146,7 +146,9 @@ def test_non_loopback_requires_token_and_login_flow(
         bad_login = client.post("/login", data={"token": "wrong"})
         assert bad_login.status_code == 401
 
-        good_login = client.post("/login", data={"token": "nas-secret-123"}, follow_redirects=False)
+        good_login = client.post(
+            "/login", data={"token": "test-secret-123"}, follow_redirects=False
+        )
         assert good_login.status_code == 303
         assert client.get("/").status_code == 200
 

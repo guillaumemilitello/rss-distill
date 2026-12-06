@@ -166,7 +166,7 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
     ),
     SettingSection(
         id="system",
-        title="Retention & Logging (NAS)",
+        title="Retention & Logging",
         nav_label="Retention & Logging",
         fields=[
             SettingField(

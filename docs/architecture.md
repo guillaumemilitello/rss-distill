@@ -390,7 +390,7 @@ erDiagram
 ```
 - Unique: `articles(url_hash)` and `articles(feed_id, guid)`. Index: `articles(status, discovered_at)`.
 - v2 Accounts & Traceability (`0003_accounts_and_request_id.sql`): `accounts(id, slug UK, display_name, created_at)` seeded with `id=1, slug='default'`; `runs` and `issues` carry `account_id` (FK → `accounts.id`, default `1`) and nullable `request_id` (UUID propagated via gRPC metadata `x-request-id` / `x-account-id`) with indexes on `(account_id, request_id)`.
-- Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=15000` (with `BEGIN IMMEDIATE` transactions for multi-process safety inside the all-in-one NAS container).
+- Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=15000` (with `BEGIN IMMEDIATE` transactions for multi-process safety inside the all-in-one container).
 - Migrations: `PRAGMA user_version` + ordered SQL files.
 - Timestamps: UTC ISO-8601 from `Clock`.
 - **Retention & Cleanup**: `run_retention_cleanup()` runs on `retention.cleanup_interval_hours` (default `24`h, `0` = off) via `scheduler-svc` (and `web.py` lifespan in single-process mode), as well as at the end of `run_once()` and via `rss-distill prune`. It prunes heavy `extracted_text` and `article_images` blobs older than `prune_text_after_days` (default `30`d), deletes unreferenced `articles` rows older than `delete_articles_after_days` (default `90`d, `0` = keep forever), and trims old `runs`/`issues` beyond `max_runs_retained` / `max_issues_retained`. Saved articles (`saved_at IS NOT NULL`) are excluded from both text/image pruning and row deletion.

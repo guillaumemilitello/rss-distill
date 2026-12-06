@@ -1,6 +1,5 @@
 .venv/
 .env
-.env.nas
 config/history/
 data/
 logs/

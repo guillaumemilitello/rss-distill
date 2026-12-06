@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
+from rss_distill.config import effective_processing_mode
 from rss_distill.container import AppContainer
 from rss_distill.domain import RunTrigger, StageStat, StageStatus
 from rss_distill.pipeline import (
@@ -82,7 +83,7 @@ class FetchStep:
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
     ) -> StepResult:
-        _ = (trigger, from_ts, to_ts)
+        _ = (from_ts, to_ts)
         t0 = time.monotonic()
         ok, failed, new_cnt = fetch_stage(
             config=container.config,
@@ -90,7 +91,32 @@ class FetchStep:
             http=container.http,
             feed_parser=container.feed_parser,
             repo=container.repository,
+            skip_manual=(trigger == "schedule"),
         )
+        feeds_by_url = {f.url: f for f in container.repository.list_feeds()}
+        for feed_cfg in container.config.feeds:
+            mode = effective_processing_mode(feed_cfg, container.config)
+            if mode == "on_demand":
+                continue
+            feed = feeds_by_url.get(feed_cfg.url)
+            if feed is None:
+                continue
+            extract_stage(
+                config=container.config,
+                http=container.http,
+                extractor=container.extractor,
+                repo=container.repository,
+                feed_id=feed.id,
+                image_processor=container.image_processor,
+            )
+            if mode == "compress":
+                compress_articles_stage(
+                    config=container.config,
+                    clock=container.clock,
+                    repo=container.repository,
+                    provider_resolver=container.compress_provider_resolver,
+                    feed_id=feed.id,
+                )
         elapsed = f"{time.monotonic() - t0:.1f}s"
         status: StageStatus = "error" if (failed and ok == 0) else ("warning" if failed else "done")
         stat = StageStat(

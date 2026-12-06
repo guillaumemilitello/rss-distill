@@ -78,6 +78,7 @@ def run_scheduler(argv: list[str] | None = None) -> int:
         config=config,
         clock=SystemClock(),
         repo_factory=lambda: SqliteRepository(config.server.db_path),
+        config_loader=lambda: load_config(cfg_path),
     ).run_forever(stop_event)
     return 0
 

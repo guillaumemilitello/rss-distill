@@ -6,7 +6,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
-from rss_distill.config import AppConfig, FeedConfig
+from rss_distill.config import (
+    AppConfig,
+    FeedConfig,
+    effective_bootstrap_items,
+    effective_processing_mode,
+    effective_refresh_interval,
+)
 from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url
 from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
 from rss_distill.core.filters import classify_entry, is_after_target_day
@@ -43,6 +49,9 @@ logger = logging.getLogger(__name__)
 _RUN_LOCK = threading.Lock()
 _ARTICLE_LOCKS_GUARD = threading.Lock()
 _ARTICLE_LOCKS: dict[int, threading.Lock] = {}
+_FEED_LOCKS_GUARD = threading.Lock()
+_FEED_LOCKS: dict[int, threading.Lock] = {}
+_REFRESHING_FEED_IDS: set[int] = set()
 
 
 def _get_article_lock(article_id: int) -> threading.Lock:
@@ -53,6 +62,36 @@ def _get_article_lock(article_id: int) -> threading.Lock:
             lock = threading.Lock()
             _ARTICLE_LOCKS[article_id] = lock
         return lock
+
+
+def _get_feed_lock(feed_id: int) -> threading.Lock:
+    """Return a per-feed lock to coalesce concurrent refreshes of the same feed."""
+    with _FEED_LOCKS_GUARD:
+        lock = _FEED_LOCKS.get(feed_id)
+        if lock is None:
+            lock = threading.Lock()
+            _FEED_LOCKS[feed_id] = lock
+        return lock
+
+
+def is_feed_refreshing(feed_id: int) -> bool:
+    """Return True if the given feed currently has a refresh in progress."""
+    with _FEED_LOCKS_GUARD:
+        return feed_id in _REFRESHING_FEED_IDS
+
+
+def get_refreshing_feed_ids() -> frozenset[int]:
+    """Return the set of feed IDs currently refreshing."""
+    with _FEED_LOCKS_GUARD:
+        return frozenset(_REFRESHING_FEED_IDS)
+
+
+def _mark_feed_refreshing(feed_id: int, active: bool) -> None:
+    with _FEED_LOCKS_GUARD:
+        if active:
+            _REFRESHING_FEED_IDS.add(feed_id)
+        else:
+            _REFRESHING_FEED_IDS.discard(feed_id)
 
 
 def is_run_in_progress() -> bool:
@@ -70,8 +109,27 @@ def release_run_lock() -> None:
     _RUN_LOCK.release()
 
 
-def should_catch_up(repo: Repository, clock: Clock, interval_minutes: int) -> bool:
-    """Return True if the last successful run is missing or older than interval_minutes."""
+def should_catch_up(
+    repo: Repository,
+    clock: Clock,
+    interval_minutes: int,
+    *,
+    config: AppConfig | None = None,
+) -> bool:
+    """Return True if any feed (or the last successful run) is due for a catch-up run."""
+    if config is not None and config.feeds:
+        now = clock.now()
+        feeds_by_url = {f.url: f for f in repo.list_feeds()}
+        for feed_cfg in config.feeds:
+            iv = effective_refresh_interval(feed_cfg, config)
+            if iv <= 0:
+                continue
+            feed = feeds_by_url.get(feed_cfg.url)
+            if feed is None or feed.last_checked_at is None:
+                return True
+            if (now - feed.last_checked_at) >= timedelta(minutes=iv):
+                return True
+        return False
     if interval_minutes <= 0:
         return False
     last_run = repo.get_last_successful_run()
@@ -136,6 +194,12 @@ def _fetch_and_ingest_feed(
     feed_title_regex = feed_cfg.blocked_regex if feed_cfg else []
     all_keywords = [*config.filters.blocked_keywords, *feed_keywords]
     all_regex = config.filters.blocked_regex
+    bootstrap_limit = (
+        effective_bootstrap_items(feed_cfg, config)
+        if feed_cfg is not None
+        else config.reader.bootstrap_items_per_feed
+    )
+    feed_max_age_hours = feed_cfg.max_age_hours if feed_cfg is not None else None
 
     target_date = now.astimezone(UTC).date()
     new_items: list[NewArticle] = []
@@ -154,7 +218,7 @@ def _fetch_and_ingest_feed(
         status, reason = classify_entry(
             index=matched_day_idx,
             bootstrapped=feed.bootstrapped,
-            bootstrap_items_per_feed=config.reader.bootstrap_items_per_feed,
+            bootstrap_items_per_feed=bootstrap_limit,
             published_at=entry.published_at,
             discovered_at=now,
             title=entry.title,
@@ -162,6 +226,7 @@ def _fetch_and_ingest_feed(
             blocked_keywords=all_keywords,
             blocked_regex=all_regex,
             title_blocked_regex=feed_title_regex,
+            max_age_hours=feed_max_age_hours,
         )
         if reason != "too_old":
             matched_day_idx += 1
@@ -250,6 +315,8 @@ def fetch_stage(
     feed_parser: FeedParser,
     repo: Repository,
     run_id: int = 0,
+    force: bool = False,
+    skip_manual: bool = False,
 ) -> tuple[int, int, int]:
     """Step 1: Fetch all due RSS/Atom feeds and persist new articles."""
     now = clock.now()
@@ -258,32 +325,49 @@ def fetch_stage(
     feeds_failed = 0
     new_articles = 0
     for feed_cfg, feed in zip(config.feeds, feeds, strict=True):
-        interval = (
-            feed_cfg.refresh_interval_minutes
-            if feed_cfg.refresh_interval_minutes is not None
-            else config.reader.refresh_interval_minutes
-        )
-        if (
-            interval > 0
-            and feed.last_checked_at is not None
-            and (now - feed.last_checked_at) < timedelta(minutes=interval)
-        ):
+        interval = effective_refresh_interval(feed_cfg, config)
+        if not force:
+            if skip_manual and interval == 0:
+                logger.info(
+                    "run_id=%d stage=fetch feed=%r action=skip_manual",
+                    run_id,
+                    feed.name,
+                )
+                continue
+            if (
+                interval > 0
+                and feed.last_checked_at is not None
+                and (now - feed.last_checked_at) < timedelta(minutes=interval)
+            ):
+                logger.info(
+                    "run_id=%d stage=fetch feed=%r action=skip_not_due interval_minutes=%d",
+                    run_id,
+                    feed.name,
+                    interval,
+                )
+                continue
+        lock = _get_feed_lock(feed.id)
+        if not lock.acquire(blocking=False):
             logger.info(
-                "run_id=%d stage=fetch feed=%r action=skip_not_due interval_minutes=%d",
+                "run_id=%d stage=fetch feed=%r action=skip_already_refreshing",
                 run_id,
                 feed.name,
-                interval,
             )
             continue
-        ok, count = _fetch_and_ingest_feed(
-            feed,
-            run_id=run_id,
-            config=config,
-            clock=clock,
-            http=http,
-            feed_parser=feed_parser,
-            repo=repo,
-        )
+        _mark_feed_refreshing(feed.id, True)
+        try:
+            ok, count = _fetch_and_ingest_feed(
+                feed,
+                run_id=run_id,
+                config=config,
+                clock=clock,
+                http=http,
+                feed_parser=feed_parser,
+                repo=repo,
+            )
+        finally:
+            _mark_feed_refreshing(feed.id, False)
+            lock.release()
         if ok:
             feeds_ok += 1
         else:
@@ -300,6 +384,7 @@ def extract_stage(
     repo: Repository,
     from_ts: datetime | None = None,
     to_ts: datetime | None = None,
+    feed_id: int | None = None,
     run_id: int = 0,
     image_processor: ImageProcessor | None = None,
 ) -> list[Article]:
@@ -308,6 +393,7 @@ def extract_stage(
     pending = repo.list_articles_in_range(
         from_ts=from_ts,
         to_ts=to_ts,
+        feed_id=feed_id,
         only_unextracted=True,
         include_ignored=False,
         limit=max_total,
@@ -414,6 +500,7 @@ def compress_articles_stage(
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     from_ts: datetime | None = None,
     to_ts: datetime | None = None,
+    feed_id: int | None = None,
     run_id: int = 0,
 ) -> tuple[list[Article], int]:
     """Step 3: Compress each uncompressed article in [from_ts, to_ts] using per-feed settings."""
@@ -421,6 +508,7 @@ def compress_articles_stage(
     candidates = repo.list_articles_in_range(
         from_ts=from_ts,
         to_ts=to_ts,
+        feed_id=feed_id,
         only_uncompressed=True,
         include_ignored=False,
         limit=max_total,
@@ -645,6 +733,78 @@ def run_retention_cleanup(
     )
 
 
+def refresh_feed(
+    feed_cfg: FeedConfig,
+    *,
+    config: AppConfig,
+    clock: Clock,
+    http: HttpClient,
+    feed_parser: FeedParser,
+    extractor: ContentExtractor,
+    repo: Repository,
+    provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    image_processor: ImageProcessor | None = None,
+    force: bool = True,
+    skip_manual: bool = False,
+    run_id: int = 0,
+) -> tuple[Feed, bool, int, int]:
+    """Fetch and optionally process a single feed according to its per-feed settings."""
+    feed = repo.upsert_feed(feed_cfg.url, feed_cfg.name, feed_cfg.category)
+    lock = _get_feed_lock(feed.id)
+    if not lock.acquire(blocking=False):
+        return feed, True, 0, 0
+    _mark_feed_refreshing(feed.id, True)
+    try:
+        now = clock.now()
+        interval = effective_refresh_interval(feed_cfg, config)
+        if not force:
+            if skip_manual and interval == 0:
+                return feed, True, 0, 0
+            if (
+                interval > 0
+                and feed.last_checked_at is not None
+                and (now - feed.last_checked_at) < timedelta(minutes=interval)
+            ):
+                return feed, True, 0, 0
+
+        ok, new_count = _fetch_and_ingest_feed(
+            feed,
+            run_id=run_id,
+            config=config,
+            clock=clock,
+            http=http,
+            feed_parser=feed_parser,
+            repo=repo,
+        )
+        total_tokens = 0
+        if ok:
+            mode = effective_processing_mode(feed_cfg, config)
+            if mode in {"extract", "compress"}:
+                extract_stage(
+                    config=config,
+                    http=http,
+                    extractor=extractor,
+                    repo=repo,
+                    feed_id=feed.id,
+                    run_id=run_id,
+                    image_processor=image_processor,
+                )
+            if mode == "compress":
+                _comp, total_tokens = compress_articles_stage(
+                    config=config,
+                    clock=clock,
+                    repo=repo,
+                    provider_resolver=provider_resolver,
+                    feed_id=feed.id,
+                    run_id=run_id,
+                )
+        updated_feed = repo.upsert_feed(feed_cfg.url, feed_cfg.name, feed_cfg.category)
+        return updated_feed, ok, new_count, total_tokens
+    finally:
+        _mark_feed_refreshing(feed.id, False)
+        lock.release()
+
+
 def run_once(
     *,
     config: AppConfig,
@@ -658,8 +818,10 @@ def run_once(
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
     trigger: RunTrigger = "cli",
+    force: bool = False,
+    skip_manual: bool = False,
 ) -> tuple[Run, Issue | None] | None:
-    """Execute one full pipeline run (fetch -> extract -> per-article compress)."""
+    """Execute one full pipeline run (per-feed fetch -> optional extract/compress)."""
     _ = (deduplicator, compressor)
     if not _RUN_LOCK.acquire(blocking=False):
         logger.warning("stage=lock message='Another run is already in progress'")
@@ -668,6 +830,7 @@ def run_once(
         started_at = clock.now()
         run = repo.create_run(trigger, started_at)
         logger.info("run_id=%d stage=start trigger=%s feeds=%d", run.id, trigger, len(config.feeds))
+        total_input_tokens = 0
         try:
             feeds_ok, feeds_failed, new_articles = fetch_stage(
                 config=config,
@@ -676,29 +839,36 @@ def run_once(
                 feed_parser=feed_parser,
                 repo=repo,
                 run_id=run.id,
+                force=force,
+                skip_manual=skip_manual,
             )
-            if config.reader.on_demand_processing:
-                total_input_tokens = 0
-                logger.info(
-                    "run_id=%d stage=on_demand message='Skipping batch extract and compress'",
-                    run.id,
-                )
-            else:
+            feeds_by_url = {f.url: f for f in repo.list_feeds()}
+            for feed_cfg in config.feeds:
+                mode = effective_processing_mode(feed_cfg, config)
+                if mode == "on_demand":
+                    continue
+                feed = feeds_by_url.get(feed_cfg.url)
+                if feed is None:
+                    continue
                 extract_stage(
                     config=config,
                     http=http,
                     extractor=extractor,
                     repo=repo,
+                    feed_id=feed.id,
                     run_id=run.id,
                     image_processor=image_processor,
                 )
-                _compressed, total_input_tokens = compress_articles_stage(
-                    config=config,
-                    clock=clock,
-                    repo=repo,
-                    provider_resolver=provider_resolver,
-                    run_id=run.id,
-                )
+                if mode == "compress":
+                    _compressed, tok = compress_articles_stage(
+                        config=config,
+                        clock=clock,
+                        repo=repo,
+                        provider_resolver=provider_resolver,
+                        feed_id=feed.id,
+                        run_id=run.id,
+                    )
+                    total_input_tokens += tok
             issue: Issue | None = None
         except Exception as exc:
             logger.exception("run_id=%d stage=error error=%s", run.id, exc)

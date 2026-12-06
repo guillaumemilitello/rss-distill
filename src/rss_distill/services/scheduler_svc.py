@@ -70,11 +70,13 @@ class SchedulerService:
         clock: Clock,
         client: StageClient | None = None,
         repo_factory: Callable[[], Repository] | None = None,
+        config_loader: Callable[[], AppConfig] | None = None,
     ) -> None:
         self._config = config
         self._clock = clock
         self._client: StageClient = client or GrpcStageClient()
         self._repo_factory = repo_factory
+        self._config_loader = config_loader
         self._last_run: dict[str, datetime] = {}
         self._last_cleanup: datetime | None = None
 
@@ -169,6 +171,11 @@ class SchedulerService:
 
     def tick(self) -> int:
         """Run all due jobs and DB retention cleanup once; return count of jobs executed."""
+        if self._config_loader is not None:
+            try:
+                self._config = self._config_loader()
+            except Exception as exc:
+                logger.warning("service=scheduler-svc action=config_reload error=%s", exc)
         now = self._clock.now()
         executed = 0
         for job in self._config.scheduler.jobs:

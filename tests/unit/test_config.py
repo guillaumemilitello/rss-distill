@@ -138,3 +138,19 @@ def test_retention_config_defaults_and_bounds() -> None:
         AppConfig.model_validate({"retention": {"delete_articles_after_days": -1}})
     with pytest.raises(ValidationError):
         AppConfig.model_validate({"retention": {"cleanup_interval_hours": -1}})
+
+
+def test_reader_ux_settings_defaults_and_bounds() -> None:
+    cfg = AppConfig()
+    assert cfg.reader.auto_mark_read_mode == "tldr_and_timer"
+    assert cfg.reader.auto_mark_read_delay_seconds == 3
+    assert cfg.reader.mobile_after_mark_read == "back_to_list"
+
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"reader": {"auto_mark_read_mode": "invalid"}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"reader": {"auto_mark_read_delay_seconds": -1}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"reader": {"auto_mark_read_delay_seconds": 121}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"reader": {"mobile_after_mark_read": "invalid"}})

@@ -26,6 +26,19 @@ def test_apply_form_updates_for_system_and_reader_sections() -> None:
     assert get_config_value(updated, "retention.max_runs_retained") == 50
     assert get_section("unknown_xyz").id == "feeds"
 
+    reader_updated = apply_form_updates(
+        cfg,
+        {
+            "auto_mark_read_mode": "timer",
+            "auto_mark_read_delay_seconds": "5",
+            "mobile_after_mark_read": "next_article",
+        },
+        section_id="reader",
+    )
+    assert reader_updated.reader.auto_mark_read_mode == "timer"
+    assert reader_updated.reader.auto_mark_read_delay_seconds == 5
+    assert reader_updated.reader.mobile_after_mark_read == "next_article"
+
 
 def test_ensure_config_file_and_backup_rotation(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.yaml"

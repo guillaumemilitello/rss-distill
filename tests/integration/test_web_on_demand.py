@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from tests.fakes import FakeExtractor, FakeHttpClient, FakeLLMProvider, FixedClock
 
@@ -87,6 +88,13 @@ def test_root_redirects_to_articles_and_reading_tab_is_removed(tmp_path: Path) -
         assert "Refresh in progress" not in articles_page.text
         assert "feed-last-run" in articles_page.text
         assert "feed-next-run" in articles_page.text
+        soup = BeautifulSoup(articles_page.text, "html.parser")
+        view_header = soup.select_one("#articles-view-header")
+        filters_panel = soup.select_one("#filters-panel")
+        assert view_header is not None
+        assert filters_panel is not None
+        assert view_header.select_one("#view-feed-meta") is None
+        assert filters_panel.select_one("#view-feed-meta") is not None
         assert "feed-refresh-btn" in articles_page.text
         assert "triggerRefreshAllFeeds()" in articles_page.text
         assert "TL;DR" in articles_page.text
@@ -515,10 +523,10 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
                 ]
             )
 
-        # Excerpt strips HTML and prefers compressed TL;DR once compressed
+        # Article list does not show RSS preview before compression; shows TL;DR once compressed
         before_list = client.get("/api/articles").json()["articles"]
         html_item = next(a for a in before_list if a["id"] == html_art.id)
-        assert html_item["excerpt"] == "Hello world & readers!"
+        assert html_item["excerpt"] is None
 
         comp_resp = client.post(f"/api/articles/{art_id}/compress")
         assert comp_resp.status_code == 200
@@ -527,16 +535,44 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert comp_item["excerpt"] == "Concise TLDR."
 
         # Verify mobile-first layout structure across /articles, /settings, /diagnostics, /login
-        articles_soup = BeautifulSoup(client.get("/articles").text, "html.parser")
+        articles_html = client.get("/articles").text
+        articles_soup = BeautifulSoup(articles_html, "html.parser")
+        body_tag = articles_soup.find("body")
+        assert body_tag is not None
+        assert "page-articles" in (body_tag.get("class") or [])
+        assert articles_soup.find(id="articles-pane-resizer") is not None
+        app_div = articles_soup.find(id="articles-app")
+        assert app_div is not None
+        assert app_div.get("data-auto-mark-read-mode") == "tldr_and_timer"
+        assert app_div.get("data-auto-mark-read-delay") == "3"
+        assert app_div.get("data-mobile-after-mark-read") == "back_to_list"
         assert articles_soup.find(id="article-reader") is not None
         assert articles_soup.find(id="mobile-bottom-nav") is not None
         assert articles_soup.find(id="theme-toggle-btn") is not None
         assert articles_soup.find(id="reader-back-btn") is not None
-        assert "triggerAutoCompress" in client.get("/articles").text
+        assert "triggerAutoCompress" in articles_html
+        assert "evaluateAutoMarkRead" in articles_html
 
         settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
         assert settings_soup.find("nav", class_="settings-pills") is not None
         assert settings_soup.find(id="mobile-bottom-nav") is not None
+
+        reader_settings_soup = BeautifulSoup(
+            client.get("/settings", params={"section": "reader"}).text, "html.parser"
+        )
+        assert (
+            reader_settings_soup.find("select", attrs={"name": "auto_mark_read_mode"}) is not None
+        )
+        assert (
+            reader_settings_soup.find("input", attrs={"name": "auto_mark_read_delay_seconds"})
+            is not None
+        )
+        assert (
+            reader_settings_soup.find("select", attrs={"name": "mobile_after_mark_read"})
+            is not None
+        )
+        assert "After TL;DR loads + delay" in reader_settings_soup.text
+        assert "Go back to article list" in reader_settings_soup.text
 
         diag_soup = BeautifulSoup(client.get("/diagnostics").text, "html.parser")
         assert diag_soup.find("table", class_="data-table") is not None

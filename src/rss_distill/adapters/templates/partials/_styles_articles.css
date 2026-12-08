@@ -31,27 +31,77 @@
   }
   .page-articles .app-shell {
     height: calc(100dvh - var(--topbar-h));
+    min-height: 0;
     overflow: hidden;
   }
   .page-articles .main-pane {
     height: 100%;
+    min-height: 0;
     overflow: hidden;
   }
   .articles-workspace {
     display: grid;
-    grid-template-columns: minmax(340px, 410px) minmax(0, 1fr);
+    grid-template-columns: minmax(260px, var(--articles-list-w, 410px)) 8px minmax(340px, 1fr);
     height: 100%;
     min-height: 0;
+    overflow: hidden;
   }
   .articles-list-pane {
     height: 100%;
+    min-height: 0;
     overflow: hidden;
-    border-right: 1px solid var(--border);
     padding-bottom: 0;
   }
   .articles-list-scroll {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Desktop Split-Pane Resizer */
+.articles-pane-resizer {
+  display: none;
+}
+@media (min-width: 1100px) {
+  .articles-pane-resizer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    cursor: col-resize;
+    user-select: none;
+    touch-action: none;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    transition: background-color 0.15s ease;
+  }
+  .articles-pane-resizer::before {
+    content: "";
+    position: absolute;
+    inset: 0 -3px;
+  }
+  .articles-pane-resizer-grip {
+    width: 3px;
+    height: 32px;
+    border-radius: 999px;
+    background: var(--border);
+    transition: background-color 0.15s ease, height 0.15s ease;
+  }
+  .articles-pane-resizer:hover .articles-pane-resizer-grip,
+  .articles-pane-resizer:focus-visible .articles-pane-resizer-grip,
+  body.is-resizing-panes .articles-pane-resizer-grip {
+    background: var(--accent);
+    height: 48px;
+  }
+  .articles-pane-resizer:focus-visible {
+    outline: none;
+    background: var(--accent-soft);
+  }
+  body.is-resizing-panes {
+    cursor: col-resize;
+    user-select: none;
   }
 }
 
@@ -336,6 +386,11 @@
   gap: 0.25rem 0.45rem;
   font-size: 0.76rem;
   color: var(--muted);
+}
+.filters-panel .feed-schedule-meta {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-subtle);
 }
 .feed-error-detail { color: var(--err-fg); font-weight: 500; }
 
@@ -652,6 +707,7 @@
 @media (min-width: 1100px) {
   .article-reader-pane {
     height: 100%;
+    min-height: 0;
     overflow: hidden;
   }
 }
@@ -737,7 +793,9 @@
 
 .reader-scroll-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 1.15rem 1rem 2rem;
 }
 @media (min-width: 768px) {

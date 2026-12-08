@@ -401,7 +401,7 @@ erDiagram
 | Route | Method | Behaviour |
 | :--- | :--- | :--- |
 | `/` | GET | Redirects (`303`) to `/articles` (Reading view decommissioned). |
-| `/articles` | GET | Mobile-first Articles Explorer with a responsive collapsible sidebar (burger toggle on desktop/mobile), 3-pane desktop split view / full-screen mobile reader sheet (`#article-reader`), bottom-sheet / inline filter drawer + active filter chips, per-feed Last/planned Next run & errors, segmented reader tabs (`TL;DR`, `Full Article`, `RSS`, `Details`), and automatic on-demand TL;DR generation when an article is opened. |
+| `/articles` | GET | Mobile-first Articles Explorer with a responsive collapsible sidebar (burger toggle on desktop/mobile), independent resizable desktop split panes (`#articles-pane-resizer`) / full-screen mobile reader sheet (`#article-reader`), bottom-sheet / inline filter drawer + active filter chips, per-feed Last/planned Next run & errors, segmented reader tabs (`TL;DR`, `Full Article`, `RSS`, `Details`), automatic on-demand TL;DR generation on open, configurable auto-mark-as-read, and configurable mobile post-mark-read navigation. |
 | `/api/feeds/refresh` | POST | Triggers an asynchronous forced refresh for all configured feeds and returns initial per-feed status JSON. |
 | `/api/feeds/{id}/refresh` | POST | Triggers an asynchronous forced refresh for a single feed and returns its status JSON. |
 | `/api/feeds/status` | GET | Returns live per-feed refresh state, `last_checked_at`, planned `next_run_at`, error info, filtered unread/total counts, and per-feed saved counts. |

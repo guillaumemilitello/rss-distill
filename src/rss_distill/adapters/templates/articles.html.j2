@@ -1,7 +1,7 @@
 {% extends "base.html.j2" %}
 {% set has_sidebar = true %}
 {% set active_tab = "articles" %}
-{% set body_class = "page-articles" %}
+{% block body_class %}page-articles{% endblock %}
 {% block title %}Articles — {{ site_title }}{% endblock %}
 
 {% block head %}
@@ -135,7 +135,10 @@
        data-sort-order="{{ sort_order }}"
        data-read-since="{{ read_since.isoformat() if read_since else '' }}"
        data-total-unread="{{ total_unread_count }}"
-       data-saved-count="{{ saved_count }}">
+       data-saved-count="{{ saved_count }}"
+       data-auto-mark-read-mode="{{ auto_mark_read_mode }}"
+       data-auto-mark-read-delay="{{ auto_mark_read_delay_seconds }}"
+       data-mobile-after-mark-read="{{ mobile_after_mark_read }}">
 
     <!-- Pane 2: Scrollable Article List -->
     <section class="articles-list-pane" aria-label="Articles list">
@@ -166,12 +169,6 @@
             </span>
             <span id="view-refreshing-badge" class="badge badge-running" style="display:none;">Refreshing…</span>
             <span id="view-error-badge" class="badge badge-error" style="display:none;">Error</span>
-          </div>
-          <div id="view-feed-meta" class="feed-schedule-meta" style="display:none;">
-            <span>Last: <span class="feed-last-run" id="view-feed-last-run" data-iso="">never</span></span>
-            <span>·</span>
-            <span><span class="feed-next-run" id="view-feed-next-run" data-iso="" data-interval="0">manual</span></span>
-            <span class="feed-error-detail" id="view-feed-error-detail" style="display:none;"></span>
           </div>
         </div>
 
@@ -282,6 +279,12 @@
             <button type="button" id="filters-reset-btn" class="btn">Reset</button>
           </div>
         </form>
+        <div id="view-feed-meta" class="feed-schedule-meta" style="display:none;">
+          <span>Last: <span class="feed-last-run" id="view-feed-last-run" data-iso="">never</span></span>
+          <span>·</span>
+          <span><span class="feed-next-run" id="view-feed-next-run" data-iso="" data-interval="0">manual</span></span>
+          <span class="feed-error-detail" id="view-feed-error-detail" style="display:none;"></span>
+        </div>
       </section>
 
       <div id="articles-list" class="articles-list-scroll" aria-live="polite">
@@ -294,6 +297,16 @@
         {% endif %}
       </div>
     </section>
+
+    <div id="articles-pane-resizer"
+         class="articles-pane-resizer"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Resize articles list and reading pane"
+         tabindex="0"
+         title="Drag to resize panes (double-click to reset)">
+      <span class="articles-pane-resizer-grip" aria-hidden="true"></span>
+    </div>
 
     <!-- Pane 3: Dedicated Editorial Reader (Slide-over Sheet on <1100px, Split Pane on >=1100px) -->
     <section id="article-reader" class="article-reader-pane" aria-label="Article reader">

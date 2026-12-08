@@ -19,7 +19,7 @@
   <style>{% include "partials/_styles_base.css" %}</style>
   {% block head %}{% endblock %}
 </head>
-<body class="{% block body_class %}{% endblock %}">
+<body class="{% block body_class %}{{ body_class | default('') }}{% endblock %}">
   <input type="checkbox" id="drawer-toggle" class="drawer-checkbox">
   <header class="topbar">
     <div class="topbar-left">

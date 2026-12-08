@@ -87,7 +87,7 @@ def _strip_html_plain(raw: str) -> str:
 
 
 def _build_article_excerpt(art: Article, max_chars: int = 160) -> str | None:
-    """Return a clean plain-text preview snippet preferring cached TL;DR over RSS text."""
+    """Return a clean plain-text preview snippet from cached TL;DR if available."""
     candidate = ""
     if art.compressed_text:
         comp = art.compressed_text.strip()
@@ -101,7 +101,7 @@ def _build_article_excerpt(art: Article, max_chars: int = 160) -> str | None:
         if not candidate:
             candidate = comp
     if not candidate:
-        candidate = art.rss_text or art.summary or art.extracted_text or ""
+        return None
     cleaned = _strip_html_plain(candidate)
     if not cleaned:
         return None
@@ -521,6 +521,9 @@ def create_app(
                 total_unread_count=total_unread_count,
                 saved_count=saved_count,
                 saved_counts_by_feed=saved_counts_by_feed,
+                auto_mark_read_mode=cur.config.reader.auto_mark_read_mode,
+                auto_mark_read_delay_seconds=cur.config.reader.auto_mark_read_delay_seconds,
+                mobile_after_mark_read=cur.config.reader.mobile_after_mark_read,
             ),
             header_status=build_header_status(cur),
         )

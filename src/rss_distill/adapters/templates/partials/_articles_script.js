@@ -18,6 +18,12 @@
     readSince: appEl ? appEl.dataset.readSince || "" : "",
     totalUnread: appEl ? Number(appEl.dataset.totalUnread || 0) : 0,
     savedCount: appEl ? Number(appEl.dataset.savedCount || 0) : 0,
+    autoMarkReadMode: appEl ? appEl.dataset.autoMarkReadMode || "tldr_and_timer" : "tldr_and_timer",
+    autoMarkReadDelaySec:
+      appEl && appEl.dataset.autoMarkReadDelay !== undefined
+        ? Math.max(0, Number(appEl.dataset.autoMarkReadDelay || 0))
+        : 3,
+    mobileAfterMarkRead: appEl ? appEl.dataset.mobileAfterMarkRead || "back_to_list" : "back_to_list",
     activeArticleId: null,
     activeTab: "tldr",
   };
@@ -32,6 +38,64 @@
   let loadSeq = 0;
   let readerSeq = 0;
   let toastTimer = null;
+  let autoReadTimer = null;
+  let autoReadTargetId = null;
+  let manualUnreadForOpenId = null;
+
+  function isMobileReaderLayout() {
+    return window.innerWidth < 1100;
+  }
+
+  function clearAutoMarkReadTimer() {
+    if (autoReadTimer !== null) {
+      window.clearTimeout(autoReadTimer);
+      autoReadTimer = null;
+    }
+    autoReadTargetId = null;
+  }
+
+  function evaluateAutoMarkRead(art, options = {}) {
+    if (!art || state.autoMarkReadMode === "off") return;
+    const id = Number(art.id);
+    if (Number(state.activeArticleId) !== id) return;
+    if (art.read_at || art.is_read) return;
+    if (manualUnreadForOpenId === id) return;
+
+    const mode = state.autoMarkReadMode;
+    const delayMs = Math.max(0, Number(state.autoMarkReadDelaySec || 0)) * 1000;
+    const tldrReady = Boolean(art.compressed_text) || Boolean(options.compressFailed);
+
+    if (mode === "tldr_ready") {
+      if (!tldrReady) return;
+      clearAutoMarkReadTimer();
+      toggleArticleRead(id, true, { source: "auto" });
+      return;
+    }
+    if (mode === "tldr_and_timer" && !tldrReady) {
+      return;
+    }
+    if (autoReadTargetId === id && autoReadTimer !== null) {
+      return;
+    }
+    clearAutoMarkReadTimer();
+    if (delayMs === 0) {
+      toggleArticleRead(id, true, { source: "auto" });
+      return;
+    }
+    autoReadTargetId = id;
+    autoReadTimer = window.setTimeout(() => {
+      autoReadTimer = null;
+      autoReadTargetId = null;
+      const latest = articleCache.get(id) || art;
+      if (
+        Number(state.activeArticleId) === id &&
+        manualUnreadForOpenId !== id &&
+        !(latest && (latest.read_at || latest.is_read))
+      ) {
+        toggleArticleRead(id, true, { source: "auto" });
+      }
+    }, delayMs);
+  }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -1054,10 +1118,13 @@
       const updated = await runArticleAction(id, "compress");
       if (Number(state.activeArticleId) === id) {
         renderReaderView(updated, false);
+        evaluateAutoMarkRead(updated);
       }
     } catch (_err) {
+      const fallbackArt = articleCache.get(id) || cached;
       if (Number(state.activeArticleId) === id) {
-        renderReaderView(articleCache.get(id) || cached, false);
+        renderReaderView(fallbackArt, false);
+        evaluateAutoMarkRead(fallbackArt, { compressFailed: true });
       }
     }
   }
@@ -1089,6 +1156,8 @@
   }
 
   function closeReader(fromPopstate) {
+    clearAutoMarkReadTimer();
+    manualUnreadForOpenId = null;
     state.activeArticleId = null;
     const readerEl = document.getElementById("article-reader");
     if (readerEl) readerEl.classList.remove("is-open");
@@ -1103,12 +1172,14 @@
   async function openArticle(articleId, options = {}) {
     const id = Number(articleId);
     const seq = ++readerSeq;
+    clearAutoMarkReadTimer();
+    manualUnreadForOpenId = null;
     state.activeArticleId = id;
     state.activeTab = "tldr";
 
     const readerEl = document.getElementById("article-reader");
     if (readerEl) readerEl.classList.add("is-open");
-    if (window.innerWidth < 1100) {
+    if (isMobileReaderLayout()) {
       document.body.classList.add("reader-open");
       if (!options.skipPushState) {
         const curState = window.history.state || { view: state.view, category: state.category, feedId: state.feedId };
@@ -1128,6 +1199,7 @@
     const cached = articleCache.get(id);
     if (cached) {
       renderReaderView(cached, false);
+      evaluateAutoMarkRead(cached);
       if (!cached.compressed_text) {
         triggerAutoCompress(id);
       }
@@ -1136,6 +1208,9 @@
 
     if (previewItem) {
       renderReaderView(previewItem, true);
+      if (state.autoMarkReadMode === "timer") {
+        evaluateAutoMarkRead(previewItem);
+      }
     }
 
     try {
@@ -1148,6 +1223,7 @@
       articleCache.set(id, fullArt);
       if (seq !== readerSeq || Number(state.activeArticleId) !== id) return;
       renderReaderView(fullArt, false);
+      evaluateAutoMarkRead(fullArt);
       if (!fullArt.compressed_text) {
         triggerAutoCompress(id);
       }
@@ -1179,12 +1255,24 @@
     }
   }
 
-  async function toggleArticleRead(articleId, explicitRead) {
+  async function toggleArticleRead(articleId, explicitRead, options = {}) {
     const id = Number(articleId);
+    const source = options.source || "manual";
+    const isAuto = source === "auto";
+    const origin = options.origin || "row";
     const row = document.querySelector(`.article-row[data-article-id="${id}"]`);
     const cached = articleCache.get(id);
     const currentlyRead = cached ? Boolean(cached.read_at) : (row ? row.dataset.isRead === "1" : false);
     const nextRead = explicitRead !== undefined ? Boolean(explicitRead) : !currentlyRead;
+
+    if (!isAuto) {
+      clearAutoMarkReadTimer();
+      if (nextRead === false && Number(state.activeArticleId) === id) {
+        manualUnreadForOpenId = id;
+      } else if (nextRead === true && manualUnreadForOpenId === id) {
+        manualUnreadForOpenId = null;
+      }
+    }
 
     try {
       const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/read`, {
@@ -1202,13 +1290,22 @@
       const updated = data.article;
       articleCache.set(id, updated);
 
+      const loadedIdx = loadedArticles.findIndex((a) => Number(a.id) === id);
+      if (loadedIdx >= 0) {
+        loadedArticles[loadedIdx] = {
+          ...loadedArticles[loadedIdx],
+          read_at: updated.read_at,
+          is_read: Boolean(updated.read_at),
+        };
+      }
+
       const fid = String(updated.feed_id);
       if (feedsMeta[fid]) {
         feedsMeta[fid].unread_count = Number(data.feed_unread_count ?? 0);
       }
       updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
 
-      if (state.view !== "saved" && state.onlyUnread && nextRead) {
+      if (state.view !== "saved" && state.onlyUnread && nextRead && !isAuto) {
         const idx = loadedArticles.findIndex((a) => Number(a.id) === id);
         loadedArticles = loadedArticles.filter((a) => Number(a.id) !== id);
         if (row) row.remove();
@@ -1219,17 +1316,31 @@
         });
 
         if (Number(state.activeArticleId) === id) {
-          const nextArt = loadedArticles[idx] || loadedArticles[idx - 1];
-          if (nextArt) {
-            openArticle(nextArt.id, { skipPushState: true });
-          } else {
+          if (isMobileReaderLayout() && state.mobileAfterMarkRead === "back_to_list") {
             closeReader(false);
+          } else {
+            const nextArt = loadedArticles[idx] || loadedArticles[idx - 1];
+            if (nextArt) {
+              openArticle(nextArt.id, { skipPushState: true });
+            } else {
+              closeReader(false);
+            }
           }
         }
       } else {
         syncListRowFromArticle(updated);
         if (Number(state.activeArticleId) === id) {
-          syncReaderActionBars(updated);
+          if (
+            !isAuto &&
+            nextRead &&
+            origin === "reader" &&
+            isMobileReaderLayout() &&
+            state.mobileAfterMarkRead === "back_to_list"
+          ) {
+            closeReader(false);
+          } else {
+            syncReaderActionBars(updated);
+          }
         }
       }
     } catch (_err) {
@@ -1488,6 +1599,8 @@
       );
     }
     if (state.activeArticleId !== null) {
+      clearAutoMarkReadTimer();
+      manualUnreadForOpenId = null;
       state.activeArticleId = null;
       const readerEl = document.getElementById("article-reader");
       if (readerEl) readerEl.classList.remove("is-open");
@@ -1534,7 +1647,9 @@
     const btn = document.getElementById(bid);
     if (btn) {
       btn.addEventListener("click", () => {
-        if (state.activeArticleId !== null) toggleArticleRead(state.activeArticleId);
+        if (state.activeArticleId !== null) {
+          toggleArticleRead(state.activeArticleId, undefined, { origin: "reader" });
+        }
       });
     }
   });
@@ -1554,7 +1669,7 @@
       const prevIdx = idx <= 0 ? 0 : idx - 1;
       openArticle(loadedArticles[prevIdx].id, { skipPushState: true });
     } else if (e.key === "m" && state.activeArticleId !== null) {
-      toggleArticleRead(state.activeArticleId);
+      toggleArticleRead(state.activeArticleId, undefined, { origin: "reader" });
     } else if (e.key === "s" && state.activeArticleId !== null) {
       toggleArticleSave(state.activeArticleId);
     }
@@ -1738,7 +1853,138 @@
     });
   }
 
+  // Desktop split-pane resizer
+  const LIST_WIDTH_STORAGE_KEY = "rss-distill-list-pane-width";
+  const DEFAULT_LIST_WIDTH_PX = 410;
+  const MIN_LIST_WIDTH_PX = 260;
+  const MIN_READER_WIDTH_PX = 340;
+  const RESIZER_WIDTH_PX = 8;
+  const resizerEl = document.getElementById("articles-pane-resizer");
+
+  function clampListPaneWidth(px) {
+    if (!appEl) return DEFAULT_LIST_WIDTH_PX;
+    const workspaceWidth = appEl.clientWidth || window.innerWidth;
+    const maxAllowed = Math.max(
+      MIN_LIST_WIDTH_PX,
+      workspaceWidth - MIN_READER_WIDTH_PX - RESIZER_WIDTH_PX,
+    );
+    return Math.min(maxAllowed, Math.max(MIN_LIST_WIDTH_PX, Math.round(px)));
+  }
+
+  function applyListPaneWidth(px, persist) {
+    if (!appEl) return;
+    const clamped = clampListPaneWidth(px);
+    appEl.style.setProperty("--articles-list-w", `${clamped}px`);
+    if (persist) {
+      try {
+        localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(clamped));
+      } catch (_e) {}
+    }
+  }
+
+  function resetListPaneWidth() {
+    if (!appEl) return;
+    appEl.style.removeProperty("--articles-list-w");
+    try {
+      localStorage.removeItem(LIST_WIDTH_STORAGE_KEY);
+    } catch (_e) {}
+  }
+
+  function initListPaneWidth() {
+    if (!appEl || isMobileReaderLayout()) return;
+    try {
+      const saved = localStorage.getItem(LIST_WIDTH_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          applyListPaneWidth(parsed, false);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  if (resizerEl && appEl) {
+    let dragging = false;
+    let dragStartX = 0;
+    let dragStartWidth = DEFAULT_LIST_WIDTH_PX;
+
+    resizerEl.addEventListener("pointerdown", (e) => {
+      if (isMobileReaderLayout() || e.button !== 0) return;
+      e.preventDefault();
+      const listPane = appEl.querySelector(".articles-list-pane");
+      dragStartWidth = listPane ? listPane.getBoundingClientRect().width : DEFAULT_LIST_WIDTH_PX;
+      dragStartX = e.clientX;
+      dragging = true;
+      document.body.classList.add("is-resizing-panes");
+      if (resizerEl.setPointerCapture) {
+        resizerEl.setPointerCapture(e.pointerId);
+      }
+    });
+
+    resizerEl.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      applyListPaneWidth(dragStartWidth + (e.clientX - dragStartX), false);
+    });
+
+    function stopResizeDrag(e) {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove("is-resizing-panes");
+      if (e && resizerEl.releasePointerCapture && resizerEl.hasPointerCapture && resizerEl.hasPointerCapture(e.pointerId)) {
+        resizerEl.releasePointerCapture(e.pointerId);
+      }
+      const listPane = appEl.querySelector(".articles-list-pane");
+      if (listPane) {
+        applyListPaneWidth(listPane.getBoundingClientRect().width, true);
+      }
+    }
+
+    resizerEl.addEventListener("pointerup", stopResizeDrag);
+    resizerEl.addEventListener("pointercancel", stopResizeDrag);
+    resizerEl.addEventListener("dblclick", resetListPaneWidth);
+    resizerEl.addEventListener("keydown", (e) => {
+      if (isMobileReaderLayout()) return;
+      const step = e.shiftKey ? 64 : 24;
+      const listPane = appEl.querySelector(".articles-list-pane");
+      const curWidth = listPane ? listPane.getBoundingClientRect().width : DEFAULT_LIST_WIDTH_PX;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        applyListPaneWidth(curWidth - step, true);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        applyListPaneWidth(curWidth + step, true);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        resetListPaneWidth();
+      }
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (!appEl || isMobileReaderLayout()) return;
+    const curVar = appEl.style.getPropertyValue("--articles-list-w");
+    if (curVar) {
+      const parsed = Number.parseFloat(curVar);
+      if (Number.isFinite(parsed)) applyListPaneWidth(parsed, false);
+    }
+  });
+
+  const drawerCheckbox = document.getElementById("drawer-toggle");
+  if (drawerCheckbox) {
+    drawerCheckbox.addEventListener("change", () => {
+      window.setTimeout(() => {
+        if (!appEl || isMobileReaderLayout()) return;
+        const curVar = appEl.style.getPropertyValue("--articles-list-w");
+        if (curVar) {
+          const parsed = Number.parseFloat(curVar);
+          if (Number.isFinite(parsed)) applyListPaneWidth(parsed, false);
+        }
+      }, 220);
+    });
+  }
+
   // Initial render & load
+  initListPaneWidth();
   syncSidebarActiveClass();
   syncSidebarCounts();
   syncMobileBottomNav(null);

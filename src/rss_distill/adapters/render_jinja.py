@@ -121,6 +121,9 @@ class JinjaRenderer:
             total_unread_count=view.total_unread_count,
             saved_count=view.saved_count,
             saved_counts_by_feed=view.saved_counts_by_feed,
+            auto_mark_read_mode=view.auto_mark_read_mode,
+            auto_mark_read_delay_seconds=view.auto_mark_read_delay_seconds,
+            mobile_after_mark_read=view.mobile_after_mark_read,
             header_status=header_status,
         )
 

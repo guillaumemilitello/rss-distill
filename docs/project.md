@@ -43,6 +43,9 @@ reader:
   max_chars_per_article: 6000
   min_words: 120
   on_demand_processing: true           # true = scheduled/refresh runs fetch only; extract & compress on demand
+  auto_mark_read_mode: "tldr_and_timer"  # "tldr_and_timer" | "tldr_ready" | "timer" | "off"
+  auto_mark_read_delay_seconds: 3        # 0–120 seconds delay before auto-marking read
+  mobile_after_mark_read: "back_to_list" # "back_to_list" | "next_article"
 
 llm:
   enabled: true                        # false → passthrough only

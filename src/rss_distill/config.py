@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from rss_distill.domain import AutoMarkReadMode, MobileAfterMarkRead
+
 KNOWN_LLM_PROVIDERS = frozenset({"gemini", "fake"})
 KNOWN_EXTRACTION_STRATEGIES = frozenset({"rss_content", "trafilatura", "bs4", "rss_summary"})
 KNOWN_DEDUPE_STRATEGIES = frozenset({"shingle"})
@@ -47,6 +49,9 @@ class ReaderConfig(ConfigModel):
     min_words: int = Field(default=120, ge=0)
     max_issues_retained: int = Field(default=10, ge=1, le=200)
     on_demand_processing: bool = True
+    auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
+    auto_mark_read_delay_seconds: int = Field(default=3, ge=0, le=120)
+    mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"
 
 
 class ModelProfileConfig(ConfigModel):

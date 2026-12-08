@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 ArticleStatus = Literal["pending", "delivered", "ignored"]
 ArticleSortOrder = Literal["newest", "oldest"]
 ArticlesViewMode = Literal["all", "group", "feed", "saved"]
+AutoMarkReadMode = Literal["off", "tldr_ready", "timer", "tldr_and_timer"]
+MobileAfterMarkRead = Literal["back_to_list", "next_article"]
 IgnoreReason = Literal["bootstrap", "too_old", "blocked", "repeat"]
 StoryKind = Literal["new", "followup", "passthrough", "other"]
 RunTrigger = Literal["schedule", "startup", "manual", "cli"]
@@ -352,6 +354,9 @@ class ArticlesView(DomainModel):
     total_unread_count: int = 0
     saved_count: int = 0
     saved_counts_by_feed: dict[int, int] = Field(default_factory=dict)
+    auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
+    auto_mark_read_delay_seconds: int = 3
+    mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"
 
 
 class StageStat(DomainModel):
@@ -455,6 +460,7 @@ class SettingField(DomainModel):
     max_value: float | None = None
     step: float | None = None
     options: list[str] = Field(default_factory=list)
+    option_labels: dict[str, str] = Field(default_factory=dict)
     rows: int = 3
     help_text: str = ""
     required: bool = False

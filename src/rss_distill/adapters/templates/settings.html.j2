@@ -400,7 +400,7 @@
                         {% if f.kind == "select" %}
                           <select name="{{ f.name }}">
                             {% for opt in f.options %}
-                              <option value="{{ opt }}" {% if cur_val == opt %}selected{% endif %}>{{ opt }}</option>
+                              <option value="{{ opt }}" {% if cur_val == opt %}selected{% endif %}>{{ f.option_labels.get(opt, opt) }}</option>
                             {% endfor %}
                           </select>
                         {% elif f.kind in ["number", "float"] %}

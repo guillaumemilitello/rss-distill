@@ -17,6 +17,7 @@ from rss_distill.domain import (
     ArticleImage,
     ArticleSortOrder,
     ArticleStatus,
+    CachedIcon,
     ClusterKind,
     Feed,
     FeedArticleCounts,
@@ -53,6 +54,8 @@ def _row_to_feed(row: sqlite3.Row) -> Feed:
         consecutive_failures=int(row["consecutive_failures"]),
         last_error=row["last_error"],
         last_checked_at=_parse_dt(row["last_checked_at"]),
+        icon_key=row["icon_key"],
+        icon_checked_at=_parse_dt(row["icon_checked_at"]),
         article_count=int(row["article_count"] or 0),
         read_count=int(row["read_count"] or 0),
         unread_count=int(row["unread_count"] or 0),
@@ -777,6 +780,88 @@ class SqliteRepository:
             )
         except sqlite3.Error as exc:
             raise RepositoryError(f"get_article_image failed: {exc}") from exc
+
+    def update_feed_icon(
+        self,
+        feed_id: int,
+        *,
+        icon_key: str | None,
+        checked_at: datetime,
+    ) -> None:
+        """Persist feed icon key + check timestamp and clean up superseded feed icons."""
+        try:
+            self._conn.execute(
+                "UPDATE feeds SET icon_key = ?, icon_checked_at = ? WHERE id = ?",
+                (icon_key, checked_at.isoformat(), feed_id),
+            )
+            prefix = f"feed:{feed_id}:%"
+            if icon_key is not None and icon_key.startswith(f"feed:{feed_id}:"):
+                self._conn.execute(
+                    "DELETE FROM cached_icons WHERE icon_key LIKE ? AND icon_key != ?",
+                    (prefix, icon_key),
+                )
+            else:
+                self._conn.execute("DELETE FROM cached_icons WHERE icon_key LIKE ?", (prefix,))
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_feed_icon failed: {exc}") from exc
+
+    def save_cached_icon(
+        self,
+        icon_key: str,
+        *,
+        source_url: str | None,
+        content_type: str,
+        data: bytes,
+        updated_at: datetime,
+    ) -> None:
+        """Insert or replace a cached icon blob."""
+        try:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO cached_icons (
+                    icon_key, source_url, content_type, data, size_bytes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    icon_key,
+                    source_url,
+                    content_type,
+                    sqlite3.Binary(data),
+                    len(data),
+                    updated_at.isoformat(),
+                ),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"save_cached_icon failed: {exc}") from exc
+
+    def get_cached_icon(self, icon_key: str) -> CachedIcon | None:
+        """Return a cached icon by key, or None if absent."""
+        try:
+            row = self._conn.execute(
+                "SELECT icon_key, source_url, content_type, data, size_bytes, updated_at "
+                "FROM cached_icons WHERE icon_key = ?",
+                (icon_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            return CachedIcon(
+                icon_key=str(row["icon_key"]),
+                source_url=row["source_url"],
+                content_type=str(row["content_type"]),
+                data=bytes(row["data"]),
+                size_bytes=int(row["size_bytes"]),
+                updated_at=datetime.fromisoformat(str(row["updated_at"])),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_cached_icon failed: {exc}") from exc
+
+    def list_cached_icon_keys(self) -> set[str]:
+        """Return all icon keys currently stored in cached_icons."""
+        try:
+            rows = self._conn.execute("SELECT icon_key FROM cached_icons").fetchall()
+            return {str(r["icon_key"]) for r in rows}
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_cached_icon_keys failed: {exc}") from exc
 
     def update_article_compression(
         self,

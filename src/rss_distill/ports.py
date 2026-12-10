@@ -16,6 +16,7 @@ from rss_distill.domain import (
     ArticleImage,
     ArticleSortOrder,
     ArticlesView,
+    CachedIcon,
     CompressionContext,
     CompressionResult,
     DedupeResult,
@@ -34,6 +35,7 @@ from rss_distill.domain import (
     ModelTokenUsage,
     NewArticle,
     ParsedFeed,
+    ResolvedIcon,
     Run,
     RunStatus,
     RunTrigger,
@@ -256,6 +258,28 @@ class Repository(Protocol):
 
     def get_article_image(self, article_id: int) -> ArticleImage | None: ...
 
+    def update_feed_icon(
+        self,
+        feed_id: int,
+        *,
+        icon_key: str | None,
+        checked_at: datetime,
+    ) -> None: ...
+
+    def save_cached_icon(
+        self,
+        icon_key: str,
+        *,
+        source_url: str | None,
+        content_type: str,
+        data: bytes,
+        updated_at: datetime,
+    ) -> None: ...
+
+    def get_cached_icon(self, icon_key: str) -> CachedIcon | None: ...
+
+    def list_cached_icon_keys(self) -> set[str]: ...
+
     def update_article_compression(
         self,
         article_id: int,
@@ -381,6 +405,8 @@ class Renderer(Protocol):
         backups: list[str] | None = None,
         read_only: bool = False,
         header_status: HeaderStatus | None = None,
+        feed_icons: dict[str, ResolvedIcon] | None = None,
+        group_icons: dict[str, ResolvedIcon] | None = None,
     ) -> str: ...
 
     def render_diagnostics(
@@ -406,6 +432,12 @@ class Scheduler(Protocol):
 
 
 class ImageProcessor(Protocol):
-    """Normalizes/compresses downloaded article images before storage."""
+    """Normalizes/compresses downloaded article images and icons before storage."""
 
-    def process(self, data: bytes, content_type: str) -> tuple[str, bytes]: ...
+    def process(
+        self,
+        data: bytes,
+        content_type: str,
+        *,
+        max_dimension: int | None = None,
+    ) -> tuple[str, bytes]: ...

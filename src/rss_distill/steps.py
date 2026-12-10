@@ -92,6 +92,7 @@ class FetchStep:
             feed_parser=container.feed_parser,
             repo=container.repository,
             skip_manual=(trigger == "schedule"),
+            image_processor=container.image_processor,
         )
         feeds_by_url = {f.url: f for f in container.repository.list_feeds()}
         for feed_cfg in container.config.feeds:

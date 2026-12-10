@@ -140,6 +140,7 @@
        data-read-since="{{ read_since.isoformat() if read_since else '' }}"
        data-total-unread="{{ total_unread_count }}"
        data-saved-count="{{ saved_count }}"
+       data-show-article-preview="{{ '1' if show_article_preview else '0' }}"
        data-auto-mark-read-mode="{{ auto_mark_read_mode }}"
        data-auto-mark-read-delay="{{ auto_mark_read_delay_seconds }}"
        data-mobile-after-mark-read="{{ mobile_after_mark_read }}">

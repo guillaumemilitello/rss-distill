@@ -99,8 +99,15 @@ def _strip_html_plain(raw: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
-def _build_article_excerpt(art: Article, max_chars: int = 160) -> str | None:
-    """Return a clean plain-text preview snippet from cached TL;DR if available."""
+def _build_article_excerpt(
+    art: Article,
+    max_chars: int = 160,
+    *,
+    enabled: bool = True,
+) -> str | None:
+    """Return a plain-text preview snippet (preferring cached TL;DR over RSS text) when enabled."""
+    if not enabled:
+        return None
     candidate = ""
     if art.compressed_text:
         comp = art.compressed_text.strip()
@@ -113,6 +120,8 @@ def _build_article_excerpt(art: Article, max_chars: int = 160) -> str | None:
                 candidate = parsed["tldr"]
         if not candidate:
             candidate = comp
+    if not candidate:
+        candidate = art.rss_text or art.summary or art.extracted_text or ""
     if not candidate:
         return None
     cleaned = _strip_html_plain(candidate)
@@ -625,6 +634,7 @@ def create_app(
                 total_unread_count=total_unread_count,
                 saved_count=saved_count,
                 saved_counts_by_feed=saved_counts_by_feed,
+                show_article_preview=cur.config.reader.show_article_preview,
                 auto_mark_read_mode=cur.config.reader.auto_mark_read_mode,
                 auto_mark_read_delay_seconds=cur.config.reader.auto_mark_read_delay_seconds,
                 mobile_after_mark_read=cur.config.reader.mobile_after_mark_read,
@@ -797,7 +807,10 @@ def create_app(
                     mode="json"
                 ),
                 "title": a.title,
-                "excerpt": _build_article_excerpt(a),
+                "excerpt": _build_article_excerpt(
+                    a,
+                    enabled=cur.config.reader.show_article_preview,
+                ),
                 "canonical_url": a.canonical_url,
                 "published_at": a.published_at.isoformat() if a.published_at else None,
                 "discovered_at": a.discovered_at.isoformat(),

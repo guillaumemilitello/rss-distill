@@ -13,6 +13,7 @@ reader:
   max_batches_per_run: 2
   max_chars_per_article: 6000
   min_words: 120
+  show_article_preview: false
   auto_mark_read_mode: "tldr_and_timer" # "tldr_and_timer" | "tldr_ready" | "timer" | "off"
   auto_mark_read_delay_seconds: 3
   mobile_after_mark_read: "back_to_list" # "back_to_list" | "next_article"

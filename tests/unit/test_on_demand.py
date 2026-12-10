@@ -201,3 +201,57 @@ def test_run_once_skips_extract_and_compress_when_on_demand_enabled(tmp_path: Pa
         _ = Extraction
     finally:
         container.repository.close()
+
+
+def test_extract_and_compress_preserves_concurrent_read_state(tmp_path: Path) -> None:
+    from pydantic import BaseModel
+
+    from rss_distill.domain import LLMRequest, LLMResponse
+
+    clock = FixedClock()
+    container: AppContainer | None = None
+    target_id = 0
+
+    class ConcurrentReadProvider:
+        def generate[T: BaseModel](self, req: LLMRequest[T]) -> LLMResponse[T]:
+            assert container is not None
+            with container.repository.transaction():
+                container.repository.set_article_read(target_id, clock.now())
+            out = req.output_schema.model_validate(
+                {"tldr": "Fresh TLDR.", "key_points": ["Point A", "Point B"]}
+            )
+            return LLMResponse(
+                output=out,
+                provider="fake",
+                model="fake-model",
+                input_tokens=10,
+                output_tokens=5,
+            )
+
+    provider = ConcurrentReadProvider()
+    container = build_app(
+        _make_config(tmp_path),
+        overrides={
+            "http": FakeHttpClient({}),
+            "extractor": FakeExtractor(method="trafilatura"),
+            "clock": clock,
+            "compress_provider_resolver": lambda _p, _m: provider,
+        },
+    )
+    try:
+        target_id = _insert_pending_article(container)
+        updated = extract_and_compress_article(
+            target_id,
+            config=container.config,
+            clock=container.clock,
+            http=container.http,
+            extractor=container.extractor,
+            repo=container.repository,
+            provider_resolver=container.compress_provider_resolver,
+            image_processor=None,
+        )
+        assert updated is not None
+        assert updated.compressed_text is not None
+        assert updated.read_at == clock.now()
+    finally:
+        container.repository.close()

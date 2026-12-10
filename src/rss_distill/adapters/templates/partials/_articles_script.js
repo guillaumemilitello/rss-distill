@@ -852,6 +852,23 @@
       excerptEl.textContent = parsedComp.tldr;
     }
 
+    const meta = row.querySelector(".article-row-meta");
+    if (meta) {
+      const existingSource = meta.querySelector(".article-source-label");
+      const existingSep = meta.querySelector(".article-source-sep");
+      if (isRead) {
+        if (existingSource) existingSource.remove();
+        if (existingSep) existingSep.remove();
+      } else if (shouldShowSourcePill() && !existingSource) {
+        const feedInfo = feedsMeta[String(art.feed_id)];
+        const feedName = art.feed_name || (feedInfo ? feedInfo.name : "");
+        if (feedName) {
+          const tsEl = meta.querySelector(".tabular");
+          appendSourcePill(meta, { ...art, feed_name: feedName }, tsEl);
+        }
+      }
+    }
+
     const badges = row.querySelector(".article-badges");
     if (badges) {
       if (art.extracted_text && !badges.querySelector(".badge-extracted")) {
@@ -859,12 +876,6 @@
       }
       if (art.compressed_text && !badges.querySelector(".badge-compressed")) {
         badges.appendChild(createCompressedIconBadge());
-      }
-      const existingRead = badges.querySelector(".badge-read-state");
-      if (isRead && !existingRead) {
-        badges.appendChild(el("span", "badge badge-idle badge-read-state", "Read"));
-      } else if (!isRead && existingRead) {
-        existingRead.remove();
       }
     }
 
@@ -1485,6 +1496,26 @@
     }
   }
 
+  function shouldShowSourcePill() {
+    return state.view === "all" || state.view === "group" || (state.view === "saved" && !state.feedId);
+  }
+
+  function appendSourcePill(meta, item, beforeEl = null) {
+    const feedInfo = feedsMeta[String(item.feed_id)];
+    const iconMeta = item.feed_icon || (feedInfo ? feedInfo.icon : null);
+    const sourceLabel = el("span", "article-source-label");
+    sourceLabel.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
+    sourceLabel.appendChild(document.createTextNode(item.feed_name));
+    const sep = el("span", "article-source-sep", "·");
+    if (beforeEl) {
+      meta.insertBefore(sourceLabel, beforeEl);
+      meta.insertBefore(sep, beforeEl);
+    } else {
+      meta.appendChild(sourceLabel);
+      meta.appendChild(sep);
+    }
+  }
+
   function buildArticleRow(item, showSourcePill) {
     const isRead = Boolean(item.is_read || item.read_at);
     const isSaved = Boolean(item.is_saved || item.saved_at);
@@ -1504,14 +1535,8 @@
 
     const meta = el("div", "article-row-meta");
     meta.appendChild(el("span", "article-unread-dot"));
-    if (showSourcePill && item.feed_name) {
-      const feedInfo = feedsMeta[String(item.feed_id)];
-      const iconMeta = item.feed_icon || (feedInfo ? feedInfo.icon : null);
-      const sourceLabel = el("span", "article-source-label");
-      sourceLabel.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
-      sourceLabel.appendChild(document.createTextNode(item.feed_name));
-      meta.appendChild(sourceLabel);
-      meta.appendChild(el("span", null, "·"));
+    if (showSourcePill && item.feed_name && !isRead) {
+      appendSourcePill(meta, item);
     }
     const tsIso = item.published_at || item.discovered_at;
     const tsEl = el("span", "tabular", formatTimeAgo(tsIso));
@@ -1532,7 +1557,6 @@
     }
     if (item.has_extracted) badges.appendChild(createExtractedIconBadge());
     if (item.has_compressed) badges.appendChild(createCompressedIconBadge());
-    if (isRead) badges.appendChild(el("span", "badge badge-idle badge-read-state", "Read"));
     foot.appendChild(badges);
 
     const actions = el("div", "article-row-actions");
@@ -1633,7 +1657,7 @@
       else if (state.readSince) params.set("read_since", state.readSince);
       if (state.includeIgnored) params.set("include_ignored", "true");
     }
-    const showSourcePill = state.view === "all" || state.view === "group" || (state.view === "saved" && !state.feedId);
+    const showSourcePill = shouldShowSourcePill();
     try {
       const resp = await fetch(`/api/articles?${params.toString()}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -1846,6 +1870,10 @@
           document.querySelectorAll("#articles-list .article-row").forEach((c) => {
             c.dataset.isRead = "1";
             c.classList.add("article-read");
+            const src = c.querySelector(".article-source-label");
+            if (src) src.remove();
+            const sep = c.querySelector(".article-source-sep");
+            if (sep) sep.remove();
           });
         }
         showToast("All visible articles marked as read");

@@ -552,6 +552,8 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert articles_soup.find(id="reader-back-btn") is not None
         assert "triggerAutoCompress" in articles_html
         assert "evaluateAutoMarkRead" in articles_html
+        assert "badge-read-state" not in articles_html
+        assert "if (showSourcePill && item.feed_name && !isRead)" in articles_html
 
         settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
         assert settings_soup.find("nav", class_="settings-pills") is not None

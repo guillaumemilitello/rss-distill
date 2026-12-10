@@ -298,6 +298,20 @@
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+#view-title-icon {
+  display: inline-flex;
+  align-items: center;
+}
+#view-title-icon:empty {
+  display: none;
+}
+.article-source-label,
+.source-pill,
+.reader-topbar-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
 
 .view-header-actions {
   display: inline-flex;

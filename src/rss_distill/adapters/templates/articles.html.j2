@@ -1,4 +1,5 @@
 {% extends "base.html.j2" %}
+{% from "partials/_icons.html.j2" import render_entity_icon %}
 {% set has_sidebar = true %}
 {% set active_tab = "articles" %}
 {% block body_class %}page-articles{% endblock %}
@@ -62,6 +63,7 @@
                  data-nav-view="saved"
                  data-feed-id="{{ sf.feed.id }}">
                 <span class="sidebar-item-left">
+                  {{ render_entity_icon(sf.icon, "feed", "entity-icon entity-icon-sm") }}
                   <span class="sidebar-item-label">{{ sf.feed.name }}</span>
                 </span>
                 <span class="sidebar-item-right">
@@ -85,6 +87,7 @@
                data-nav-view="group"
                data-category="{{ grp.category }}">
               <span class="sidebar-item-left">
+                {{ render_entity_icon(grp.icon, "group", "entity-icon") }}
                 <span class="sidebar-item-label">{{ grp.category }}</span>
               </span>
               <span class="sidebar-item-right">
@@ -102,6 +105,7 @@
                    data-category="{{ fs.feed.category }}">
                   <span class="sidebar-item-left">
                     <span class="sidebar-status-dot{% if fs.refreshing %} is-refreshing{% elif fs.feed.consecutive_failures > 0 %} is-error{% endif %}" title="{% if fs.refreshing %}Refreshing…{% elif fs.feed.consecutive_failures > 0 %}Error ({{ fs.feed.consecutive_failures }}x){% endif %}"></span>
+                    {{ render_entity_icon(fs.icon, "feed", "entity-icon") }}
                     <span class="sidebar-item-label">{{ fs.feed.name }}</span>
                   </span>
                   <span class="sidebar-item-right">
@@ -145,6 +149,15 @@
       <div class="view-header" id="articles-view-header">
         <div class="view-header-left">
           <div class="view-title-row">
+            <span id="view-title-icon">
+              {% if view_mode == 'saved' and selected_feed_id and feeds_meta.get(selected_feed_id|string) %}
+                {{ render_entity_icon(feed_icons.get(selected_feed_id), "feed", "entity-icon entity-icon-lg") }}
+              {% elif view_mode == 'group' and selected_category %}
+                {{ render_entity_icon(group_icons.get(selected_category), "group", "entity-icon entity-icon-lg") }}
+              {% elif view_mode == 'feed' and selected_feed_id and feeds_meta.get(selected_feed_id|string) %}
+                {{ render_entity_icon(feed_icons.get(selected_feed_id), "feed", "entity-icon entity-icon-lg") }}
+              {% endif %}
+            </span>
             <h1 id="view-title">
               {% if view_mode == 'saved' %}
                 {% if selected_feed_id and feeds_meta.get(selected_feed_id|string) %}
@@ -405,5 +418,6 @@
   </div>
 
   <script type="application/json" id="feeds-meta-json">{{ feeds_meta | tojson }}</script>
+  <script type="application/json" id="group-icons-json">{{ group_icons_meta | tojson }}</script>
   <script>{% include "partials/_articles_script.js" %}</script>
 {% endblock %}

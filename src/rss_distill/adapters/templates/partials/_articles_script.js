@@ -3,6 +3,8 @@
   const appEl = document.getElementById("articles-app");
   const metaEl = document.getElementById("feeds-meta-json");
   const feedsMeta = metaEl ? JSON.parse(metaEl.textContent || "{}") : {};
+  const groupIconsEl = document.getElementById("group-icons-json");
+  const groupIcons = groupIconsEl ? JSON.parse(groupIconsEl.textContent || "{}") : {};
 
   const state = {
     view: appEl ? appEl.dataset.view || "all" : "all",
@@ -278,6 +280,52 @@
     return svg;
   }
 
+  function createDefaultEntitySvg(fallbackKind) {
+    if (fallbackKind === "group") {
+      return createSvgIcon([
+        "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
+      ]);
+    }
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = createSvgIcon(["M4 11a9 9 0 0 1 9 9", "M4 4a16 16 0 0 1 16 16"]);
+    const circle = document.createElementNS(svgNS, "circle");
+    circle.setAttribute("cx", "5");
+    circle.setAttribute("cy", "19");
+    circle.setAttribute("r", "1");
+    circle.setAttribute("fill", "currentColor");
+    svg.appendChild(circle);
+    return svg;
+  }
+
+  function createEntityIconEl(iconMeta, fallbackKind = "feed", extraClass = "") {
+    const cls = extraClass ? `entity-icon ${extraClass}` : "entity-icon";
+    if (iconMeta && iconMeta.kind === "emoji" && iconMeta.value) {
+      const span = el("span", `${cls} entity-icon-emoji`, iconMeta.value);
+      span.setAttribute("aria-hidden", "true");
+      return span;
+    }
+    if (iconMeta && iconMeta.kind === "image" && iconMeta.value) {
+      const wrap = el("span", `${cls} entity-icon-wrap`);
+      wrap.setAttribute("aria-hidden", "true");
+      const img = el("img", "entity-icon-img");
+      img.src = iconMeta.value;
+      img.alt = "";
+      img.loading = "lazy";
+      img.addEventListener("error", () => wrap.classList.add("is-fallback"));
+      const fallbackSvg = createDefaultEntitySvg(fallbackKind);
+      fallbackSvg.setAttribute("class", "entity-icon-fallback");
+      wrap.appendChild(img);
+      wrap.appendChild(fallbackSvg);
+      return wrap;
+    }
+    const wrap = el("span", `${cls} entity-icon-wrap is-default`);
+    wrap.setAttribute("aria-hidden", "true");
+    const fallbackSvg = createDefaultEntitySvg(fallbackKind);
+    fallbackSvg.setAttribute("class", "entity-icon-fallback");
+    wrap.appendChild(fallbackSvg);
+    return wrap;
+  }
+
   function createIconBadge(className, label, paths) {
     const badge = el("span", `badge badge-icon ${className}`);
     badge.title = label;
@@ -441,7 +489,13 @@
       if (!meta) return;
       const unread = Number(meta.unread_count || 0);
       const link = li.querySelector("a.sidebar-nav-item");
-      if (link) link.classList.toggle("is-muted", unread <= 0);
+      if (link) {
+        link.classList.toggle("is-muted", unread <= 0);
+        const existingIcon = link.querySelector(".sidebar-item-left > .entity-icon");
+        if (existingIcon && meta.icon) {
+          existingIcon.replaceWith(createEntityIconEl(meta.icon, "feed"));
+        }
+      }
       const badge = li.querySelector(".sidebar-feed-count");
       if (badge) {
         badge.textContent = String(unread);
@@ -486,6 +540,7 @@
       a.dataset.feedId = String(f.id);
       if (state.view === "saved" && state.feedId === f.id) a.classList.add("active");
       const left = el("span", "sidebar-item-left");
+      left.appendChild(createEntityIconEl(f.icon, "feed", "entity-icon-sm"));
       left.appendChild(el("span", "sidebar-item-label", f.name));
       const right = el("span", "sidebar-item-right");
       right.appendChild(el("span", "sidebar-count has-saved sidebar-saved-feed-count", String(f.saved_count)));
@@ -511,6 +566,7 @@
   }
 
   function renderViewHeader() {
+    const titleIconEl = document.getElementById("view-title-icon");
     const titleEl = document.getElementById("view-title");
     const catBadge = document.getElementById("view-category-badge");
     const countBadge = document.getElementById("total-unread-badge");
@@ -529,6 +585,17 @@
     const feedMeta = state.feedId ? feedsMeta[String(state.feedId)] : null;
     const activeCount = computeActiveViewCount();
 
+    if (titleIconEl) {
+      titleIconEl.textContent = "";
+      if (isSaved && feedMeta) {
+        titleIconEl.appendChild(createEntityIconEl(feedMeta.icon, "feed", "entity-icon-lg"));
+      } else if (state.view === "group" && state.category) {
+        titleIconEl.appendChild(createEntityIconEl(groupIcons[state.category], "group", "entity-icon-lg"));
+      } else if (state.view === "feed" && feedMeta) {
+        titleIconEl.appendChild(createEntityIconEl(feedMeta.icon, "feed", "entity-icon-lg"));
+      }
+    }
+
     if (titleEl) {
       if (isSaved) {
         titleEl.textContent = feedMeta ? `Saved · ${feedMeta.name}` : "Saved";
@@ -543,8 +610,12 @@
 
     if (catBadge) {
       if (state.view === "feed" && feedMeta) {
-        catBadge.textContent = feedMeta.category;
-        catBadge.style.display = "";
+        catBadge.textContent = "";
+        catBadge.appendChild(createEntityIconEl(groupIcons[feedMeta.category], "group", "entity-icon-sm"));
+        catBadge.appendChild(document.createTextNode(feedMeta.category));
+        catBadge.style.display = "inline-flex";
+        catBadge.style.alignItems = "center";
+        catBadge.style.gap = "0.3rem";
       } else {
         catBadge.style.display = "none";
       }
@@ -988,7 +1059,12 @@
 
     const topMeta = document.getElementById("reader-topbar-meta");
     if (topMeta) {
-      topMeta.textContent = art ? `${feedName} · ${formatLocalTs(tsIso)}` : "";
+      topMeta.textContent = "";
+      if (art) {
+        const iconMeta = art.feed_icon || (feedInfo ? feedInfo.icon : null);
+        topMeta.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
+        topMeta.appendChild(document.createTextNode(`${feedName} · ${formatLocalTs(tsIso)}`));
+      }
     }
 
     const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
@@ -1055,7 +1131,11 @@
     const articleEl = el("article", "reader-article");
 
     const kicker = el("div", "reader-article-kicker");
-    kicker.appendChild(el("span", "source-pill", feedName));
+    const sourcePill = el("span", "source-pill");
+    const feedIconMeta = art.feed_icon || (feedInfo ? feedInfo.icon : null);
+    sourcePill.appendChild(createEntityIconEl(feedIconMeta, "feed", "entity-icon-sm"));
+    sourcePill.appendChild(document.createTextNode(feedName));
+    kicker.appendChild(sourcePill);
     kicker.appendChild(el("span", null, `${formatLocalTs(tsIso)} · ${formatTimeAgo(tsIso)} ago`));
     if (art.status && art.status !== "pending") {
       kicker.appendChild(el("span", `badge ${art.status === "ignored" ? "badge-warning" : "badge-idle"}`, art.status));
@@ -1425,7 +1505,12 @@
     const meta = el("div", "article-row-meta");
     meta.appendChild(el("span", "article-unread-dot"));
     if (showSourcePill && item.feed_name) {
-      meta.appendChild(el("span", "article-source-label", item.feed_name));
+      const feedInfo = feedsMeta[String(item.feed_id)];
+      const iconMeta = item.feed_icon || (feedInfo ? feedInfo.icon : null);
+      const sourceLabel = el("span", "article-source-label");
+      sourceLabel.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
+      sourceLabel.appendChild(document.createTextNode(item.feed_name));
+      meta.appendChild(sourceLabel);
       meta.appendChild(el("span", null, "·"));
     }
     const tsIso = item.published_at || item.discovered_at;

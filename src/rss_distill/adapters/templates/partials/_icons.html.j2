@@ -1,0 +1,28 @@
+{% macro render_entity_icon(icon, fallback="feed", cls="entity-icon") -%}
+  {%- if icon and icon.kind == "emoji" and icon.value -%}
+    <span class="{{ cls }} entity-icon-emoji" aria-hidden="true">{{ icon.value }}</span>
+  {%- elif icon and icon.kind == "image" and icon.value -%}
+    <span class="{{ cls }} entity-icon-wrap" aria-hidden="true">
+      <img class="entity-icon-img" src="{{ icon.value }}" alt="" loading="lazy" onerror="this.parentElement.classList.add('is-fallback')">
+      {{ render_default_svg(fallback, "entity-icon-fallback") }}
+    </span>
+  {%- else -%}
+    <span class="{{ cls }} entity-icon-wrap is-default" aria-hidden="true">
+      {{ render_default_svg(fallback, "entity-icon-fallback") }}
+    </span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro render_default_svg(fallback="feed", cls="entity-icon-fallback") -%}
+  {%- if fallback == "group" -%}
+    <svg class="{{ cls }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+    </svg>
+  {%- else -%}
+    <svg class="{{ cls }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 11a9 9 0 0 1 9 9" />
+      <path d="M4 4a16 16 0 0 1 16 16" />
+      <circle cx="5" cy="19" r="1" fill="currentColor" />
+    </svg>
+  {%- endif -%}
+{%- endmacro %}

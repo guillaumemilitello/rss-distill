@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import parse_qs
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
@@ -36,8 +36,19 @@ from rss_distill.config import (
     planned_next_run_at,
     resolve_config_path,
     save_config,
+    validate_icon_spec,
 )
 from rss_distill.container import AppContainer, rebuild_for_config
+from rss_distill.core.icons import (
+    ICON_KEY_RE,
+    classify_icon_spec,
+    fetch_icon_bytes,
+    icon_upload_key,
+    icon_url_key,
+    prepare_icon_bytes,
+    resolve_feed_icon,
+    resolve_group_icon,
+)
 from rss_distill.domain import (
     Article,
     ArticleSortOrder,
@@ -46,6 +57,7 @@ from rss_distill.domain import (
     Feed,
     FeedArticleCounts,
     FeedArticleSummary,
+    ResolvedIcon,
     RunTrigger,
 )
 from rss_distill.logging_config import format_logs_text, set_log_level
@@ -61,6 +73,7 @@ from rss_distill.pipeline import (
     should_catch_up,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, apply_form_updates, get_section
+from rss_distill.web_forms import ParsedForm, parse_form_body
 from rss_distill.web_security import (
     SESSION_COOKIE_NAME,
     build_diagnostics_view,
@@ -118,10 +131,14 @@ def _list_backups(config_path: Path) -> list[str]:
     return [f.name for f in sorted(history_dir.glob("config.*.yaml"), reverse=True)[:20]]
 
 
+async def _read_parsed_form(request: Request) -> ParsedForm:
+    raw_body = await request.body()
+    content_type = request.headers.get("content-type", "")
+    return parse_form_body(content_type, raw_body)
+
+
 async def _read_form(request: Request) -> dict[str, str]:
-    raw_body = (await request.body()).decode("utf-8", errors="replace")
-    parsed = parse_qs(raw_body, keep_blank_values=True)
-    return {k: v[0] for k, v in parsed.items() if v}
+    return (await _read_parsed_form(request)).fields
 
 
 def _parse_dt_input(raw: str | None) -> datetime | None:
@@ -378,11 +395,93 @@ def create_app(
         feed_executor.submit(_run_feed_task, cur, feed_cfg, force=force)
         return feed.id, True
 
+    def _resolve_icon_maps(
+        cur: AppContainer,
+    ) -> tuple[dict[int, ResolvedIcon], dict[str, ResolvedIcon], dict[str, ResolvedIcon]]:
+        feeds = cur.repository.list_feeds()
+        feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
+        cached_keys = cur.repository.list_cached_icon_keys()
+        feed_icons_by_id: dict[int, ResolvedIcon] = {}
+        feed_icons_by_url: dict[str, ResolvedIcon] = {}
+        for feed in feeds:
+            cfg = feed_cfg_by_url.get(feed.url)
+            resolved = resolve_feed_icon(feed, cfg.icon if cfg else None, cached_keys)
+            feed_icons_by_id[feed.id] = resolved
+            feed_icons_by_url[feed.url] = resolved
+        for cfg in cur.config.feeds:
+            if cfg.url not in feed_icons_by_url:
+                feed_icons_by_url[cfg.url] = resolve_feed_icon(None, cfg.icon, cached_keys)
+        categories = {f.category for f in cur.config.feeds} | set(cur.config.group_icons.keys())
+        group_icons = {
+            cat: resolve_group_icon(cur.config.group_icons.get(cat), cached_keys)
+            for cat in categories
+        }
+        return feed_icons_by_id, feed_icons_by_url, group_icons
+
+    def _process_icon_form_submission(
+        cur: AppContainer,
+        parsed_form: ParsedForm,
+        *,
+        current_spec: str | None = None,
+    ) -> str | None:
+        fields = parsed_form.fields
+        if fields.get("clear_icon"):
+            return None
+        uploaded = parsed_form.files.get("icon_file")
+        if uploaded is not None and uploaded.data:
+            processed = prepare_icon_bytes(
+                uploaded.data,
+                max_bytes=cur.config.extraction.max_image_bytes,
+                image_processor=cur.image_processor,
+            )
+            if processed is None:
+                raise ValueError(
+                    "Uploaded icon must be a valid PNG, JPEG, GIF, WebP, AVIF, or ICO image."
+                )
+            ct, data = processed
+            key = icon_upload_key(data)
+            cur.repository.save_cached_icon(
+                key,
+                source_url=None,
+                content_type=ct,
+                data=data,
+                updated_at=cur.clock.now(),
+            )
+            return key
+        raw_icon = fields.get("icon", "").strip()
+        if not raw_icon:
+            if current_spec and current_spec.startswith("upload:"):
+                return current_spec
+            return None
+        validated = validate_icon_spec(raw_icon)
+        classified = classify_icon_spec(validated)
+        if classified is not None and classified[0] == "url":
+            url = classified[1]
+            key = icon_url_key(url)
+            if key not in cur.repository.list_cached_icon_keys():
+                fetched = fetch_icon_bytes(
+                    url,
+                    cur.http,
+                    max_bytes=cur.config.extraction.max_image_bytes,
+                    image_processor=cur.image_processor,
+                )
+                if fetched is not None:
+                    ct, data = fetched
+                    cur.repository.save_cached_icon(
+                        key,
+                        source_url=url,
+                        content_type=ct,
+                        data=data,
+                        updated_at=cur.clock.now(),
+                    )
+        return validated
+
     def _serialize_feed_status(
         cur: AppContainer,
         feed: Feed,
         feed_cfg: FeedConfig | None,
         counts_map: dict[int, FeedArticleCounts],
+        icon: ResolvedIcon | None = None,
     ) -> dict[str, Any]:
         now = cur.clock.now()
         interval = (
@@ -410,6 +509,7 @@ def create_app(
             "refreshing": is_feed_refreshing(feed.id),
             "consecutive_failures": feed.consecutive_failures,
             "last_error": feed.last_error,
+            "icon": (icon or ResolvedIcon()).model_dump(mode="json"),
         }
 
     @app.post("/refresh", response_model=None)
@@ -463,6 +563,7 @@ def create_app(
         )
         feeds = cur.repository.list_feeds()
         feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
+        feed_icons_by_id, _feed_icons_by_url, group_icons = _resolve_icon_maps(cur)
         counts = cur.repository.count_articles_by_feed(
             from_ts=resolved_from,
             to_ts=resolved_to,
@@ -498,6 +599,7 @@ def create_app(
                     next_run_at=planned_next_run_at(f.last_checked_at, interval, now),
                     refreshing=is_feed_refreshing(f.id),
                     processing_mode=mode,
+                    icon=feed_icons_by_id.get(f.id, ResolvedIcon()),
                 )
             )
         total_unread_count = sum(s.unread_count for s in summaries)
@@ -507,6 +609,8 @@ def create_app(
             ArticlesView(
                 feed_summaries=summaries,
                 feeds_by_id={f.id: f for f in feeds},
+                feed_icons=feed_icons_by_id,
+                group_icons=group_icons,
                 from_ts=resolved_from,
                 to_ts=resolved_to,
                 feed_id=feed_id,
@@ -539,9 +643,17 @@ def create_app(
                 started_ids.append(feed_id)
         feeds = cur.repository.list_feeds()
         feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
+        feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
         counts_map = cur.repository.count_articles_by_feed()
         payload = [
-            _serialize_feed_status(cur, f, feed_cfg_by_url.get(f.url), counts_map) for f in feeds
+            _serialize_feed_status(
+                cur,
+                f,
+                feed_cfg_by_url.get(f.url),
+                counts_map,
+                icon=feed_icons_by_id.get(f.id),
+            )
+            for f in feeds
         ]
         return JSONResponse(
             content={
@@ -564,10 +676,17 @@ def create_app(
             raise HTTPException(status_code=404, detail="Feed not configured")
         _, started = _spawn_feed_refresh(cur, feed_cfg, force=True)
         counts_map = cur.repository.count_articles_by_feed()
+        feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
         return JSONResponse(
             content={
                 "started": started,
-                "feed": _serialize_feed_status(cur, feed, feed_cfg, counts_map),
+                "feed": _serialize_feed_status(
+                    cur,
+                    feed,
+                    feed_cfg,
+                    counts_map,
+                    icon=feed_icons_by_id.get(feed.id),
+                ),
             }
         )
 
@@ -582,6 +701,7 @@ def create_app(
         cur = state["container"]
         feeds = cur.repository.list_feeds()
         feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
+        feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
         counts_map = cur.repository.count_articles_by_feed(
             from_ts=_parse_dt_input(from_ts),
             to_ts=_parse_dt_input(to_ts),
@@ -590,7 +710,14 @@ def create_app(
             include_ignored=show_ignored,
         )
         payload = [
-            _serialize_feed_status(cur, f, feed_cfg_by_url.get(f.url), counts_map) for f in feeds
+            _serialize_feed_status(
+                cur,
+                f,
+                feed_cfg_by_url.get(f.url),
+                counts_map,
+                icon=feed_icons_by_id.get(f.id),
+            )
+            for f in feeds
         ]
         filtered_unread = sum(item["unread_count"] for item in payload)
         saved_counts_by_feed = cur.repository.count_saved_articles_by_feed()
@@ -627,6 +754,7 @@ def create_app(
         resolved_sort = _resolve_sort_order(sort)
         feeds = cur.repository.list_feeds()
         feeds_by_id = {f.id: f for f in feeds}
+        feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
         if only_saved:
             rows = cur.repository.list_articles_in_range(
                 feed_id=feed_id,
@@ -664,6 +792,9 @@ def create_app(
                 "feed_name": feeds_by_id[a.feed_id].name if a.feed_id in feeds_by_id else None,
                 "feed_category": (
                     feeds_by_id[a.feed_id].category if a.feed_id in feeds_by_id else None
+                ),
+                "feed_icon": feed_icons_by_id.get(a.feed_id, ResolvedIcon()).model_dump(
+                    mode="json"
                 ),
                 "title": a.title,
                 "excerpt": _build_article_excerpt(a),
@@ -873,6 +1004,23 @@ def create_app(
             },
         )
 
+    @app.get("/api/icons/{icon_key}", response_model=None)
+    def api_get_cached_icon(icon_key: str) -> Response:
+        if not ICON_KEY_RE.fullmatch(icon_key):
+            raise HTTPException(status_code=404, detail="Icon not found")
+        cur = state["container"]
+        icon = cur.repository.get_cached_icon(icon_key)
+        if icon is None:
+            raise HTTPException(status_code=404, detail="Icon not found")
+        return Response(
+            content=icon.data,
+            media_type=icon.content_type,
+            headers={
+                "Cache-Control": "public, max-age=86400, immutable",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.get("/issues", response_class=HTMLResponse)
     def list_issues() -> HTMLResponse:
         cur = state["container"]
@@ -923,35 +1071,50 @@ def create_app(
             headers={"Content-Disposition": 'attachment; filename="rss_distill.log.txt"'},
         )
 
+    def _render_settings_page(
+        cur: AppContainer,
+        *,
+        section: str = "feeds",
+        message: str | None = None,
+        error: str | None = None,
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        sec = get_section(section)
+        _, feed_icons_by_url, group_icons = _resolve_icon_maps(cur)
+        html = cur.renderer.render_settings(
+            cur.config,
+            section=sec.id,
+            sections=list(SETTINGS_SECTIONS),
+            message=message,
+            error=error,
+            backups=_list_backups(cfg_path),
+            read_only=not is_config_writable(cfg_path),
+            header_status=build_header_status(cur),
+            feed_icons=feed_icons_by_url,
+            group_icons=group_icons,
+        )
+        return HTMLResponse(content=html, status_code=status_code)
+
     @app.get("/settings", response_class=HTMLResponse)
     def get_settings(
         section: str = "feeds",
         msg: str | None = None,
         err: str | None = None,
     ) -> HTMLResponse:
-        cur = state["container"]
-        sec = get_section(section)
-        html = cur.renderer.render_settings(
-            cur.config,
-            section=sec.id,
-            sections=list(SETTINGS_SECTIONS),
-            message=msg,
-            error=err,
-            backups=_list_backups(cfg_path),
-            read_only=not is_config_writable(cfg_path),
-            header_status=build_header_status(cur),
-        )
-        return HTMLResponse(content=html)
+        return _render_settings_page(state["container"], section=section, message=msg, error=err)
 
     @app.post("/settings/feeds/add", response_model=None)
     async def add_feed(request: Request) -> RedirectResponse | HTMLResponse:
-        form = await _read_form(request)
         cur = state["container"]
         try:
+            parsed_form = await _read_parsed_form(request)
+            form = parsed_form.fields
+            icon_spec = _process_icon_form_submission(cur, parsed_form)
             new_feed = FeedConfig(
                 name=form.get("name", "").strip(),
                 url=form.get("url", "").strip(),
                 category=form.get("category", "General").strip() or "General",
+                icon=icon_spec,
                 full_content_in_rss=bool(form.get("full_content_in_rss")),
                 refresh_interval_minutes=_parse_optional_int(form.get("refresh_interval_minutes")),
                 processing_mode=_parse_optional_processing_mode(form.get("processing_mode")),
@@ -979,31 +1142,28 @@ def create_app(
             )
             updated = _sync_ingest_job_interval(updated)
         except (ValidationError, ValueError) as exc:
-            html = cur.renderer.render_settings(
-                cur.config,
-                section="feeds",
-                error=str(exc),
-                backups=_list_backups(cfg_path),
-                read_only=not is_config_writable(cfg_path),
-                header_status=build_header_status(cur),
-            )
-            return HTMLResponse(content=html, status_code=400)
+            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
         _save_and_reload(updated)
         return RedirectResponse(url="/settings?section=feeds&msg=Feed+added", status_code=303)
 
     @app.post("/settings/feeds/update", response_model=None)
     async def update_feed(request: Request) -> RedirectResponse | HTMLResponse:
-        form = await _read_form(request)
-        orig_url = form.get("original_url", "").strip()
         cur = state["container"]
         try:
+            parsed_form = await _read_parsed_form(request)
+            form = parsed_form.fields
+            orig_url = form.get("original_url", "").strip()
             new_feeds: list[dict[str, Any]] = []
             for feed in cur.config.feeds:
                 if feed.url == orig_url:
+                    icon_spec = _process_icon_form_submission(
+                        cur, parsed_form, current_spec=feed.icon
+                    )
                     updated_feed = FeedConfig(
                         name=form.get("name", feed.name).strip() or feed.name,
                         url=feed.url,
                         category=form.get("category", feed.category).strip() or "General",
+                        icon=icon_spec,
                         full_content_in_rss=bool(form.get("full_content_in_rss")),
                         refresh_interval_minutes=_parse_optional_int(
                             form.get("refresh_interval_minutes")
@@ -1033,17 +1193,34 @@ def create_app(
             updated = AppConfig.model_validate({**cur.config.model_dump(), "feeds": new_feeds})
             updated = _sync_ingest_job_interval(updated)
         except (ValidationError, ValueError) as exc:
-            html = cur.renderer.render_settings(
-                cur.config,
-                section="feeds",
-                error=str(exc),
-                backups=_list_backups(cfg_path),
-                read_only=not is_config_writable(cfg_path),
-                header_status=build_header_status(cur),
-            )
-            return HTMLResponse(content=html, status_code=400)
+            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
         _save_and_reload(updated)
         return RedirectResponse(url="/settings?section=feeds&msg=Feed+updated", status_code=303)
+
+    @app.post("/settings/groups/icon", response_model=None)
+    async def update_group_icon(request: Request) -> RedirectResponse | HTMLResponse:
+        cur = state["container"]
+        try:
+            parsed_form = await _read_parsed_form(request)
+            category = parsed_form.fields.get("category", "").strip()
+            if not category:
+                raise ValueError("Group category is required")
+            group_icons_cfg = dict(cur.config.group_icons)
+            icon_spec = _process_icon_form_submission(
+                cur, parsed_form, current_spec=group_icons_cfg.get(category)
+            )
+            if icon_spec is None:
+                group_icons_cfg.pop(category, None)
+            else:
+                group_icons_cfg[category] = icon_spec
+            updated = AppConfig.model_validate(
+                {**cur.config.model_dump(), "group_icons": group_icons_cfg}
+            )
+        except (ValidationError, ValueError) as exc:
+            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
+        _save_and_reload(updated)
+        msg = quote(f"Group icon updated for {category}")
+        return RedirectResponse(url=f"/settings?section=feeds&msg={msg}", status_code=303)
 
     @app.post("/settings/feeds/delete", response_model=None)
     async def delete_feed(request: Request) -> RedirectResponse:

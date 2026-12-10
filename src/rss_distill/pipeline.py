@@ -1270,7 +1270,7 @@ def extract_single_article(
             )
             if saved:
                 updated = updated.model_copy(update={"has_image": True})
-        return updated
+        return repo.get_article(updated.id) or updated
 
 
 def _extract_and_compress_locked(
@@ -1317,7 +1317,7 @@ def _extract_and_compress_locked(
             repo=repo,
             provider_resolver=provider_resolver,
         )
-    return updated
+    return repo.get_article(updated.id) or updated
 
 
 def extract_and_compress_article(

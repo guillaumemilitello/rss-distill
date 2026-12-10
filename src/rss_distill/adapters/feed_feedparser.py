@@ -83,6 +83,21 @@ def _extract_entry_image_url(
     return None
 
 
+def _extract_feed_icon_url(raw_feed: Any, base_url: str) -> str | None:
+    if not isinstance(raw_feed, dict):
+        return None
+    for key in ("icon", "logo"):
+        val = raw_feed.get(key)
+        if isinstance(val, str) and (url := _normalize_image_url(val, base_url)):
+            return url
+    image = raw_feed.get("image")
+    if isinstance(image, dict) and (
+        url := _normalize_image_url(str(image.get("href") or image.get("url") or ""), base_url)
+    ):
+        return url
+    return None
+
+
 class FeedparserParser:
     """FeedParser implementation backed by feedparser."""
 
@@ -93,6 +108,8 @@ class FeedparserParser:
             raise FeedParseError(f"Malformed feed from {base_url}: {parsed.bozo_exception}")
 
         feed_title = str(parsed.feed.get("title") or base_url)
+        site_url = _normalize_image_url(str(parsed.feed.get("link") or ""), base_url)
+        icon_url = _extract_feed_icon_url(parsed.feed, base_url)
         entries: list[FeedEntry] = []
         for raw in parsed.entries:
             url = str(raw.get("link") or "")
@@ -118,4 +135,9 @@ class FeedparserParser:
                     published_at=published_at,
                 )
             )
-        return ParsedFeed(title=feed_title, entries=entries)
+        return ParsedFeed(
+            title=feed_title,
+            entries=entries,
+            icon_url=icon_url,
+            site_url=site_url,
+        )

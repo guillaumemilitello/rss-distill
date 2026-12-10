@@ -16,6 +16,14 @@ from rss_distill.config import (
 from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url
 from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
 from rss_distill.core.filters import classify_entry, is_after_target_day
+from rss_distill.core.icons import (
+    ICON_RETRY_HOURS,
+    candidate_feed_icon_urls,
+    classify_icon_spec,
+    feed_icon_key,
+    fetch_icon_bytes,
+    icon_url_key,
+)
 from rss_distill.core.images import fetch_article_image
 from rss_distill.domain import (
     Article,
@@ -139,6 +147,118 @@ def should_catch_up(
     return (clock.now() - ref_time) >= timedelta(minutes=interval_minutes)
 
 
+def _sync_feed_icon(
+    feed: Feed,
+    *,
+    parsed_icon_url: str | None,
+    site_url: str | None,
+    feed_cfg: FeedConfig | None,
+    config: AppConfig,
+    now: datetime,
+    http: HttpClient,
+    repo: Repository,
+    image_processor: ImageProcessor | None,
+) -> None:
+    """Cache any configured URL override and auto-discover the feed's icon if needed."""
+    cached_keys = repo.list_cached_icon_keys()
+
+    if feed_cfg is not None and feed_cfg.icon:
+        classified = classify_icon_spec(feed_cfg.icon)
+        if classified is not None and classified[0] == "url":
+            override_url = classified[1]
+            override_key = icon_url_key(override_url)
+            if override_key not in cached_keys:
+                fetched = fetch_icon_bytes(
+                    override_url,
+                    http,
+                    max_bytes=config.extraction.max_image_bytes,
+                    image_processor=image_processor,
+                )
+                if fetched is not None:
+                    ct, data = fetched
+                    repo.save_cached_icon(
+                        override_key,
+                        source_url=override_url,
+                        content_type=ct,
+                        data=data,
+                        updated_at=now,
+                    )
+
+    has_cached_feed_icon = bool(feed.icon_key and feed.icon_key in cached_keys)
+    declared_key = feed_icon_key(feed.id, parsed_icon_url) if parsed_icon_url else None
+    needs_discovery = not has_cached_feed_icon or (
+        declared_key is not None and feed.icon_key != declared_key
+    )
+    if not needs_discovery:
+        return
+    if (
+        not has_cached_feed_icon
+        and feed.icon_checked_at is not None
+        and (now - feed.icon_checked_at) < timedelta(hours=ICON_RETRY_HOURS)
+    ):
+        return
+
+    chosen_key: str | None = feed.icon_key if has_cached_feed_icon else None
+    for candidate_url in candidate_feed_icon_urls(parsed_icon_url, site_url, feed.url):
+        fetched = fetch_icon_bytes(
+            candidate_url,
+            http,
+            max_bytes=config.extraction.max_image_bytes,
+            image_processor=image_processor,
+        )
+        if fetched is None:
+            continue
+        ct, data = fetched
+        chosen_key = feed_icon_key(feed.id, candidate_url)
+        repo.save_cached_icon(
+            chosen_key,
+            source_url=candidate_url,
+            content_type=ct,
+            data=data,
+            updated_at=now,
+        )
+        break
+    repo.update_feed_icon(feed.id, icon_key=chosen_key, checked_at=now)
+
+
+def _sync_configured_group_icons(
+    *,
+    config: AppConfig,
+    now: datetime,
+    http: HttpClient,
+    repo: Repository,
+    image_processor: ImageProcessor | None,
+) -> None:
+    """Cache any HTTP(S) URLs configured in config.group_icons if not yet stored."""
+    if not config.group_icons:
+        return
+    cached_keys = repo.list_cached_icon_keys()
+    for spec in config.group_icons.values():
+        classified = classify_icon_spec(spec)
+        if classified is None or classified[0] != "url":
+            continue
+        url = classified[1]
+        key = icon_url_key(url)
+        if key in cached_keys:
+            continue
+        fetched = fetch_icon_bytes(
+            url,
+            http,
+            max_bytes=config.extraction.max_image_bytes,
+            image_processor=image_processor,
+        )
+        if fetched is not None:
+            ct, data = fetched
+            repo.save_cached_icon(
+                key,
+                source_url=url,
+                content_type=ct,
+                data=data,
+                updated_at=now,
+            )
+            cached_keys.add(key)
+
+
 def _fetch_and_ingest_feed(
     feed: Feed,
     *,
@@ -148,8 +268,11 @@ def _fetch_and_ingest_feed(
     http: HttpClient,
     feed_parser: FeedParser,
     repo: Repository,
+    image_processor: ImageProcessor | None = None,
 ) -> tuple[bool, int]:
     now = clock.now()
+    feed_cfg_by_url = {f.url: f for f in config.feeds}
+    feed_cfg = feed_cfg_by_url.get(feed.url)
     headers: dict[str, str] = {}
     if feed.etag:
         headers["If-None-Match"] = feed.etag
@@ -168,6 +291,17 @@ def _fetch_and_ingest_feed(
                 consecutive_failures=0,
                 last_error=None,
                 last_checked_at=now,
+            )
+            _sync_feed_icon(
+                feed,
+                parsed_icon_url=None,
+                site_url=None,
+                feed_cfg=feed_cfg,
+                config=config,
+                now=now,
+                http=http,
+                repo=repo,
+                image_processor=image_processor,
             )
             return True, 0
         if resp.status_code >= 400:
@@ -188,8 +322,6 @@ def _fetch_and_ingest_feed(
         )
         return False, 0
 
-    feed_cfg_by_url = {f.url: f for f in config.feeds}
-    feed_cfg = feed_cfg_by_url.get(feed.url)
     feed_keywords = feed_cfg.blocked_keywords if feed_cfg else []
     feed_title_regex = feed_cfg.blocked_regex if feed_cfg else []
     all_keywords = [*config.filters.blocked_keywords, *feed_keywords]
@@ -304,6 +436,17 @@ def _fetch_and_ingest_feed(
         last_error=None,
         last_checked_at=now,
     )
+    _sync_feed_icon(
+        feed,
+        parsed_icon_url=parsed.icon_url,
+        site_url=parsed.site_url,
+        feed_cfg=feed_cfg,
+        config=config,
+        now=now,
+        http=http,
+        repo=repo,
+        image_processor=image_processor,
+    )
     return True, len(inserted)
 
 
@@ -317,6 +460,7 @@ def fetch_stage(
     run_id: int = 0,
     force: bool = False,
     skip_manual: bool = False,
+    image_processor: ImageProcessor | None = None,
 ) -> tuple[int, int, int]:
     """Step 1: Fetch all due RSS/Atom feeds and persist new articles."""
     now = clock.now()
@@ -364,6 +508,7 @@ def fetch_stage(
                 http=http,
                 feed_parser=feed_parser,
                 repo=repo,
+                image_processor=image_processor,
             )
         finally:
             _mark_feed_refreshing(feed.id, False)
@@ -373,6 +518,13 @@ def fetch_stage(
         else:
             feeds_failed += 1
         new_articles += count
+    _sync_configured_group_icons(
+        config=config,
+        now=now,
+        http=http,
+        repo=repo,
+        image_processor=image_processor,
+    )
     return feeds_ok, feeds_failed, new_articles
 
 
@@ -775,6 +927,7 @@ def refresh_feed(
             http=http,
             feed_parser=feed_parser,
             repo=repo,
+            image_processor=image_processor,
         )
         total_tokens = 0
         if ok:
@@ -841,6 +994,7 @@ def run_once(
                 run_id=run.id,
                 force=force,
                 skip_manual=skip_manual,
+                image_processor=image_processor,
             )
             feeds_by_url = {f.url: f for f in repo.list_feeds()}
             for feed_cfg in config.feeds:

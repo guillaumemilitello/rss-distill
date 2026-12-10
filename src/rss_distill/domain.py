@@ -17,6 +17,8 @@ RunStatus = Literal["running", "ok", "partial", "failed"]
 LLMTask = Literal["triage", "compress"]
 ClusterKind = Literal["new", "followup", "repeat_of_previous"]
 StageStatus = Literal["idle", "pending", "running", "done", "warning", "error"]
+IconKind = Literal["emoji", "image", "default"]
+IconSource = Literal["override", "feed", "default"]
 
 
 class DomainModel(BaseModel):
@@ -51,6 +53,8 @@ class ParsedFeed(DomainModel):
 
     title: str
     entries: list[FeedEntry]
+    icon_url: str | None = None
+    site_url: str | None = None
 
 
 class Extraction(DomainModel):
@@ -74,6 +78,8 @@ class Feed(DomainModel):
     consecutive_failures: int = 0
     last_error: str | None = None
     last_checked_at: datetime | None = None
+    icon_key: str | None = None
+    icon_checked_at: datetime | None = None
     article_count: int = 0
     read_count: int = 0
     unread_count: int = 0
@@ -146,6 +152,25 @@ class ArticleImage(DomainModel):
     content_type: str
     data: bytes
     size_bytes: int
+
+
+class CachedIcon(DomainModel):
+    """Persisted binary icon cached for a feed, URL override, or user upload."""
+
+    icon_key: str
+    source_url: str | None = None
+    content_type: str
+    data: bytes
+    size_bytes: int
+    updated_at: datetime
+
+
+class ResolvedIcon(DomainModel):
+    """UI-ready icon descriptor for a feed or category group."""
+
+    kind: IconKind = "default"
+    value: str | None = None
+    source: IconSource = "default"
 
 
 class ArticleCompressionOutput(DomainModel):
@@ -332,6 +357,7 @@ class FeedArticleSummary(DomainModel):
     next_run_at: datetime | None = None
     refreshing: bool = False
     processing_mode: Literal["on_demand", "extract", "compress"] = "on_demand"
+    icon: ResolvedIcon = Field(default_factory=ResolvedIcon)
 
 
 class ArticlesView(DomainModel):
@@ -340,6 +366,8 @@ class ArticlesView(DomainModel):
     articles: list[Article] = Field(default_factory=list)
     feeds_by_id: dict[int, Feed] = Field(default_factory=dict)
     feed_summaries: list[FeedArticleSummary] = Field(default_factory=list)
+    feed_icons: dict[int, ResolvedIcon] = Field(default_factory=dict)
+    group_icons: dict[str, ResolvedIcon] = Field(default_factory=dict)
     from_ts: datetime | None = None
     to_ts: datetime | None = None
     feed_id: int | None = None

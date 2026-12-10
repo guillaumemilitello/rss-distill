@@ -173,6 +173,59 @@ class RepositoryContract:
         assert after_prune is not None
         assert after_prune.has_image is False
 
+    def test_cached_icons_and_feed_icon_lifecycle(self, repo: Repository) -> None:
+        t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        t1 = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        key1 = f"feed:{feed.id}:0123456789ab"
+        key2 = f"feed:{feed.id}:fedcba987654"
+        upload_key = "upload:0123456789abcdef"
+
+        with repo.transaction():
+            repo.save_cached_icon(
+                key1,
+                source_url="https://example.com/1.png",
+                content_type="image/png",
+                data=png,
+                updated_at=t0,
+            )
+            repo.save_cached_icon(
+                upload_key,
+                source_url=None,
+                content_type="image/webp",
+                data=png,
+                updated_at=t0,
+            )
+            repo.update_feed_icon(feed.id, icon_key=key1, checked_at=t0)
+
+        assert key1 in repo.list_cached_icon_keys()
+        assert upload_key in repo.list_cached_icon_keys()
+        loaded = repo.get_cached_icon(key1)
+        assert loaded is not None
+        assert loaded.data == png
+
+        # Updating feed icon cleans up superseded feed-scoped icon but keeps uploads
+        with repo.transaction():
+            repo.save_cached_icon(
+                key2,
+                source_url="https://example.com/2.png",
+                content_type="image/png",
+                data=png,
+                updated_at=t1,
+            )
+            repo.update_feed_icon(feed.id, icon_key=key2, checked_at=t1)
+
+        keys = repo.list_cached_icon_keys()
+        assert key1 not in keys
+        assert key2 in keys
+        assert upload_key in keys
+        assert repo.list_feeds()[0].icon_key == key2
+
+        # Retention pruning does not remove cached icons
+        repo.prune_article_text(t1)
+        assert key2 in repo.list_cached_icon_keys()
+
         ok_run = repo.create_run("schedule", t1)
         with repo.transaction():
             repo.create_issue(

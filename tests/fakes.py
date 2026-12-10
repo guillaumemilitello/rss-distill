@@ -17,6 +17,7 @@ from rss_distill.domain import (
     ArticleImage,
     ArticleSortOrder,
     ArticlesView,
+    CachedIcon,
     CompressionContext,
     CompressionResult,
     DedupeResult,
@@ -35,6 +36,7 @@ from rss_distill.domain import (
     ModelTokenUsage,
     NewArticle,
     ParsedFeed,
+    ResolvedIcon,
     Run,
     RunStatus,
     RunTrigger,
@@ -200,6 +202,7 @@ class FakeRepository:
         self._feeds: dict[int, Feed] = {}
         self._articles: dict[int, Article] = {}
         self._images: dict[int, ArticleImage] = {}
+        self._cached_icons: dict[str, CachedIcon] = {}
         self._issues: dict[int, Issue] = {}
         self._issue_stories: dict[int, list[Story]] = {}
         self._runs: dict[int, Run] = {}
@@ -587,6 +590,50 @@ class FakeRepository:
         """Return persisted binary image for an article, or None."""
         return self._images.get(article_id)
 
+    def update_feed_icon(
+        self,
+        feed_id: int,
+        *,
+        icon_key: str | None,
+        checked_at: datetime,
+    ) -> None:
+        """Persist feed icon key + check timestamp and clean up superseded feed icons."""
+        feed = self._feeds[feed_id]
+        self._feeds[feed_id] = feed.model_copy(
+            update={"icon_key": icon_key, "icon_checked_at": checked_at}
+        )
+        prefix = f"feed:{feed_id}:"
+        for key in list(self._cached_icons):
+            if key.startswith(prefix) and key != icon_key:
+                del self._cached_icons[key]
+
+    def save_cached_icon(
+        self,
+        icon_key: str,
+        *,
+        source_url: str | None,
+        content_type: str,
+        data: bytes,
+        updated_at: datetime,
+    ) -> None:
+        """Insert or replace a cached icon blob."""
+        self._cached_icons[icon_key] = CachedIcon(
+            icon_key=icon_key,
+            source_url=source_url,
+            content_type=content_type,
+            data=data,
+            size_bytes=len(data),
+            updated_at=updated_at,
+        )
+
+    def get_cached_icon(self, icon_key: str) -> CachedIcon | None:
+        """Return a cached icon by key, or None if absent."""
+        return self._cached_icons.get(icon_key)
+
+    def list_cached_icon_keys(self) -> set[str]:
+        """Return all icon keys currently stored."""
+        return set(self._cached_icons.keys())
+
     def update_article_compression(
         self,
         article_id: int,
@@ -911,9 +958,11 @@ class FakeRenderer:
         backups: list[str] | None = None,
         read_only: bool = False,
         header_status: HeaderStatus | None = None,
+        feed_icons: dict[str, ResolvedIcon] | None = None,
+        group_icons: dict[str, ResolvedIcon] | None = None,
     ) -> str:
         """Render Settings."""
-        _ = (sections, message, error, backups, read_only, header_status)
+        _ = (sections, message, error, backups, read_only, header_status, feed_icons, group_icons)
         return f"<html><body>Settings ({section}, {len(config.feeds)} feeds)</body></html>"
 
     def render_diagnostics(

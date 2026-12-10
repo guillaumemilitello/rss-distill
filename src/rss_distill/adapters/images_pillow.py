@@ -12,15 +12,23 @@ class PillowImageProcessor:
         self._max_dimension = max_dimension
         self._quality = quality
 
-    def process(self, data: bytes, content_type: str) -> tuple[str, bytes]:
+    def process(
+        self,
+        data: bytes,
+        content_type: str,
+        *,
+        max_dimension: int | None = None,
+    ) -> tuple[str, bytes]:
         """Resize and encode image bytes as WebP; fall back to original on decode error."""
+        limit = max_dimension if max_dimension is not None else self._max_dimension
         try:
             with Image.open(io.BytesIO(data)) as img:
                 oriented = ImageOps.exif_transpose(img)
                 if oriented.mode not in {"RGB", "RGBA"}:
-                    oriented = oriented.convert("RGBA" if "A" in oriented.getbands() else "RGB")
+                    has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
+                    oriented = oriented.convert("RGBA" if has_alpha else "RGB")
                 oriented.thumbnail(
-                    (self._max_dimension, self._max_dimension),
+                    (limit, limit),
                     Image.Resampling.LANCZOS,
                 )
                 buf = io.BytesIO()

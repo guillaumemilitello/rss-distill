@@ -92,3 +92,41 @@ def test_parse_extracts_entry_images() -> None:
         "https://example.com/enc.png",
         "https://example.com/sum.webp",
     ]
+
+
+def test_parse_extracts_feed_icon_and_site_url() -> None:
+    rss = b"""<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>RSS With Icon</title>
+    <link>https://site.example.com/news</link>
+    <image>
+      <url>/assets/feed-logo.png</url>
+      <title>RSS With Icon</title>
+      <link>https://site.example.com</link>
+    </image>
+    <item>
+      <title>Post</title>
+      <link>https://site.example.com/1</link>
+      <guid>g1</guid>
+    </item>
+  </channel>
+</rss>"""
+    parsed_rss = FeedparserParser().parse(rss, "https://feeds.example.com/rss.xml")
+    assert parsed_rss.site_url == "https://site.example.com/news"
+    assert parsed_rss.icon_url == "https://feeds.example.com/assets/feed-logo.png"
+
+    atom = b"""<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom With Icon</title>
+  <link href="https://atom.example.com/" rel="alternate"/>
+  <icon>https://atom.example.com/icon.png</icon>
+  <entry>
+    <title>Entry</title>
+    <link href="https://atom.example.com/1"/>
+    <id>urn:1</id>
+  </entry>
+</feed>"""
+    parsed_atom = FeedparserParser().parse(atom, "https://atom.example.com/atom.xml")
+    assert parsed_atom.site_url == "https://atom.example.com/"
+    assert parsed_atom.icon_url == "https://atom.example.com/icon.png"

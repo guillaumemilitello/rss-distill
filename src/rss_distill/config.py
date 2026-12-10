@@ -180,12 +180,35 @@ class FiltersConfig(ConfigModel):
         return value
 
 
+_UPLOAD_KEY_RE = re.compile(r"^upload:[0-9a-f]{16,64}$")
+
+
+def validate_icon_spec(value: str | None) -> str | None:
+    """Validate an optional feed/group icon override (emoji/glyph, http(s) URL, or upload key)."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if _UPLOAD_KEY_RE.fullmatch(cleaned):
+        return cleaned
+    parsed = urlparse(cleaned)
+    if parsed.scheme or "://" in cleaned:
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Icon URL must be http(s) with a valid host: '{cleaned}'")
+        return cleaned
+    if len(cleaned) > 16:
+        raise ValueError(f"Icon text/emoji override must be at most 16 characters: '{cleaned}'")
+    return cleaned
+
+
 class FeedConfig(ConfigModel):
     """Single RSS/Atom feed subscription."""
 
     name: str
     url: str
     category: str = "General"
+    icon: str | None = None
     full_content_in_rss: bool = False
     refresh_interval_minutes: int | None = Field(default=None, ge=0)
     processing_mode: FeedProcessingMode | None = None
@@ -216,6 +239,12 @@ class FeedConfig(ConfigModel):
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(f"Feed URL must be http(s) with a valid host: '{value}'")
         return value
+
+    @field_validator("icon")
+    @classmethod
+    def validate_feed_icon(cls, value: str | None) -> str | None:
+        """Ensure optional per-feed icon override is a valid emoji/glyph, URL, or upload key."""
+        return validate_icon_spec(value)
 
     @field_validator("compress_provider")
     @classmethod
@@ -334,7 +363,22 @@ class AppConfig(BaseSettings):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     services: ServicesConfig = Field(default_factory=ServicesConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    group_icons: dict[str, str] = Field(default_factory=dict)
     feeds: list[FeedConfig] = Field(default_factory=list)
+
+    @field_validator("group_icons")
+    @classmethod
+    def validate_group_icons(cls, value: dict[str, str]) -> dict[str, str]:
+        """Validate group icon overrides and drop blank entries."""
+        cleaned: dict[str, str] = {}
+        for raw_cat, raw_icon in value.items():
+            cat = raw_cat.strip()
+            if not cat:
+                raise ValueError("group_icons category key must not be empty")
+            icon = validate_icon_spec(raw_icon)
+            if icon is not None:
+                cleaned[cat] = icon
+        return cleaned
 
     @classmethod
     def settings_customise_sources(

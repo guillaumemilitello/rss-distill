@@ -382,6 +382,7 @@ class ArticlesView(DomainModel):
     total_unread_count: int = 0
     saved_count: int = 0
     saved_counts_by_feed: dict[int, int] = Field(default_factory=dict)
+    show_article_preview: bool = False
     auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
     auto_mark_read_delay_seconds: int = 3
     mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"

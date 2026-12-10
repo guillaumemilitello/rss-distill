@@ -523,16 +523,21 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
                 ]
             )
 
-        # Article list does not show RSS preview before compression; shows TL;DR once compressed
+        # Default (show_article_preview=False): neither unread nor compressed/read rows get preview
         before_list = client.get("/api/articles").json()["articles"]
         html_item = next(a for a in before_list if a["id"] == html_art.id)
         assert html_item["excerpt"] is None
 
         comp_resp = client.post(f"/api/articles/{art_id}/compress")
         assert comp_resp.status_code == 200
-        after_list = client.get("/api/articles").json()["articles"]
-        comp_item = next(a for a in after_list if a["id"] == art_id)
-        assert comp_item["excerpt"] == "Concise TLDR."
+        read_resp = client.post(f"/api/articles/{art_id}/read", json={"read": True})
+        assert read_resp.status_code == 200
+        after_default_list = client.get("/api/articles", params={"only_unread": "false"}).json()[
+            "articles"
+        ]
+        comp_default_item = next(a for a in after_default_list if a["id"] == art_id)
+        assert comp_default_item["is_read"] is True
+        assert comp_default_item["excerpt"] is None
 
         # Verify mobile-first layout structure across /articles, /settings, /diagnostics, /login
         articles_html = client.get("/articles").text
@@ -543,6 +548,7 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert articles_soup.find(id="articles-pane-resizer") is not None
         app_div = articles_soup.find(id="articles-app")
         assert app_div is not None
+        assert app_div.get("data-show-article-preview") == "0"
         assert app_div.get("data-auto-mark-read-mode") == "tldr_and_timer"
         assert app_div.get("data-auto-mark-read-delay") == "3"
         assert app_div.get("data-mobile-after-mark-read") == "back_to_list"
@@ -554,6 +560,48 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "evaluateAutoMarkRead" in articles_html
         assert "badge-read-state" not in articles_html
         assert "if (showSourcePill && item.feed_name && !isRead)" in articles_html
+
+        # Enabling show_article_preview=True yields preview text on BOTH unread and read articles
+        enable_resp = client.post(
+            "/settings/update",
+            data={
+                "section": "reader",
+                "title": container.config.reader.title,
+                "output_language": container.config.reader.output_language,
+                "refresh_interval_minutes": str(container.config.reader.refresh_interval_minutes),
+                "on_demand_processing": "on",
+                "show_article_preview": "on",
+                "auto_mark_read_mode": container.config.reader.auto_mark_read_mode,
+                "auto_mark_read_delay_seconds": str(
+                    container.config.reader.auto_mark_read_delay_seconds
+                ),
+                "mobile_after_mark_read": container.config.reader.mobile_after_mark_read,
+                "max_age_hours": str(container.config.reader.max_age_hours),
+                "max_issues_retained": str(container.config.reader.max_issues_retained),
+                "bootstrap_items_per_feed": str(container.config.reader.bootstrap_items_per_feed),
+                "max_articles_per_batch": str(container.config.reader.max_articles_per_batch),
+                "title_similarity_threshold": str(
+                    container.config.dedupe.title_similarity_threshold
+                ),
+                "recent_window_hours": str(container.config.dedupe.recent_window_hours),
+            },
+            follow_redirects=False,
+        )
+        assert enable_resp.status_code == 303
+        preview_list = client.get("/api/articles", params={"only_unread": "false"}).json()[
+            "articles"
+        ]
+        unread_preview_item = next(a for a in preview_list if a["id"] == html_art.id)
+        read_preview_item = next(a for a in preview_list if a["id"] == art_id)
+        assert unread_preview_item["is_read"] is False
+        assert unread_preview_item["excerpt"] == "Hello world & readers!"
+        assert read_preview_item["is_read"] is True
+        assert read_preview_item["excerpt"] == "Concise TLDR."
+        enabled_app_div = BeautifulSoup(client.get("/articles").text, "html.parser").find(
+            id="articles-app"
+        )
+        assert enabled_app_div is not None
+        assert enabled_app_div.get("data-show-article-preview") == "1"
 
         settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
         assert settings_soup.find("nav", class_="settings-pills") is not None

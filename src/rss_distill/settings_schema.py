@@ -118,6 +118,12 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 kind="checkbox",
             ),
             SettingField(
+                name="show_article_preview",
+                config_path="reader.show_article_preview",
+                label="Show 2-line article preview text in article list",
+                kind="checkbox",
+            ),
+            SettingField(
                 name="auto_mark_read_mode",
                 config_path="reader.auto_mark_read_mode",
                 label="Auto-mark article as read when opened",

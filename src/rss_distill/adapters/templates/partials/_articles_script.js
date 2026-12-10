@@ -20,6 +20,7 @@
     readSince: appEl ? appEl.dataset.readSince || "" : "",
     totalUnread: appEl ? Number(appEl.dataset.totalUnread || 0) : 0,
     savedCount: appEl ? Number(appEl.dataset.savedCount || 0) : 0,
+    showArticlePreview: appEl ? appEl.dataset.showArticlePreview === "1" : false,
     autoMarkReadMode: appEl ? appEl.dataset.autoMarkReadMode || "tldr_and_timer" : "tldr_and_timer",
     autoMarkReadDelaySec:
       appEl && appEl.dataset.autoMarkReadDelay !== undefined
@@ -42,6 +43,7 @@
   let toastTimer = null;
   let autoReadTimer = null;
   let autoReadTargetId = null;
+  let autoReadDeadlineMs = null;
   let manualUnreadForOpenId = null;
 
   function isMobileReaderLayout() {
@@ -54,7 +56,41 @@
       autoReadTimer = null;
     }
     autoReadTargetId = null;
+    autoReadDeadlineMs = null;
   }
+
+  function firePendingAutoMarkRead(id, fallbackArt) {
+    autoReadTimer = null;
+    autoReadTargetId = null;
+    autoReadDeadlineMs = null;
+    const latest = articleCache.get(id) || fallbackArt;
+    if (
+      Number(state.activeArticleId) === id &&
+      manualUnreadForOpenId !== id &&
+      !(latest && (latest.read_at || latest.is_read))
+    ) {
+      toggleArticleRead(id, true, { source: "auto" });
+    }
+  }
+
+  function flushDueAutoMarkRead() {
+    if (
+      autoReadTargetId !== null &&
+      autoReadDeadlineMs !== null &&
+      Date.now() >= autoReadDeadlineMs
+    ) {
+      if (autoReadTimer !== null) {
+        window.clearTimeout(autoReadTimer);
+      }
+      const id = autoReadTargetId;
+      firePendingAutoMarkRead(id, articleCache.get(id));
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) flushDueAutoMarkRead();
+  });
+  window.addEventListener("focus", flushDueAutoMarkRead);
 
   function evaluateAutoMarkRead(art, options = {}) {
     if (!art || state.autoMarkReadMode === "off") return;
@@ -85,17 +121,9 @@
       return;
     }
     autoReadTargetId = id;
+    autoReadDeadlineMs = Date.now() + delayMs;
     autoReadTimer = window.setTimeout(() => {
-      autoReadTimer = null;
-      autoReadTargetId = null;
-      const latest = articleCache.get(id) || art;
-      if (
-        Number(state.activeArticleId) === id &&
-        manualUnreadForOpenId !== id &&
-        !(latest && (latest.read_at || latest.is_read))
-      ) {
-        toggleArticleRead(id, true, { source: "auto" });
-      }
+      firePendingAutoMarkRead(id, art);
     }, delayMs);
   }
 
@@ -841,15 +869,20 @@
     row.classList.toggle("article-read", isRead);
     row.classList.toggle("article-saved", isSaved);
 
-    const parsedComp = parseCompressedPayload(art.compressed_text);
-    if (parsedComp && parsedComp.tldr) {
-      let excerptEl = row.querySelector(".article-row-excerpt");
-      if (!excerptEl) {
-        excerptEl = el("p", "article-row-excerpt");
-        const titleEl = row.querySelector(".article-row-title");
-        if (titleEl) titleEl.after(excerptEl);
+    if (!state.showArticlePreview) {
+      const existingExcerpt = row.querySelector(".article-row-excerpt");
+      if (existingExcerpt) existingExcerpt.remove();
+    } else {
+      const parsedComp = parseCompressedPayload(art.compressed_text);
+      if (parsedComp && parsedComp.tldr) {
+        let excerptEl = row.querySelector(".article-row-excerpt");
+        if (!excerptEl) {
+          excerptEl = el("p", "article-row-excerpt");
+          const titleEl = row.querySelector(".article-row-title");
+          if (titleEl) titleEl.after(excerptEl);
+        }
+        excerptEl.textContent = parsedComp.tldr;
       }
-      excerptEl.textContent = parsedComp.tldr;
     }
 
     const meta = row.querySelector(".article-row-meta");
@@ -1546,7 +1579,7 @@
 
     main.appendChild(el("h3", "article-row-title", item.title));
 
-    if (item.excerpt) {
+    if (state.showArticlePreview && item.excerpt) {
       main.appendChild(el("p", "article-row-excerpt", item.excerpt));
     }
 

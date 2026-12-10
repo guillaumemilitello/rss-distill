@@ -5,7 +5,16 @@ from datetime import UTC, datetime
 import pytest
 
 from rss_distill.adapters.render_jinja import JinjaRenderer
-from rss_distill.domain import ArchiveView, Issue, IssueView
+from rss_distill.config import AppConfig, FeedConfig
+from rss_distill.domain import (
+    ArchiveView,
+    ArticlesView,
+    Feed,
+    FeedArticleSummary,
+    Issue,
+    IssueView,
+    ResolvedIcon,
+)
 from rss_distill.ports import Renderer
 from tests.fakes import FakeRenderer
 
@@ -34,6 +43,36 @@ class RendererContract:
         archive_html = renderer.render_archive(ArchiveView(issues=[issue]))
         assert "<html" in issue_html.lower()
         assert "<html" in archive_html.lower()
+
+    def test_render_articles_and_settings_with_icons(self, renderer: Renderer) -> None:
+        feed = Feed(id=1, url="https://example.com/rss", name="Example", category="Tech")
+        feed_icon = ResolvedIcon(kind="emoji", value="🚀", source="override")
+        group_icon = ResolvedIcon(
+            kind="image", value="/api/icons/upload:0123456789abcdef", source="override"
+        )
+        articles_html = renderer.render_articles(
+            ArticlesView(
+                feeds_by_id={1: feed},
+                feed_summaries=[FeedArticleSummary(feed=feed, icon=feed_icon)],
+                feed_icons={1: feed_icon},
+                group_icons={"Tech": group_icon},
+            )
+        )
+        cfg = AppConfig(
+            feeds=[
+                FeedConfig(
+                    name="Example", url="https://example.com/rss", category="Tech", icon="🚀"
+                )
+            ],
+            group_icons={"Tech": "upload:0123456789abcdef"},
+        )
+        settings_html = renderer.render_settings(
+            cfg,
+            feed_icons={"https://example.com/rss": feed_icon},
+            group_icons={"Tech": group_icon},
+        )
+        assert "<html" in articles_html.lower()
+        assert "<html" in settings_html.lower()
 
 
 class TestFakeRenderer(RendererContract):

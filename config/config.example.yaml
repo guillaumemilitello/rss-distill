@@ -63,10 +63,13 @@ dedupe:
 filters:
   blocked_keywords: ["sponsored", "promo code", "daily deals"]
 
+group_icons: {}
+
 feeds:
   - name: "Ars Technica"
     url: "https://feeds.arstechnica.com/arstechnica/index"
     category: "Tech"
+    icon: null
     full_content_in_rss: false
     refresh_interval_minutes: 30
     processing_mode: "on_demand"

@@ -13,6 +13,7 @@ from rss_distill.domain import (
     HeaderStatus,
     Issue,
     IssueView,
+    ResolvedIcon,
     SettingSection,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, get_config_value
@@ -74,11 +75,16 @@ class JinjaRenderer:
                 "feeds": items,
                 "unread_count": sum(getattr(i, "unread_count", 0) for i in items),
                 "article_count": sum(getattr(i, "article_count", 0) for i in items),
+                "icon": view.group_icons.get(cat, ResolvedIcon()),
             }
             for cat, items in grouped.items()
         ]
         saved_feeds = [
-            {"feed": feed, "count": view.saved_counts_by_feed[fid]}
+            {
+                "feed": feed,
+                "count": view.saved_counts_by_feed[fid],
+                "icon": view.feed_icons.get(fid, ResolvedIcon()),
+            }
             for fid, feed in sorted(view.feeds_by_id.items(), key=lambda kv: kv[1].name.lower())
             if view.saved_counts_by_feed.get(fid, 0) > 0
         ]
@@ -98,8 +104,12 @@ class JinjaRenderer:
                 "refreshing": fs.refreshing,
                 "consecutive_failures": fs.feed.consecutive_failures,
                 "last_error": fs.feed.last_error,
+                "icon": fs.icon.model_dump(mode="json"),
             }
             for fs in view.feed_summaries
+        }
+        group_icons_meta = {
+            cat: icon.model_dump(mode="json") for cat, icon in view.group_icons.items()
         }
         return template.render(
             site_title=self._title,
@@ -107,6 +117,9 @@ class JinjaRenderer:
             feed_groups=feed_groups,
             saved_feeds=saved_feeds,
             feeds_meta=feeds_meta,
+            feed_icons=view.feed_icons,
+            group_icons=view.group_icons,
+            group_icons_meta=group_icons_meta,
             view_mode=view.view_mode,
             selected_category=view.selected_category,
             selected_feed_id=view.feed_id,
@@ -138,9 +151,25 @@ class JinjaRenderer:
         backups: list[str] | None = None,
         read_only: bool = False,
         header_status: HeaderStatus | None = None,
+        feed_icons: dict[str, ResolvedIcon] | None = None,
+        group_icons: dict[str, ResolvedIcon] | None = None,
     ) -> str:
         """Render the 2-pane schema-driven Settings page."""
         template = self._env.get_template("settings.html.j2")
+        cat_counts: dict[str, int] = {}
+        for feed in config.feeds:
+            cat_counts[feed.category] = cat_counts.get(feed.category, 0) + 1
+        all_cats = sorted(set(cat_counts.keys()) | set(config.group_icons.keys()), key=str.lower)
+        resolved_group_icons = group_icons or {}
+        group_entries = [
+            {
+                "category": cat,
+                "feed_count": cat_counts.get(cat, 0),
+                "raw_icon": config.group_icons.get(cat, ""),
+                "icon": resolved_group_icons.get(cat, ResolvedIcon()),
+            }
+            for cat in all_cats
+        ]
         return template.render(
             site_title=config.reader.title,
             config=config,
@@ -153,6 +182,8 @@ class JinjaRenderer:
             default_triage_prompt=TRIAGE_SYSTEM,
             default_compress_prompt=COMPRESS_SYSTEM,
             header_status=header_status,
+            feed_icons=feed_icons or {},
+            group_entries=group_entries,
         )
 
     def render_diagnostics(

@@ -308,6 +308,8 @@ erDiagram
         int consecutive_failures
         string last_error
         string last_checked_at
+        string icon_key
+        string icon_checked_at
         int article_count
         int read_count
         int unread_count
@@ -413,6 +415,8 @@ erDiagram
 | `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
 | `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
+| `/api/icons/{icon_key}` | GET | Cached feed/override/uploaded icon bytes (`64×64` WebP or original raster/ICO) stored in SQLite `cached_icons`. |
+| `/settings/groups/icon` | POST | Set, upload, or reset a category group icon override in `group_icons`. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |
 | `/issues/{id}` | GET | Issue page. Sets `opened_at` if it is null. |
 | `/refresh` | POST | Starts a background forced run if none is running. Redirects with `303`. |

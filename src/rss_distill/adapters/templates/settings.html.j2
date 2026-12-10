@@ -1,4 +1,5 @@
 {% extends "base.html.j2" %}
+{% from "partials/_icons.html.j2" import render_entity_icon %}
 {% set has_sidebar = true %}
 {% set active_tab = "settings" %}
 {% block title %}Settings — {{ site_title }}{% endblock %}
@@ -167,7 +168,7 @@
       <section class="card">
         <h1 class="settings-page-title">Add Feed</h1>
         <p class="meta" style="margin:0 0 1rem;">Subscribe to an RSS or Atom feed with optional per-feed schedule, filter, or LLM overrides.</p>
-        <form method="post" action="/settings/feeds/add">
+        <form method="post" action="/settings/feeds/add" enctype="multipart/form-data">
           <div class="field"><label>RSS / Atom URL <input type="url" name="url" placeholder="https://example.com/feed.xml" required></label></div>
           <div class="form-grid">
             <div class="field"><label>Name <input type="text" name="name" placeholder="Site Name" required></label></div>
@@ -175,8 +176,20 @@
           </div>
 
           <details class="sub-disclosure">
-            <summary>Schedule, Filters &amp; LLM Overrides (optional)</summary>
+            <summary>Icon, Schedule, Filters &amp; LLM Overrides (optional)</summary>
             <div class="form-grid" style="margin-top:0.85rem;">
+              <div class="field">
+                <label>Icon Override (Emoji or Image URL)
+                  <input type="text" name="icon" placeholder="Auto from feed (e.g. 🚀 or https://...)">
+                </label>
+              </div>
+              <div class="field">
+                <label>Or Upload Icon Image (PNG/JPG/WebP/ICO)
+                  <input type="file" name="icon_file" accept="image/*,.ico">
+                </label>
+              </div>
+            </div>
+            <div class="form-grid">
               <div class="field">
                 <label>Refresh Frequency (minutes, 0 = manual)
                   <input type="number" name="refresh_interval_minutes" min="0" placeholder="Default ({{ config.reader.refresh_interval_minutes }}m)">
@@ -246,11 +259,17 @@
 
       {% if config.feeds %}
         {% for feed in config.feeds %}
+          {% set resolved_feed_icon = feed_icons.get(feed.url) %}
           <article class="feed-card">
             <div class="feed-card-top">
-              <div style="min-width:0;">
-                <div class="feed-card-title">{{ feed.name }}</div>
-                <div class="feed-card-url">{{ feed.url }}</div>
+              <div style="display:flex; align-items:flex-start; gap:0.7rem; min-width:0;">
+                <span class="entity-icon-preview">
+                  {{ render_entity_icon(resolved_feed_icon, "feed", "entity-icon") }}
+                </span>
+                <div style="min-width:0;">
+                  <div class="feed-card-title">{{ feed.name }}</div>
+                  <div class="feed-card-url">{{ feed.url }}</div>
+                </div>
               </div>
               <form method="post" action="/settings/feeds/delete" style="margin:0; flex-shrink:0;">
                 <input type="hidden" name="url" value="{{ feed.url }}">
@@ -284,15 +303,30 @@
               {% if feed.blocked_keywords %}
                 <span class="badge badge-warning">{{ feed.blocked_keywords|length }} keyword(s)</span>
               {% endif %}
+              {% if feed.icon %}
+                <span class="badge badge-done">Custom icon</span>
+              {% elif resolved_feed_icon and resolved_feed_icon.source == "feed" %}
+                <span class="badge badge-idle">Feed icon</span>
+              {% endif %}
             </div>
 
             <details class="feed-edit-details">
               <summary class="feed-edit-summary">Edit feed &amp; LLM settings</summary>
-              <form method="post" action="/settings/feeds/update" style="margin-top:0.85rem;">
+              <form method="post" action="/settings/feeds/update" enctype="multipart/form-data" style="margin-top:0.85rem;">
                 <input type="hidden" name="original_url" value="{{ feed.url }}">
                 <div class="form-grid">
                   <div class="field"><label>Name <input type="text" name="name" value="{{ feed.name }}" required></label></div>
                   <div class="field"><label>Category <input type="text" name="category" value="{{ feed.category }}"></label></div>
+                  <div class="field">
+                    <label>Icon Override (Emoji or Image URL)
+                      <input type="text" name="icon" value="{{ '' if (feed.icon and feed.icon.startswith('upload:')) else (feed.icon or '') }}" placeholder="{{ 'Uploaded icon (enter new or check reset)' if (feed.icon and feed.icon.startswith('upload:')) else 'Auto from feed (e.g. 🚀 or https://...)' }}">
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label>Upload Icon Image (PNG/JPG/WebP/ICO)
+                      <input type="file" name="icon_file" accept="image/*,.ico">
+                    </label>
+                  </div>
                   <div class="field">
                     <label>Refresh Frequency (minutes, 0 = manual)
                       <input type="number" name="refresh_interval_minutes" min="0" value="{{ feed.refresh_interval_minutes if feed.refresh_interval_minutes is not none else '' }}" placeholder="Default ({{ config.reader.refresh_interval_minutes }}m)">
@@ -352,6 +386,14 @@
                     <span>Full article already in RSS (skip website fetch)</span>
                   </label>
                 </div>
+                {% if feed.icon %}
+                  <div class="field">
+                    <label class="checkbox-row">
+                      <input type="checkbox" name="clear_icon" value="1">
+                      <span>Reset icon to automatic feed icon</span>
+                    </label>
+                  </div>
+                {% endif %}
                 <button type="submit" class="btn-primary" {% if read_only %}disabled{% endif %}>Save Feed</button>
               </form>
             </details>
@@ -361,6 +403,50 @@
         <div class="card">
           <p class="meta" style="margin:0;">No feeds configured yet. Add one above to get started.</p>
         </div>
+      {% endif %}
+
+      {% if group_entries %}
+        <div style="display:flex; align-items:center; justify-content:space-between; margin:1.35rem 0 0.65rem;">
+          <h2 style="margin:0; font-size:1.05rem;">Group Icons ({{ group_entries|length }})</h2>
+        </div>
+        {% for grp in group_entries %}
+          <article class="feed-card">
+            <div class="feed-card-top" style="margin-bottom:0.65rem;">
+              <div style="display:flex; align-items:center; gap:0.7rem; min-width:0;">
+                <span class="entity-icon-preview">
+                  {{ render_entity_icon(grp.icon, "group", "entity-icon") }}
+                </span>
+                <div style="min-width:0;">
+                  <div class="feed-card-title">{{ grp.category }}</div>
+                  <div class="meta" style="margin:0;">{{ grp.feed_count }} feed(s)</div>
+                </div>
+              </div>
+              {% if grp.raw_icon %}
+                <form method="post" action="/settings/groups/icon" style="margin:0; flex-shrink:0;">
+                  <input type="hidden" name="category" value="{{ grp.category }}">
+                  <input type="hidden" name="clear_icon" value="1">
+                  <button type="submit" class="btn-sm" {% if read_only %}disabled{% endif %}>Reset</button>
+                </form>
+              {% endif %}
+            </div>
+            <form method="post" action="/settings/groups/icon" enctype="multipart/form-data">
+              <input type="hidden" name="category" value="{{ grp.category }}">
+              <div class="form-grid">
+                <div class="field">
+                  <label>Icon Override (Emoji or Image URL)
+                    <input type="text" name="icon" value="{{ '' if (grp.raw_icon and grp.raw_icon.startswith('upload:')) else grp.raw_icon }}" placeholder="{{ 'Uploaded icon (enter new or reset)' if (grp.raw_icon and grp.raw_icon.startswith('upload:')) else 'Default folder icon (e.g. 💻 or https://...)' }}">
+                  </label>
+                </div>
+                <div class="field">
+                  <label>Or Upload Icon Image (PNG/JPG/WebP/ICO)
+                    <input type="file" name="icon_file" accept="image/*,.ico">
+                  </label>
+                </div>
+              </div>
+              <button type="submit" class="btn-sm btn-primary" {% if read_only %}disabled{% endif %}>Save Group Icon</button>
+            </form>
+          </article>
+        {% endfor %}
       {% endif %}
 
     {% elif section == "backups" %}

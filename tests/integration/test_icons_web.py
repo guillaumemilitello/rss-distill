@@ -115,7 +115,7 @@ def test_feed_icon_auto_discovery_and_favicon_fallback(tmp_path: Path) -> None:
     )
 
     cfg_path = tmp_path / "config.yaml"
-    app = create_app(container, config_path=cfg_path, enable_scheduler=False)
+    app = create_app(container, config_path=cfg_path, enable_scheduler=False, require_auth=False)
     with TestClient(app) as client:
         status_resp = client.get("/api/feeds/status")
         assert status_resp.status_code == 200
@@ -167,7 +167,7 @@ def test_feed_and_group_icon_overrides_and_upload_in_settings(tmp_path: Path) ->
         overrides={"http": http, "clock": FixedClock(), "scheduler": ManualScheduler()},
     )
     container.repository.upsert_feed("https://alpha.example.com/rss", "Alpha", "Tech")
-    app = create_app(container, config_path=cfg_path, enable_scheduler=False)
+    app = create_app(container, config_path=cfg_path, enable_scheduler=False, require_auth=False)
 
     with TestClient(app) as client:
         # 1. Override feed icon with Emoji

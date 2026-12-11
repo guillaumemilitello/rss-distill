@@ -1,6 +1,7 @@
 """Jinja2 HTML renderer adapter."""
 
 from pathlib import Path
+from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -9,12 +10,14 @@ from rss_distill.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYST
 from rss_distill.domain import (
     ArchiveView,
     ArticlesView,
+    AuthUser,
     DiagnosticsView,
     HeaderStatus,
     Issue,
     IssueView,
     ResolvedIcon,
     SettingSection,
+    UserRole,
 )
 from rss_distill.settings_schema import SETTINGS_SECTIONS, get_config_value
 
@@ -39,6 +42,7 @@ class JinjaRenderer:
         issues: list[Issue] | None = None,
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render the 2-pane Reading page (issue sidebar + selected Issue)."""
         template = self._env.get_template("issue.html.j2")
@@ -52,6 +56,7 @@ class JinjaRenderer:
             issues=issue_list,
             max_issues_retained=max_issues_retained,
             header_status=header_status,
+            current_user=current_user,
         )
 
     def render_archive(self, view: ArchiveView) -> str:
@@ -63,6 +68,7 @@ class JinjaRenderer:
         view: ArticlesView,
         *,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render the lazy-loaded Articles explorer page."""
         template = self._env.get_template("articles.html.j2")
@@ -140,6 +146,7 @@ class JinjaRenderer:
             mobile_after_mark_read=view.mobile_after_mark_read,
             config_read_only=view.config_read_only,
             header_status=header_status,
+            current_user=current_user,
         )
 
     def render_settings(
@@ -155,6 +162,9 @@ class JinjaRenderer:
         header_status: HeaderStatus | None = None,
         feed_icons: dict[str, ResolvedIcon] | None = None,
         group_icons: dict[str, ResolvedIcon] | None = None,
+        current_user: AuthUser | None = None,
+        security_ctx: dict[str, Any] | None = None,
+        users_ctx: dict[str, Any] | None = None,
     ) -> str:
         """Render the 2-pane schema-driven Settings page."""
         template = self._env.get_template("settings.html.j2")
@@ -186,6 +196,9 @@ class JinjaRenderer:
             header_status=header_status,
             feed_icons=feed_icons or {},
             group_entries=group_entries,
+            current_user=current_user,
+            security_ctx=security_ctx or {},
+            users_ctx=users_ctx or {},
         )
 
     def render_diagnostics(
@@ -195,6 +208,7 @@ class JinjaRenderer:
         level_filter: str = "ALL",
         query: str = "",
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render the Diagnostics page."""
         template = self._env.get_template("diagnostics.html.j2")
@@ -204,9 +218,55 @@ class JinjaRenderer:
             level_filter=level_filter,
             query=query,
             header_status=header_status,
+            current_user=current_user,
         )
 
-    def render_login(self, *, error: str | None = None) -> str:
-        """Render the zero-JS token login page for non-loopback deployments."""
+    def render_login(
+        self,
+        *,
+        error: str | None = None,
+        email: str = "",
+        csrf_token: str = "",
+    ) -> str:
+        """Render the email/password login page."""
         template = self._env.get_template("login.html.j2")
-        return template.render(site_title=self._title, error=error)
+        return template.render(
+            site_title=self._title,
+            error=error,
+            email=email,
+            csrf_token=csrf_token,
+        )
+
+    def render_login_totp(
+        self,
+        *,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str:
+        """Render the 2FA TOTP verification page."""
+        template = self._env.get_template("login_totp.html.j2")
+        return template.render(
+            site_title=self._title,
+            error=error,
+            csrf_token=csrf_token,
+        )
+
+    def render_invite_accept(
+        self,
+        *,
+        email: str,
+        role: UserRole,
+        token: str,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str:
+        """Render the one-time invite acceptance page."""
+        template = self._env.get_template("invite_accept.html.j2")
+        return template.render(
+            site_title=self._title,
+            email=email,
+            role=role,
+            token=token,
+            error=error,
+            csrf_token=csrf_token,
+        )

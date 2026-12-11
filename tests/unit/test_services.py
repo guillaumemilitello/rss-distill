@@ -235,9 +235,16 @@ def test_request_context_interceptor_and_serve_grpc(monkeypatch: pytest.MonkeyPa
 
 
 def test_service_entrypoints_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rss_distill.adapters.crypto_aesgcm import generate_master_key
+
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", generate_master_key())
     cfg_file = tmp_path / "config.yaml"
     cfg_file.write_text(
-        "services:\n  log_dir: " + json.dumps(str(tmp_path)) + "\n", encoding="utf-8"
+        f"server:\n  db_path: {json.dumps(str(tmp_path / 'svc.db'))}\n"
+        + "services:\n  log_dir: "
+        + json.dumps(str(tmp_path))
+        + "\n",
+        encoding="utf-8",
     )
 
     served: list[tuple[str, str]] = []

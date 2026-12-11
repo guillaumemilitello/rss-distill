@@ -145,7 +145,12 @@ def test_extract_and_compress_respect_time_range_and_per_feed_overrides(tmp_path
         overrides={"repository": repo, "clock": clock, "scheduler": ManualScheduler()},
     )
     client = TestClient(
-        create_app(app_container, close_repo_on_shutdown=False, enable_scheduler=False)
+        create_app(
+            app_container,
+            close_repo_on_shutdown=False,
+            enable_scheduler=False,
+            require_auth=False,
+        )
     )
     resp = client.get(f"/api/articles/{new_art.id}")
     assert resp.status_code == 200

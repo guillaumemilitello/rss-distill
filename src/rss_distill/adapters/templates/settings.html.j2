@@ -470,6 +470,206 @@
         {% endif %}
       </section>
 
+    {% elif section == "security" and current_user %}
+      <section class="card">
+        <h1 class="settings-page-title">Account &amp; Security</h1>
+        <p class="meta">Signed in as <strong>{{ current_user.email }}</strong> ({{ current_user.role }}).</p>
+
+        {% if current_user.must_change_password %}
+          <div class="banner banner-err" style="margin-top:0.75rem;">
+            Please update your bootstrap password before continuing.
+          </div>
+        {% endif %}
+
+        {% if security_ctx.recovery_codes %}
+          <div class="banner banner-ok" style="margin-top:0.75rem;">
+            <strong>Save these one-time recovery codes now</strong> (each code works once if you lose your authenticator):
+            <pre style="margin:0.5rem 0 0; font-family:var(--font-mono); font-size:0.85rem; white-space:pre-wrap;">{{ security_ctx.recovery_codes | join("\n") }}</pre>
+          </div>
+        {% endif %}
+
+        <h2 style="margin:1.25rem 0 0.5rem; font-size:1.05rem;">Email &amp; Password</h2>
+        <form method="post" action="/settings/security/credentials">
+          <div class="form-grid">
+            <div class="field">
+              <label>Email
+                <input type="email" name="email" value="{{ current_user.email }}" required autocomplete="email">
+              </label>
+            </div>
+            <div class="field">
+              <label>Display Name
+                <input type="text" name="display_name" value="{{ current_user.display_name }}" maxlength="80">
+              </label>
+            </div>
+            <div class="field">
+              <label>Current Password
+                <input type="password" name="current_password" required autocomplete="current-password">
+              </label>
+            </div>
+            <div class="field">
+              <label>New Password (leave blank to keep current; min 12 chars)
+                <input type="password" name="new_password" minlength="12" autocomplete="new-password">
+              </label>
+            </div>
+          </div>
+          <button type="submit" class="btn-primary">Update Credentials</button>
+        </form>
+      </section>
+
+      <section class="card" style="margin-top:1rem;">
+        <h2 style="margin:0 0 0.35rem; font-size:1.05rem;">Two-Factor Authentication (TOTP)</h2>
+        {% if current_user.totp_enabled %}
+          <p class="meta">2FA is <strong>enabled</strong> on your account (6-digit 30-second authenticator code). Unused recovery codes remaining: <strong>{{ security_ctx.unused_recovery_count | default(0) }}</strong>.</p>
+          <div style="display:flex; flex-wrap:wrap; gap:0.75rem; margin-top:0.75rem;">
+            <form method="post" action="/settings/security/recovery-codes/regenerate" style="display:flex; gap:0.5rem; align-items:center;">
+              <input type="password" name="current_password" placeholder="Current password" required autocomplete="current-password" style="max-width:190px;">
+              <button type="submit" class="btn-secondary btn-sm">Regenerate Recovery Codes</button>
+            </form>
+            <form method="post" action="/settings/security/totp/disable" style="display:flex; gap:0.5rem; align-items:center;">
+              <input type="password" name="current_password" placeholder="Current password" required autocomplete="current-password" style="max-width:190px;">
+              <button type="submit" class="btn-danger btn-sm">Disable 2FA</button>
+            </form>
+          </div>
+        {% elif security_ctx.pending_totp_secret %}
+          <p class="meta">Scan this QR code with your authenticator app (Google Authenticator, Apple Passwords, 1Password, Bitwarden), then enter the 6-digit code below to activate.</p>
+          <div style="display:flex; flex-wrap:wrap; gap:1.25rem; align-items:center; margin:0.75rem 0;">
+            <img src="{{ security_ctx.pending_totp_qr_data_uri }}" alt="TOTP QR Code" width="180" height="180" style="border-radius:8px; border:1px solid var(--border); background:#fff; padding:6px;">
+            <div>
+              <div class="meta">Manual setup key:</div>
+              <code style="font-size:0.95rem; word-break:break-all;">{{ security_ctx.pending_totp_secret }}</code>
+            </div>
+          </div>
+          <form method="post" action="/settings/security/totp/confirm" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+            <input type="text" name="code" inputmode="numeric" pattern="[0-9\s\-]{6,16}" required placeholder="6-digit code" autocomplete="one-time-code" style="max-width:160px;">
+            <button type="submit" class="btn-primary">Verify &amp; Enable 2FA</button>
+          </form>
+        {% else %}
+          <p class="meta">Protect your account with a 6-digit 30-second authenticator code.</p>
+          <form method="post" action="/settings/security/totp/start" style="margin-top:0.5rem;">
+            <button type="submit" class="btn-primary">Set up 2FA Authenticator</button>
+          </form>
+        {% endif %}
+      </section>
+
+      <section class="card" style="margin-top:1rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <h2 style="margin:0; font-size:1.05rem;">Active Sessions</h2>
+          <form method="post" action="/settings/security/sessions/revoke-others">
+            <button type="submit" class="btn-secondary btn-sm">Sign out all other devices</button>
+          </form>
+        </div>
+        {% for sess in security_ctx.sessions | default([]) %}
+          <div class="backup-row">
+            <div>
+              <div>
+                <strong>{{ "Current session" if sess.id == security_ctx.current_session_id else "Session #" ~ sess.id }}</strong>
+                <span class="meta">· {{ sess.ip_address or "local" }} · {{ "30d persistent" if sess.remember_me else "browser session" }}</span>
+              </div>
+              <div class="meta" style="font-size:0.78rem;">
+                Last active: {{ sess.last_seen_at.strftime("%Y-%m-%d %H:%M UTC") }} · Expires: {{ sess.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}
+              </div>
+              {% if sess.user_agent %}
+                <div class="meta" style="font-size:0.75rem; word-break:break-all;">{{ sess.user_agent }}</div>
+              {% endif %}
+            </div>
+            {% if sess.id != security_ctx.current_session_id %}
+              <form method="post" action="/settings/security/sessions/{{ sess.id }}/revoke">
+                <button type="submit" class="btn-secondary btn-sm">Revoke</button>
+              </form>
+            {% endif %}
+          </div>
+        {% else %}
+          <p class="meta" style="margin-top:0.5rem;">No active sessions.</p>
+        {% endfor %}
+      </section>
+
+    {% elif section == "users" and current_user and current_user.role == "admin" %}
+      <section class="card">
+        <h1 class="settings-page-title">Users &amp; Invites</h1>
+        <p class="meta">Invite new users via single-use 24-hour links. Users set their own password and 2FA.</p>
+
+        {% if users_ctx.new_invite_url %}
+          <div class="banner banner-ok" style="margin-top:0.75rem;">
+            <strong>One-time invite link created</strong> (copy now; it is only shown once):
+            <div style="margin-top:0.35rem; word-break:break-all;"><code>{{ users_ctx.new_invite_url }}</code></div>
+          </div>
+        {% endif %}
+
+        <h2 style="margin:1.1rem 0 0.5rem; font-size:1.05rem;">Create Invite Link</h2>
+        <form method="post" action="/settings/users/invite" class="form-grid" style="align-items:end;">
+          <div class="field">
+            <label>User Email
+              <input type="email" name="email" required placeholder="friend@example.com">
+            </label>
+          </div>
+          <div class="field">
+            <label>Role
+              <select name="role">
+                <option value="user" selected>user (Reader)</option>
+                <option value="admin">admin (Full Control)</option>
+              </select>
+            </label>
+          </div>
+          <div class="field">
+            <button type="submit" class="btn-primary">Generate 24h Invite</button>
+          </div>
+        </form>
+      </section>
+
+      {% if users_ctx.pending_invites %}
+        <section class="card" style="margin-top:1rem;">
+          <h2 style="margin:0 0 0.5rem; font-size:1.05rem;">Pending Invites</h2>
+          {% for inv in users_ctx.pending_invites %}
+            <div class="backup-row">
+              <div>
+                <strong>{{ inv.email }}</strong> <span class="meta">({{ inv.role }})</span>
+                <div class="meta" style="font-size:0.78rem;">Expires: {{ inv.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}</div>
+              </div>
+              <form method="post" action="/settings/users/invites/{{ inv.id }}/revoke">
+                <button type="submit" class="btn-secondary btn-sm">Revoke</button>
+              </form>
+            </div>
+          {% endfor %}
+        </section>
+      {% endif %}
+
+      <section class="card" style="margin-top:1rem;">
+        <h2 style="margin:0 0 0.5rem; font-size:1.05rem;">Accounts</h2>
+        {% for u in users_ctx.users | default([]) %}
+          <div class="backup-row">
+            <div>
+              <strong>{{ u.email }}</strong>
+              {% if u.display_name %}<span class="meta">({{ u.display_name }})</span>{% endif %}
+              <div class="meta" style="font-size:0.8rem;">
+                Role: <strong>{{ u.role }}</strong> ·
+                Status: <strong>{{ "Active" if u.is_active else "Disabled" }}</strong> ·
+                2FA: <strong>{{ "Enabled" if u.totp_enabled else "Off" }}</strong>
+              </div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.4rem;">
+              {% if u.id != current_user.id %}
+                <form method="post" action="/settings/users/{{ u.id }}/role">
+                  <input type="hidden" name="role" value="{{ 'user' if u.role == 'admin' else 'admin' }}">
+                  <button type="submit" class="btn-secondary btn-sm">
+                    {{ "Demote to user" if u.role == "admin" else "Promote to admin" }}
+                  </button>
+                </form>
+                <form method="post" action="/settings/users/{{ u.id }}/toggle-active">
+                  <button type="submit" class="btn-secondary btn-sm">
+                    {{ "Disable" if u.is_active else "Enable" }}
+                  </button>
+                </form>
+              {% endif %}
+              {% if u.totp_enabled %}
+                <form method="post" action="/settings/users/{{ u.id }}/reset-totp">
+                  <button type="submit" class="btn-danger btn-sm">Reset 2FA</button>
+                </form>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </section>
+
     {% else %}
       {% for sec in sections %}
         {% if sec.id == section and sec.kind == "fields" %}

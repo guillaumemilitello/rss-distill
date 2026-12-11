@@ -73,7 +73,9 @@ def _make_client(
             )
         ]
     )
-    app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+    app = create_app(
+        container, config_path=tmp_path / "config.yaml", enable_scheduler=False, require_auth=False
+    )
     return TestClient(app), container, int(inserted[0].id), llm
 
 
@@ -379,7 +381,12 @@ def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
                 ]
             )
 
-        app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+        app = create_app(
+            container,
+            config_path=tmp_path / "config.yaml",
+            enable_scheduler=False,
+            require_auth=False,
+        )
         client = TestClient(app)
 
         default_page = client.get("/articles")
@@ -485,7 +492,12 @@ def test_sidebar_groups_feeds_and_saved_by_feed_navigation(tmp_path: Path) -> No
             container.repository.set_article_saved(a_eng.id, now)
 
         client = TestClient(
-            create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+            create_app(
+                container,
+                config_path=tmp_path / "config.yaml",
+                enable_scheduler=False,
+                require_auth=False,
+            )
         )
 
         page = client.get("/articles")

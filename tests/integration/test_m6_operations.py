@@ -50,7 +50,12 @@ def test_lifespan_recovers_stale_runs_and_triggers_catchup(tmp_path: Path) -> No
     )
     stale = container.repository.create_run("schedule", t0 - timedelta(hours=3))
 
-    app = create_app(container, config_path=tmp_path / "config.yaml", close_repo_on_shutdown=False)
+    app = create_app(
+        container,
+        config_path=tmp_path / "config.yaml",
+        close_repo_on_shutdown=False,
+        require_auth=False,
+    )
     with TestClient(app) as client:
         # Wait briefly for startup catch-up background thread to finish
         for _ in range(40):
@@ -86,7 +91,12 @@ def test_concurrent_refresh_runs_once_and_healthz_shows_failing_feeds(tmp_path: 
     container = build_app(
         cfg, overrides={"clock": FixedClock(), "http": http, "scheduler": ManualScheduler()}
     )
-    app = create_app(container, config_path=tmp_path / "config.yaml", close_repo_on_shutdown=False)
+    app = create_app(
+        container,
+        config_path=tmp_path / "config.yaml",
+        close_repo_on_shutdown=False,
+        require_auth=False,
+    )
     with TestClient(app) as client:
         results: list[int] = []
 
@@ -121,20 +131,26 @@ def test_concurrent_refresh_runs_once_and_healthz_shows_failing_feeds(tmp_path: 
 
 
 @pytest.mark.enable_socket
-def test_non_loopback_requires_token_and_login_flow(
+def test_auth_required_everywhere_and_master_key_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from bs4 import BeautifulSoup
+
+    from rss_distill.adapters.crypto_aesgcm import generate_master_key
+
     cfg = AppConfig(
-        server=ServerConfig(host="0.0.0.0", db_path=str(tmp_path / "auth.db")),  # noqa: S104
+        server=ServerConfig(host="127.0.0.1", db_path=str(tmp_path / "auth.db")),
         reader={"refresh_interval_minutes": 0},
     )
     container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
 
-    monkeypatch.delenv("RSS_DISTILL_TOKEN", raising=False)
-    with pytest.raises(RuntimeError, match="RSS_DISTILL_TOKEN"):
+    monkeypatch.delenv("RSS_DISTILL_MASTER_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="RSS_DISTILL_MASTER_KEY"):
         create_app(container, config_path=tmp_path / "config.yaml")
 
-    monkeypatch.setenv("RSS_DISTILL_TOKEN", "test-secret-123")
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", generate_master_key())
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "super-strong-password-123")
     app = create_app(container, config_path=tmp_path / "config.yaml", close_repo_on_shutdown=False)
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
@@ -143,11 +159,33 @@ def test_non_loopback_requires_token_and_login_flow(
         assert redir.status_code == 303
         assert redir.headers["location"] == "/login"
 
-        bad_login = client.post("/login", data={"token": "wrong"})
+        login_page = client.get("/login")
+        soup = BeautifulSoup(login_page.text, "html.parser")
+        csrf_inp = soup.find("input", {"name": "csrf_token"})
+        assert csrf_inp is not None
+        csrf = str(csrf_inp["value"])
+
+        bad_login = client.post(
+            "/login",
+            data={"email": "admin@example.com", "password": "wrong", "csrf_token": csrf},
+        )
         assert bad_login.status_code == 401
 
+        login_page2 = client.get("/login")
+        csrf_inp2 = BeautifulSoup(login_page2.text, "html.parser").find(
+            "input", {"name": "csrf_token"}
+        )
+        assert csrf_inp2 is not None
+        csrf2 = str(csrf_inp2["value"])
         good_login = client.post(
-            "/login", data={"token": "test-secret-123"}, follow_redirects=False
+            "/login",
+            data={
+                "email": "admin@example.com",
+                "password": "super-strong-password-123",
+                "remember_me": "1",
+                "csrf_token": csrf2,
+            },
+            follow_redirects=False,
         )
         assert good_login.status_code == 303
         assert client.get("/").status_code == 200
@@ -161,7 +199,12 @@ def test_settings_backup_restore_roundtrip(tmp_path: Path) -> None:
         reader={"title": "Original Title", "refresh_interval_minutes": 0},
     )
     container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
-    app = create_app(container, config_path=cfg_path, close_repo_on_shutdown=False)
+    app = create_app(
+        container,
+        config_path=cfg_path,
+        close_repo_on_shutdown=False,
+        require_auth=False,
+    )
     with TestClient(app) as client:
         client.post(
             "/settings/update",

@@ -49,8 +49,16 @@
           <span id="nav-unread-badge" class="nav-badge" {% if not header_status or header_status.unread_count == 0 %}style="display:none;"{% endif %}>{{ header_status.unread_count if header_status else 0 }}</span>
         </a>
         <a href="/settings" class="nav-tab {% if active_tab == 'settings' %}active{% endif %}">Settings</a>
-        <a href="/diagnostics" class="nav-tab {% if active_tab == 'diagnostics' %}active{% endif %}">Diagnostics</a>
+        {% if not current_user or current_user.role == 'admin' %}
+          <a href="/diagnostics" class="nav-tab {% if active_tab == 'diagnostics' %}active{% endif %}">Diagnostics</a>
+        {% endif %}
       </nav>
+
+      {% if current_user %}
+        <form method="post" action="/logout" style="display:inline; margin:0 0.35rem 0 0;">
+          <button type="submit" class="btn-secondary btn-sm" title="Signed in as {{ current_user.email }}" style="padding:0.28rem 0.65rem; font-size:0.8rem;">Sign out</button>
+        </form>
+      {% endif %}
 
       <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
         <svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -107,14 +115,16 @@
         </span>
         <span>Settings</span>
       </a>
-      <a href="/diagnostics" class="mobile-bnav-item {% if active_tab == 'diagnostics' %}active{% endif %}" data-bnav="diagnostics">
-        <span class="mobile-bnav-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-          </svg>
-        </span>
-        <span>Diagnostics</span>
-      </a>
+      {% if not current_user or current_user.role == 'admin' %}
+        <a href="/diagnostics" class="mobile-bnav-item {% if active_tab == 'diagnostics' %}active{% endif %}" data-bnav="diagnostics">
+          <span class="mobile-bnav-icon-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+            </svg>
+          </span>
+          <span>Diagnostics</span>
+        </a>
+      {% endif %}
     </nav>
   {% endif %}
 

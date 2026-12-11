@@ -5,7 +5,7 @@ from typing import Any
 
 from rss_distill.config import AppConfig
 from rss_distill.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYSTEM
-from rss_distill.domain import SettingField, SettingSection
+from rss_distill.domain import SettingField, SettingSection, UserRole
 
 SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
     SettingSection(
@@ -235,9 +235,28 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
         nav_label="Config Backups",
         kind="backups",
     ),
+    SettingSection(
+        id="security",
+        title="Account & Security",
+        nav_label="Security",
+        kind="security",
+    ),
+    SettingSection(
+        id="users",
+        title="Users & Invites",
+        nav_label="Users & Invites",
+        kind="users",
+    ),
 )
 
 _SECTIONS_BY_ID: dict[str, SettingSection] = {sec.id: sec for sec in SETTINGS_SECTIONS}
+
+
+def sections_for_role(role: UserRole | None) -> list[SettingSection]:
+    """Return Settings sections visible to the given role."""
+    if role == "user":
+        return [sec for sec in SETTINGS_SECTIONS if sec.id == "security"]
+    return list(SETTINGS_SECTIONS)
 
 
 def get_section(section_id: str) -> SettingSection:

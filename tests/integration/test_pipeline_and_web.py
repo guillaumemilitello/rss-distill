@@ -102,7 +102,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     assert run2.new_articles == 0
 
     # Web UI routes: Reading (/), Articles (/articles), and lazy-loading APIs
-    client = TestClient(create_app(container))
+    client = TestClient(create_app(container, config_path=tmp_path / "config.yaml"))
     root_resp = client.get("/", follow_redirects=False)
     assert root_resp.status_code == 303
     assert root_resp.headers["location"] == "/articles"

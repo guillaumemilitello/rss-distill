@@ -794,6 +794,8 @@ def create_app(
                 offset=safe_offset,
             )
         has_more = len(rows) > safe_limit
+        page_rows = rows[:safe_limit]
+        image_counts = cur.repository.count_article_images_bulk([a.id for a in page_rows])
         items = [
             {
                 "id": a.id,
@@ -821,10 +823,11 @@ def create_app(
                 "status": a.status,
                 "image_url": a.image_url,
                 "has_image": a.has_image,
+                "image_count": image_counts.get(a.id, 0),
                 "has_extracted": a.extracted_text is not None,
                 "has_compressed": a.compressed_text is not None,
             }
-            for a in rows[:safe_limit]
+            for a in page_rows
         ]
         return JSONResponse(content={"articles": items, "has_more": has_more})
 
@@ -838,6 +841,18 @@ def create_app(
                 + art.compression_output_tokens * pricing.output
             ) / 1_000_000
         payload["compression_cost_usd"] = cost_usd
+        images_meta = state["container"].repository.list_article_images_meta(art.id)
+        payload["images"] = [
+            {
+                "id": img.id,
+                "position": img.position,
+                "alt_text": img.alt_text,
+                "width": img.width,
+                "height": img.height,
+                "url": f"/api/articles/{art.id}/images/{img.id}",
+            }
+            for img in images_meta
+        ]
         return payload
 
     @app.post("/api/articles/mark-read", response_model=None)
@@ -1006,6 +1021,21 @@ def create_app(
     def api_get_article_image(article_id: int) -> Response:
         cur = state["container"]
         image = cur.repository.get_article_image(article_id)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Article image not found")
+        return Response(
+            content=image.data,
+            media_type=image.content_type,
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/api/articles/{article_id}/images/{image_id}", response_model=None)
+    def api_get_article_image_by_id(article_id: int, image_id: int) -> Response:
+        cur = state["container"]
+        image = cur.repository.get_article_image_by_id(article_id, image_id)
         if image is None:
             raise HTTPException(status_code=404, detail="Article image not found")
         return Response(

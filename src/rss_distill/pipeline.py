@@ -1,5 +1,6 @@
 """End-to-end and step-by-step pipeline orchestration."""
 
+import hashlib
 import logging
 import threading
 from collections.abc import Callable
@@ -24,15 +25,23 @@ from rss_distill.core.icons import (
     fetch_icon_bytes,
     icon_url_key,
 )
-from rss_distill.core.images import fetch_article_image
+from rss_distill.core.images import (
+    dedupe_image_candidates,
+    fetch_article_image,
+    image_url_dedup_key,
+    is_duplicate_processed_image,
+)
 from rss_distill.domain import (
     Article,
+    ArticleImageMeta,
     CleanupResult,
     CompressionContext,
     Feed,
     FeedEntry,
+    ImageCandidate,
     Issue,
     NewArticle,
+    ProcessedImage,
     Run,
     RunStatus,
     RunTrigger,
@@ -447,6 +456,13 @@ def _fetch_and_ingest_feed(
         repo=repo,
         image_processor=image_processor,
     )
+    _prefetch_feed_lead_images(
+        inserted,
+        config=config,
+        http=http,
+        repo=repo,
+        image_processor=image_processor,
+    )
     return True, len(inserted)
 
 
@@ -613,22 +629,19 @@ def extract_stage(
             image_url=resolved_image_url,
         )
         has_image = art.has_image
-        if config.extraction.fetch_images and resolved_image_url and not has_image:
-            fetched = fetch_article_image(
-                resolved_image_url,
-                http,
-                max_bytes=config.extraction.max_image_bytes,
+        candidates = res.image_urls or (
+            [ImageCandidate(url=resolved_image_url)] if resolved_image_url else []
+        )
+        if config.extraction.fetch_images and candidates:
+            saved_imgs = cache_article_images(
+                art.id,
+                candidates,
+                config=config,
+                http=http,
+                repo=repo,
+                image_processor=image_processor,
             )
-            if fetched is not None:
-                content_type, data = fetched
-                if image_processor is not None:
-                    content_type, data = image_processor.process(data, content_type)
-                repo.save_article_image(
-                    art.id,
-                    source_url=resolved_image_url,
-                    content_type=content_type,
-                    data=data,
-                )
+            if saved_imgs > 0:
                 has_image = True
         extracted.append(
             art.model_copy(
@@ -1082,6 +1095,173 @@ def run_once(
         _RUN_LOCK.release()
 
 
+def _download_and_process_image(
+    cand: ImageCandidate,
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    image_processor: ImageProcessor | None,
+) -> ProcessedImage | None:
+    """Download and normalize/filter a single candidate image."""
+    fetched = fetch_article_image(
+        cand.url,
+        http,
+        max_bytes=config.extraction.max_image_bytes,
+    )
+    if fetched is None:
+        return None
+    content_type, data = fetched
+    if image_processor is not None:
+        return image_processor.process_article_image(
+            data,
+            content_type,
+            min_dimension=config.extraction.min_image_dimension,
+        )
+    return ProcessedImage(
+        content_type=content_type,
+        data=data,
+        width=0,
+        height=0,
+        content_hash=hashlib.sha256(data).hexdigest(),
+        phash="",
+    )
+
+
+def _prefetch_feed_lead_images(
+    inserted: list[Article],
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    repo: Repository,
+    image_processor: ImageProcessor | None = None,
+) -> int:
+    """Download RSS-provided lead images for newly inserted pending articles."""
+    if not config.extraction.fetch_images or not config.extraction.fetch_images_on_feed_fetch:
+        return 0
+    targets = [a for a in inserted if a.status == "pending" and a.image_url and not a.has_image]
+    if not targets:
+        return 0
+
+    def _worker(art: Article) -> tuple[Article, ProcessedImage | None]:
+        if art.image_url is None:
+            return art, None
+        try:
+            proc = _download_and_process_image(
+                ImageCandidate(url=art.image_url),
+                config=config,
+                http=http,
+                image_processor=image_processor,
+            )
+            return art, proc
+        except Exception as exc:
+            logger.warning(
+                "stage=feed_prefetch_image article_id=%d url=%s error=%s",
+                art.id,
+                art.image_url,
+                exc,
+            )
+            return art, None
+
+    saved = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_worker, targets))
+    for art, proc in results:
+        if proc is None or art.image_url is None:
+            continue
+        repo.save_article_image(
+            art.id,
+            source_url=art.image_url,
+            content_type=proc.content_type,
+            data=proc.data,
+            position=0,
+            width=proc.width or None,
+            height=proc.height or None,
+            content_hash=proc.content_hash,
+            phash=proc.phash,
+        )
+        saved += 1
+    return saved
+
+
+def cache_article_images(
+    article_id: int,
+    candidates: list[ImageCandidate],
+    *,
+    config: AppConfig,
+    http: HttpClient,
+    repo: Repository,
+    image_processor: ImageProcessor | None = None,
+    max_images: int | None = None,
+) -> int:
+    """Download, filter, deduplicate, and store up to max_images for an article."""
+    if not config.extraction.fetch_images or not candidates:
+        return 0
+    cap = max_images if max_images is not None else config.extraction.max_images_per_article
+    existing = list(repo.list_article_images_meta(article_id))
+    if len(existing) >= cap:
+        return 0
+    existing_keys = {image_url_dedup_key(img.source_url) for img in existing}
+    filtered = dedupe_image_candidates(candidates, max_count=cap * 2)
+    next_pos = max((img.position for img in existing), default=-1) + 1
+    saved_count = 0
+
+    for cand in filtered:
+        if len(existing) >= cap:
+            break
+        key = image_url_dedup_key(cand.url)
+        if key in existing_keys:
+            continue
+        try:
+            proc = _download_and_process_image(
+                cand,
+                config=config,
+                http=http,
+                image_processor=image_processor,
+            )
+            if proc is None:
+                continue
+            if is_duplicate_processed_image(proc, existing):
+                continue
+            img_id = repo.save_article_image(
+                article_id,
+                source_url=cand.url,
+                content_type=proc.content_type,
+                data=proc.data,
+                position=next_pos,
+                alt_text=cand.alt,
+                width=proc.width or None,
+                height=proc.height or None,
+                content_hash=proc.content_hash,
+                phash=proc.phash,
+            )
+            existing.append(
+                ArticleImageMeta(
+                    id=img_id,
+                    article_id=article_id,
+                    position=next_pos,
+                    source_url=cand.url,
+                    alt_text=cand.alt,
+                    width=proc.width or None,
+                    height=proc.height or None,
+                    content_type=proc.content_type,
+                    size_bytes=len(proc.data),
+                    content_hash=proc.content_hash,
+                    phash=proc.phash,
+                )
+            )
+            existing_keys.add(key)
+            next_pos += 1
+            saved_count += 1
+        except Exception as exc:
+            logger.warning(
+                "stage=on_demand_image article_id=%d url=%s error=%s",
+                article_id,
+                cand.url,
+                exc,
+            )
+    return saved_count
+
+
 def cache_article_image(
     article_id: int,
     image_url: str,
@@ -1092,34 +1272,20 @@ def cache_article_image(
     image_processor: ImageProcessor | None = None,
 ) -> bool:
     """Download, optionally resize/encode, and store a lead image for an article."""
-    if not config.extraction.fetch_images or not image_url:
+    if not image_url:
         return False
-    try:
-        fetched = fetch_article_image(
-            image_url,
-            http,
-            max_bytes=config.extraction.max_image_bytes,
-        )
-        if fetched is None:
-            return False
-        content_type, data = fetched
-        if image_processor is not None:
-            content_type, data = image_processor.process(data, content_type)
-        repo.save_article_image(
+    return (
+        cache_article_images(
             article_id,
-            source_url=image_url,
-            content_type=content_type,
-            data=data,
+            [ImageCandidate(url=image_url)],
+            config=config,
+            http=http,
+            repo=repo,
+            image_processor=image_processor,
+            max_images=1,
         )
-        return True
-    except Exception as exc:
-        logger.warning(
-            "stage=on_demand_image article_id=%d url=%s error=%s",
-            article_id,
-            image_url,
-            exc,
-        )
-        return False
+        > 0
+    )
 
 
 def _extract_article_text(
@@ -1129,10 +1295,11 @@ def _extract_article_text(
     http: HttpClient,
     extractor: ContentExtractor,
     repo: Repository,
-) -> Article:
-    """Extract text for a single unextracted article and persist it."""
+) -> tuple[Article, list[ImageCandidate]]:
+    """Extract text and candidate image URLs for a single unextracted article."""
     if art.extracted_text is not None:
-        return art
+        fallback = [ImageCandidate(url=art.image_url)] if art.image_url else []
+        return art, fallback
     full_rss_urls = {f.url for f in config.feeds if f.full_content_in_rss}
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
     feed = feeds_by_id.get(art.feed_id)
@@ -1148,6 +1315,9 @@ def _extract_article_text(
     )
     res = extractor.extract(entry, http)
     resolved_image_url = res.image_url or art.image_url
+    candidates = list(res.image_urls)
+    if not candidates and resolved_image_url:
+        candidates = [ImageCandidate(url=resolved_image_url)]
     logger.info(
         "stage=on_demand_extract article_id=%d method=%s chars=%d rss_only=%s",
         art.id,
@@ -1162,7 +1332,7 @@ def _extract_article_text(
         attempts=art.attempts + 1,
         image_url=resolved_image_url,
     )
-    return art.model_copy(
+    updated = art.model_copy(
         update={
             "extracted_text": res.text,
             "extraction_method": res.method,
@@ -1170,6 +1340,7 @@ def _extract_article_text(
             "image_url": resolved_image_url,
         }
     )
+    return updated, candidates
 
 
 def _compress_loaded_article(
@@ -1246,29 +1417,24 @@ def extract_single_article(
     image_processor: ImageProcessor | None = None,
     fetch_image: bool = True,
 ) -> Article | None:
-    """Extract text (and optionally lead image) for one article on demand."""
+    """Extract text (and optionally images) for one article on demand."""
     with _get_article_lock(article_id):
         art = repo.get_article(article_id)
         if art is None:
             return None
-        updated = _extract_article_text(
+        updated, candidates = _extract_article_text(
             art, config=config, http=http, extractor=extractor, repo=repo
         )
-        if (
-            fetch_image
-            and config.extraction.fetch_images
-            and updated.image_url
-            and not updated.has_image
-        ):
-            saved = cache_article_image(
+        if fetch_image and config.extraction.fetch_images and candidates:
+            saved_count = cache_article_images(
                 updated.id,
-                updated.image_url,
+                candidates,
                 config=config,
                 http=http,
                 repo=repo,
                 image_processor=image_processor,
             )
-            if saved:
+            if saved_count > 0:
                 updated = updated.model_copy(update={"has_image": True})
         return repo.get_article(updated.id) or updated
 
@@ -1284,17 +1450,21 @@ def _extract_and_compress_locked(
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
 ) -> Article:
-    """Extract, cache lead image, and compress an article while holding its lock."""
-    updated = _extract_article_text(art, config=config, http=http, extractor=extractor, repo=repo)
-    should_fetch_image = bool(
-        config.extraction.fetch_images and updated.image_url and not updated.has_image
+    """Extract, cache images, and compress an article while holding its lock."""
+    updated, candidates = _extract_article_text(
+        art, config=config, http=http, extractor=extractor, repo=repo
     )
-    if should_fetch_image and updated.image_url:
+    should_fetch_images = bool(
+        config.extraction.fetch_images
+        and candidates
+        and (not updated.has_image or len(candidates) > 1 or art.extracted_text is None)
+    )
+    if should_fetch_images:
         with ThreadPoolExecutor(max_workers=1) as pool:
             img_future = pool.submit(
-                cache_article_image,
+                cache_article_images,
                 updated.id,
-                updated.image_url,
+                candidates,
                 config=config,
                 http=http,
                 repo=repo,
@@ -1307,7 +1477,7 @@ def _extract_and_compress_locked(
                 repo=repo,
                 provider_resolver=provider_resolver,
             )
-            if img_future.result():
+            if img_future.result() > 0:
                 updated = updated.model_copy(update={"has_image": True})
     else:
         updated = _compress_loaded_article(

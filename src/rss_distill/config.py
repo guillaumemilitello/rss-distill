@@ -129,6 +129,9 @@ class ExtractionConfig(ConfigModel):
         default_factory=lambda: ["rss_content", "trafilatura", "bs4", "rss_summary"]
     )
     fetch_images: bool = True
+    fetch_images_on_feed_fetch: bool = True
+    max_images_per_article: int = Field(default=5, ge=1, le=20)
+    min_image_dimension: int = Field(default=80, ge=0, le=1000)
     max_image_bytes: int = Field(default=1_048_576, ge=10_240, le=10_485_760)
 
     @field_validator("strategies")

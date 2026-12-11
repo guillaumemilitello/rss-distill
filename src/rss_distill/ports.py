@@ -14,6 +14,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleImageMeta,
     ArticleSortOrder,
     ArticlesView,
     CachedIcon,
@@ -35,6 +36,7 @@ from rss_distill.domain import (
     ModelTokenUsage,
     NewArticle,
     ParsedFeed,
+    ProcessedImage,
     ResolvedIcon,
     Run,
     RunStatus,
@@ -254,9 +256,21 @@ class Repository(Protocol):
         source_url: str,
         content_type: str,
         data: bytes,
-    ) -> None: ...
+        position: int = 0,
+        alt_text: str = "",
+        width: int | None = None,
+        height: int | None = None,
+        content_hash: str = "",
+        phash: str = "",
+    ) -> int: ...
 
     def get_article_image(self, article_id: int) -> ArticleImage | None: ...
+
+    def get_article_image_by_id(self, article_id: int, image_id: int) -> ArticleImage | None: ...
+
+    def list_article_images_meta(self, article_id: int) -> list[ArticleImageMeta]: ...
+
+    def count_article_images_bulk(self, article_ids: list[int]) -> dict[int, int]: ...
 
     def update_feed_icon(
         self,
@@ -441,3 +455,12 @@ class ImageProcessor(Protocol):
         *,
         max_dimension: int | None = None,
     ) -> tuple[str, bytes]: ...
+
+    def process_article_image(
+        self,
+        data: bytes,
+        content_type: str,
+        *,
+        max_dimension: int | None = None,
+        min_dimension: int = 80,
+    ) -> ProcessedImage | None: ...

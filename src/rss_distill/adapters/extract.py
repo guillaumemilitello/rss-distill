@@ -1,11 +1,13 @@
 """Tiered content extractor and extraction strategies."""
 
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import trafilatura
 from bs4 import BeautifulSoup
 
-from rss_distill.domain import Extraction, FeedEntry
+from rss_distill.core.images import dedupe_image_candidates
+from rss_distill.domain import Extraction, FeedEntry, ImageCandidate
 from rss_distill.ports import ExtractionStrategy, HttpClient, HttpError
 
 
@@ -22,8 +24,33 @@ def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
     return resolved
 
 
-def _extract_html_image_url(html: str, base_url: str) -> str | None:
+def _is_tiny_img_attr(tag: Any, *, min_dim: int = 80) -> bool:
+    for attr in ("width", "height"):
+        raw = tag.get(attr)
+        if isinstance(raw, str) and raw.strip().isdigit() and int(raw.strip()) < min_dim:
+            return True
+    return False
+
+
+def _extract_html_fragment_images(html: str, base_url: str) -> list[ImageCandidate]:
+    if not html or "<img" not in html.lower():
+        return []
     soup = BeautifulSoup(html, "html.parser")
+    candidates: list[ImageCandidate] = []
+    for img in soup.find_all("img"):
+        if _is_tiny_img_attr(img):
+            continue
+        raw_src = img.get("src") or img.get("data-src") or img.get("data-lazy-src")
+        if isinstance(raw_src, str) and (url := _normalize_image_url(raw_src, base_url)):
+            alt = img.get("alt")
+            alt_text = alt.strip() if isinstance(alt, str) else ""
+            candidates.append(ImageCandidate(url=url, alt=alt_text))
+    return dedupe_image_candidates(candidates, max_count=20)
+
+
+def _extract_html_images(html: str, base_url: str) -> list[ImageCandidate]:
+    soup = BeautifulSoup(html, "html.parser")
+    candidates: list[ImageCandidate] = []
     meta_selectors: tuple[tuple[str, str, str], ...] = (
         ("meta", "property", "og:image"),
         ("meta", "property", "og:image:secure_url"),
@@ -35,21 +62,27 @@ def _extract_html_image_url(html: str, base_url: str) -> str | None:
         if tag is not None:
             content = tag.get("content")
             if isinstance(content, str) and (url := _normalize_image_url(content, base_url)):
-                return url
+                candidates.append(ImageCandidate(url=url))
 
     link_tag = soup.find("link", attrs={"rel": "image_src"})
     if link_tag is not None:
         href = link_tag.get("href")
         if isinstance(href, str) and (url := _normalize_image_url(href, base_url)):
-            return url
+            candidates.append(ImageCandidate(url=url))
 
     container = soup.find("article") or soup.find("main") or soup.body
     if container is not None:
+        for noise_tag in container(["nav", "header", "footer", "aside"]):
+            noise_tag.decompose()
         for img in container.find_all("img"):
-            src = img.get("src")
-            if isinstance(src, str) and (url := _normalize_image_url(src, base_url)):
-                return url
-    return None
+            if _is_tiny_img_attr(img):
+                continue
+            raw_src = img.get("src") or img.get("data-src") or img.get("data-lazy-src")
+            if isinstance(raw_src, str) and (url := _normalize_image_url(raw_src, base_url)):
+                alt = img.get("alt")
+                alt_text = alt.strip() if isinstance(alt, str) else ""
+                candidates.append(ImageCandidate(url=url, alt=alt_text))
+    return dedupe_image_candidates(candidates, max_count=20)
 
 
 def _clean_html_text(html: str) -> str:
@@ -69,7 +102,15 @@ class RssContentStrategy:
         if not entry.content.strip():
             return None
         text = _clean_html_text(entry.content)
-        return Extraction(text=text, method=self.name) if text else None
+        if not text:
+            return None
+        image_urls = _extract_html_fragment_images(entry.content, entry.url or "")
+        return Extraction(
+            text=text,
+            method=self.name,
+            image_url=image_urls[0].url if image_urls else None,
+            image_urls=image_urls,
+        )
 
 
 class TrafilaturaStrategy:
@@ -91,8 +132,13 @@ class TrafilaturaStrategy:
         text = trafilatura.extract(html)
         if not text:
             return None
-        image_url = _extract_html_image_url(html, resp.final_url or entry.url)
-        return Extraction(text=text.strip(), method=self.name, image_url=image_url)
+        image_urls = _extract_html_images(html, resp.final_url or entry.url)
+        return Extraction(
+            text=text.strip(),
+            method=self.name,
+            image_url=image_urls[0].url if image_urls else None,
+            image_urls=image_urls,
+        )
 
 
 class Bs4Strategy:
@@ -111,6 +157,7 @@ class Bs4Strategy:
         if resp.status_code >= 400:
             return None
         html = resp.body.decode("utf-8", errors="replace")
+        image_urls = _extract_html_images(html, resp.final_url or entry.url)
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup(["script", "style", "nav", "header", "footer"]):
             tag.decompose()
@@ -118,8 +165,12 @@ class Bs4Strategy:
         text = " ".join(container.get_text(" ", strip=True).split())
         if not text:
             return None
-        image_url = _extract_html_image_url(html, resp.final_url or entry.url)
-        return Extraction(text=text, method=self.name, image_url=image_url)
+        return Extraction(
+            text=text,
+            method=self.name,
+            image_url=image_urls[0].url if image_urls else None,
+            image_urls=image_urls,
+        )
 
 
 class RssSummaryStrategy:
@@ -131,7 +182,13 @@ class RssSummaryStrategy:
         """Extract text from entry.summary or entry.title."""
         raw = entry.summary or entry.title
         text = _clean_html_text(raw) if raw else ""
-        return Extraction(text=text or entry.title, method=self.name)
+        image_urls = _extract_html_fragment_images(raw, entry.url or "") if raw else []
+        return Extraction(
+            text=text or entry.title,
+            method=self.name,
+            image_url=image_urls[0].url if image_urls else None,
+            image_urls=image_urls,
+        )
 
 
 class TieredExtractor:
@@ -148,6 +205,17 @@ class TieredExtractor:
         self._min_words = min_words
         self._max_chars = max_chars
 
+    @staticmethod
+    def _merge_images(
+        primary: list[ImageCandidate],
+        secondary: list[ImageCandidate],
+        fallback_url: str | None,
+    ) -> list[ImageCandidate]:
+        combined = list(primary) + list(secondary)
+        if fallback_url:
+            combined.append(ImageCandidate(url=fallback_url))
+        return dedupe_image_candidates(combined, max_count=20)
+
     def extract(self, entry: FeedEntry, http: HttpClient) -> Extraction:
         """Return the first extraction meeting min_words (or rss_summary without minimum)."""
         for strategy in self._strategies:
@@ -155,14 +223,22 @@ class TieredExtractor:
             if result is None:
                 continue
             if strategy.name == "rss_summary" or len(result.text.split()) >= self._min_words:
+                merged = self._merge_images(
+                    result.image_urls,
+                    entry.image_urls,
+                    result.image_url or entry.image_url,
+                )
                 return Extraction(
                     text=result.text[: self._max_chars],
                     method=result.method,
-                    image_url=result.image_url or entry.image_url,
+                    image_url=merged[0].url if merged else None,
+                    image_urls=merged,
                 )
         fallback = _clean_html_text(entry.summary) or entry.title
+        merged = self._merge_images([], entry.image_urls, entry.image_url)
         return Extraction(
             text=fallback[: self._max_chars],
             method="rss_summary",
-            image_url=entry.image_url,
+            image_url=merged[0].url if merged else None,
+            image_urls=merged,
         )

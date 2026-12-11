@@ -17,6 +17,11 @@ from rss_distill.domain import (
     ArticleImageMeta,
     ArticleSortOrder,
     ArticlesView,
+    AuthInvite,
+    AuthMfaChallenge,
+    AuthRecoveryCode,
+    AuthSession,
+    AuthUser,
     CachedIcon,
     CompressionContext,
     CompressionResult,
@@ -43,6 +48,7 @@ from rss_distill.domain import (
     RunTrigger,
     SettingSection,
     Story,
+    UserRole,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -185,7 +191,7 @@ class Repository(Protocol):
 
     def insert_articles(self, articles: list[NewArticle]) -> list[Article]: ...
 
-    def get_article(self, article_id: int) -> Article | None: ...
+    def get_article(self, article_id: int, *, user_id: int | None = None) -> Article | None: ...
 
     def list_pending_articles(self, limit: int) -> list[Article]: ...
 
@@ -205,6 +211,7 @@ class Repository(Protocol):
         sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
+        user_id: int | None = None,
     ) -> list[Article]: ...
 
     def count_articles_by_feed(
@@ -215,17 +222,22 @@ class Repository(Protocol):
         only_unread: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        user_id: int | None = None,
     ) -> dict[int, FeedArticleCounts]: ...
 
-    def count_unread_articles(self) -> int: ...
+    def count_unread_articles(self, *, user_id: int | None = None) -> int: ...
 
-    def count_saved_articles(self) -> int: ...
+    def count_saved_articles(self, *, user_id: int | None = None) -> int: ...
 
-    def count_saved_articles_by_feed(self) -> dict[int, int]: ...
+    def count_saved_articles_by_feed(self, *, user_id: int | None = None) -> dict[int, int]: ...
 
-    def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None: ...
+    def set_article_read(
+        self, article_id: int, read_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None: ...
 
-    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None: ...
+    def set_article_saved(
+        self, article_id: int, saved_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None: ...
 
     def mark_articles_read(
         self,
@@ -235,6 +247,7 @@ class Repository(Protocol):
         feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
+        user_id: int | None = None,
     ) -> int: ...
 
     def list_recent_delivered_articles(self, since: datetime) -> list[Article]: ...
@@ -384,6 +397,138 @@ class Repository(Protocol):
 
     def prune_old_issues(self, keep_latest: int) -> int: ...
 
+    def get_auth_user_by_email(self, email: str) -> AuthUser | None: ...
+
+    def get_auth_user_by_id(self, user_id: int) -> AuthUser | None: ...
+
+    def get_primary_auth_user(self) -> AuthUser | None: ...
+
+    def list_auth_users(self) -> list[AuthUser]: ...
+
+    def create_auth_user(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        role: UserRole,
+        created_at: datetime,
+        display_name: str = "",
+        must_change_password: bool = False,
+    ) -> AuthUser: ...
+
+    def update_auth_user_credentials(
+        self,
+        user_id: int,
+        *,
+        email: str | None = None,
+        display_name: str | None = None,
+        password_hash: str | None = None,
+        must_change_password: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser: ...
+
+    def update_auth_user_admin_fields(
+        self,
+        user_id: int,
+        *,
+        role: UserRole | None = None,
+        is_active: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser: ...
+
+    def update_auth_user_totp(
+        self,
+        user_id: int,
+        *,
+        totp_secret_enc: str | None,
+        totp_enabled: bool,
+        last_totp_step: int | None = None,
+        updated_at: datetime,
+    ) -> AuthUser: ...
+
+    def record_auth_failure(
+        self,
+        user_id: int,
+        *,
+        failed_attempts: int,
+        locked_until: datetime | None,
+        updated_at: datetime,
+    ) -> None: ...
+
+    def reset_auth_failures(self, user_id: int, updated_at: datetime) -> None: ...
+
+    def record_totp_step(self, user_id: int, step: int, updated_at: datetime) -> None: ...
+
+    def create_session(
+        self,
+        *,
+        user_id: int,
+        token_hash: str,
+        remember_me: bool,
+        user_agent: str,
+        ip_address: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthSession: ...
+
+    def get_session_by_token_hash(self, token_hash: str) -> AuthSession | None: ...
+
+    def touch_session(
+        self, session_id: int, *, last_seen_at: datetime, expires_at: datetime
+    ) -> None: ...
+
+    def list_sessions(self, user_id: int) -> list[AuthSession]: ...
+
+    def delete_session(self, session_id: int, user_id: int) -> bool: ...
+
+    def delete_session_by_token_hash(self, token_hash: str) -> None: ...
+
+    def delete_other_sessions(self, user_id: int, keep_session_id: int) -> int: ...
+
+    def delete_all_sessions(self, user_id: int | None = None) -> int: ...
+
+    def prune_expired_auth_records(self, now: datetime) -> int: ...
+
+    def create_mfa_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthMfaChallenge: ...
+
+    def consume_mfa_challenge(self, token_hash: str, now: datetime) -> AuthMfaChallenge | None: ...
+
+    def delete_mfa_challenge(self, token_hash: str) -> None: ...
+
+    def replace_recovery_codes(self, user_id: int, code_hashes: list[str]) -> None: ...
+
+    def list_unused_recovery_codes(self, user_id: int) -> list[AuthRecoveryCode]: ...
+
+    def mark_recovery_code_used(self, code_id: int, used_at: datetime) -> None: ...
+
+    def create_invite(
+        self,
+        *,
+        token_hash: str,
+        email: str,
+        role: UserRole,
+        created_by_user_id: int | None,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthInvite: ...
+
+    def get_invite_by_token_hash(self, token_hash: str) -> AuthInvite | None: ...
+
+    def list_pending_invites(self, now: datetime) -> list[AuthInvite]: ...
+
+    def mark_invite_used(self, invite_id: int, used_at: datetime) -> None: ...
+
+    def delete_invite(self, invite_id: int) -> bool: ...
+
+    def migrate_legacy_article_states_to_user(self, user_id: int) -> int: ...
+
     def close(self) -> None: ...
 
 
@@ -397,6 +542,7 @@ class Renderer(Protocol):
         issues: list[Issue] | None = None,
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str: ...
 
     def render_archive(self, view: ArchiveView) -> str: ...
@@ -406,6 +552,7 @@ class Renderer(Protocol):
         view: ArticlesView,
         *,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str: ...
 
     def render_settings(
@@ -421,6 +568,9 @@ class Renderer(Protocol):
         header_status: HeaderStatus | None = None,
         feed_icons: dict[str, ResolvedIcon] | None = None,
         group_icons: dict[str, ResolvedIcon] | None = None,
+        current_user: AuthUser | None = None,
+        security_ctx: dict[str, Any] | None = None,
+        users_ctx: dict[str, Any] | None = None,
     ) -> str: ...
 
     def render_diagnostics(
@@ -430,9 +580,55 @@ class Renderer(Protocol):
         level_filter: str = "ALL",
         query: str = "",
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str: ...
 
-    def render_login(self, *, error: str | None = None) -> str: ...
+    def render_login(
+        self,
+        *,
+        error: str | None = None,
+        email: str = "",
+        csrf_token: str = "",
+    ) -> str: ...
+
+    def render_login_totp(
+        self,
+        *,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str: ...
+
+    def render_invite_accept(
+        self,
+        *,
+        email: str,
+        role: UserRole,
+        token: str,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str: ...
+
+
+class PasswordHasher(Protocol):
+    """Memory-hard password hashing port."""
+
+    def hash(self, password: str) -> str: ...
+
+    def verify(self, password: str, password_hash: str) -> bool: ...
+
+    def needs_rehash(self, password_hash: str) -> bool: ...
+
+
+class SecretCipher(Protocol):
+    """Authenticated encryption for secrets at rest & HMAC CSRF signing."""
+
+    def encrypt(self, plaintext: str, *, aad: str) -> str: ...
+
+    def decrypt(self, ciphertext: str, *, aad: str) -> str: ...
+
+    def sign_csrf(self, nonce: str) -> str: ...
+
+    def verify_csrf(self, token: str) -> bool: ...
 
 
 class Scheduler(Protocol):

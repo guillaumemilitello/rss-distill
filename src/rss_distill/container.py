@@ -7,7 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from rss_distill.adapters.auth_argon2 import Argon2PasswordHasher
 from rss_distill.adapters.clock import SystemClock
+from rss_distill.adapters.crypto_aesgcm import MASTER_KEY_ENV, AesGcmSecretCipher
 from rss_distill.adapters.extract import TieredExtractor
 from rss_distill.adapters.feed_feedparser import FeedparserParser
 from rss_distill.adapters.http_httpx import HttpxClient
@@ -38,9 +40,11 @@ from rss_distill.ports import (
     HttpClient,
     ImageProcessor,
     LLMProvider,
+    PasswordHasher,
     Renderer,
     Repository,
     Scheduler,
+    SecretCipher,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +101,8 @@ class AppContainer:
     scheduler: Scheduler
     image_processor: ImageProcessor | None = None
     compress_provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None
+    password_hasher: PasswordHasher | None = None
+    secret_cipher: SecretCipher | None = None
 
 
 def _build_extractor(config: AppConfig) -> ContentExtractor:
@@ -279,6 +285,16 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         if "scheduler" in ovr
         else AsyncIntervalScheduler(min_active_refresh_interval(config), clock)
     )
+    password_hasher: PasswordHasher = (
+        ovr["password_hasher"] if "password_hasher" in ovr else Argon2PasswordHasher()
+    )
+    secret_cipher: SecretCipher | None
+    if "secret_cipher" in ovr:
+        secret_cipher = ovr["secret_cipher"]
+    elif os.environ.get(MASTER_KEY_ENV, "").strip():
+        secret_cipher = AesGcmSecretCipher()
+    else:
+        secret_cipher = None
     return AppContainer(
         config=config,
         clock=clock,
@@ -296,6 +312,8 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         compress_provider_resolver=ovr.get(
             "compress_provider_resolver", _build_compress_provider_resolver(config)
         ),
+        password_hasher=password_hasher,
+        secret_cipher=secret_cipher,
     )
 
 

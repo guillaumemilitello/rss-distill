@@ -18,6 +18,11 @@ from rss_distill.domain import (
     ArticleImageMeta,
     ArticleSortOrder,
     ArticlesView,
+    AuthInvite,
+    AuthMfaChallenge,
+    AuthRecoveryCode,
+    AuthSession,
+    AuthUser,
     CachedIcon,
     CompressionContext,
     CompressionResult,
@@ -43,6 +48,7 @@ from rss_distill.domain import (
     RunTrigger,
     SettingSection,
     Story,
+    UserRole,
 )
 from rss_distill.ports import HttpError, LLMOutputError, LLMProvider
 
@@ -207,6 +213,12 @@ class FakeRepository:
         self._issues: dict[int, Issue] = {}
         self._issue_stories: dict[int, list[Story]] = {}
         self._runs: dict[int, Run] = {}
+        self._user_states: dict[tuple[int, int], tuple[datetime | None, datetime | None]] = {}
+        self._auth_users: dict[int, AuthUser] = {}
+        self._auth_sessions: dict[int, AuthSession] = {}
+        self._auth_mfa_challenges: dict[str, AuthMfaChallenge] = {}
+        self._auth_recovery_codes: dict[int, AuthRecoveryCode] = {}
+        self._auth_invites: dict[int, AuthInvite] = {}
         self._next_id = 2
 
     def _alloc_id(self) -> int:
@@ -321,9 +333,16 @@ class FakeRepository:
             self._refresh_feed_stats({a.feed_id for a in inserted})
         return inserted
 
-    def get_article(self, article_id: int) -> Article | None:
+    def _project_for_user(self, art: Article, user_id: int | None) -> Article:
+        if user_id is None:
+            return art
+        read_at, saved_at = self._user_states.get((user_id, art.id), (None, None))
+        return art.model_copy(update={"read_at": read_at, "saved_at": saved_at})
+
+    def get_article(self, article_id: int, *, user_id: int | None = None) -> Article | None:
         """Return a single article by id, or None."""
-        return self._articles.get(article_id)
+        art = self._articles.get(article_id)
+        return self._project_for_user(art, user_id) if art is not None else None
 
     def list_pending_articles(self, limit: int) -> list[Article]:
         """Return pending articles newest first."""
@@ -347,11 +366,12 @@ class FakeRepository:
         sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
+        user_id: int | None = None,
     ) -> list[Article]:
         """Return articles matching optional timestamp, feed, and processing filters."""
         if feed_ids is not None and not feed_ids:
             return []
-        items = list(self._articles.values())
+        items = [self._project_for_user(a, user_id) for a in self._articles.values()]
         if from_ts is not None:
             items = [a for a in items if (a.published_at or a.discovered_at) >= from_ts]
         if to_ts is not None:
@@ -420,10 +440,12 @@ class FakeRepository:
         only_unread: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        user_id: int | None = None,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         counts: dict[int, list[int]] = {}
-        for art in self._articles.values():
+        for raw_art in self._articles.values():
+            art = self._project_for_user(raw_art, user_id)
             if not include_ignored:
                 if art.status == "ignored":
                     continue
@@ -464,44 +486,64 @@ class FakeRepository:
             for fid, c in counts.items()
         }
 
-    def count_unread_articles(self) -> int:
+    def count_unread_articles(self, *, user_id: int | None = None) -> int:
         """Return total unread articles across all feeds."""
-        return sum(f.unread_count for f in self._feeds.values())
+        if user_id is None:
+            return sum(f.unread_count for f in self._feeds.values())
+        return sum(
+            1
+            for a in self._articles.values()
+            if a.ignore_reason != "blocked" and self._project_for_user(a, user_id).read_at is None
+        )
 
-    def count_saved_articles(self) -> int:
+    def count_saved_articles(self, *, user_id: int | None = None) -> int:
         """Return total saved articles (excluding blocked)."""
         return sum(
             1
             for a in self._articles.values()
-            if a.saved_at is not None and a.ignore_reason != "blocked"
+            if a.ignore_reason != "blocked"
+            and self._project_for_user(a, user_id).saved_at is not None
         )
 
-    def count_saved_articles_by_feed(self) -> dict[int, int]:
+    def count_saved_articles_by_feed(self, *, user_id: int | None = None) -> dict[int, int]:
         """Return {feed_id: saved_count} for feeds with at least one saved article."""
         counts: dict[int, int] = {}
-        for art in self._articles.values():
+        for raw_art in self._articles.values():
+            art = self._project_for_user(raw_art, user_id)
             if art.saved_at is not None and art.ignore_reason != "blocked":
                 counts[art.feed_id] = counts.get(art.feed_id, 0) + 1
         return counts
 
-    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
+    def set_article_saved(
+        self, article_id: int, saved_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None:
         """Set or clear an article's saved_at timestamp."""
         art = self._articles.get(article_id)
         if art is None:
             return None
-        updated = art.model_copy(update={"saved_at": saved_at})
-        self._articles[article_id] = updated
-        return updated
+        if user_id is None:
+            updated = art.model_copy(update={"saved_at": saved_at})
+            self._articles[article_id] = updated
+            return updated
+        cur_read, _ = self._user_states.get((user_id, article_id), (None, None))
+        self._user_states[(user_id, article_id)] = (cur_read, saved_at)
+        return self._project_for_user(art, user_id)
 
-    def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None:
+    def set_article_read(
+        self, article_id: int, read_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None:
         """Set or clear an article's read_at timestamp."""
         art = self._articles.get(article_id)
         if art is None:
             return None
-        updated = art.model_copy(update={"read_at": read_at})
-        self._articles[article_id] = updated
-        self._refresh_feed_stats({art.feed_id})
-        return updated
+        if user_id is None:
+            updated = art.model_copy(update={"read_at": read_at})
+            self._articles[article_id] = updated
+            self._refresh_feed_stats({art.feed_id})
+            return updated
+        _, cur_saved = self._user_states.get((user_id, article_id), (None, None))
+        self._user_states[(user_id, article_id)] = (read_at, cur_saved)
+        return self._project_for_user(art, user_id)
 
     def mark_articles_read(
         self,
@@ -511,6 +553,7 @@ class FakeRepository:
         feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
+        user_id: int | None = None,
     ) -> int:
         """Mark unread articles as read within optional feed and time range."""
         if feed_ids is not None and not feed_ids:
@@ -518,7 +561,8 @@ class FakeRepository:
         allowed_feeds = set(feed_ids) if feed_ids is not None else None
         updated_count = 0
         affected_feeds: set[int] = set()
-        for aid, art in list(self._articles.items()):
+        for aid, raw_art in list(self._articles.items()):
+            art = self._project_for_user(raw_art, user_id)
             if art.read_at is not None or art.ignore_reason == "blocked":
                 continue
             if feed_id is not None and art.feed_id != feed_id:
@@ -530,10 +574,14 @@ class FakeRepository:
                 continue
             if to_ts is not None and ts > to_ts:
                 continue
-            self._articles[aid] = art.model_copy(update={"read_at": read_at})
-            affected_feeds.add(art.feed_id)
+            if user_id is None:
+                self._articles[aid] = raw_art.model_copy(update={"read_at": read_at})
+                affected_feeds.add(art.feed_id)
+            else:
+                _, cur_saved = self._user_states.get((user_id, aid), (None, None))
+                self._user_states[(user_id, aid)] = (read_at, cur_saved)
             updated_count += 1
-        if affected_feeds:
+        if affected_feeds and user_id is None:
             self._refresh_feed_stats(affected_feeds)
         return updated_count
 
@@ -989,6 +1037,415 @@ class FakeRepository:
             self._issue_stories.pop(issue.id, None)
         return len(to_drop)
 
+    def get_auth_user_by_email(self, email: str) -> AuthUser | None:
+        """Return an auth user by normalized email, or None."""
+        norm = email.strip().lower()
+        for user in self._auth_users.values():
+            if user.email == norm:
+                return user
+        return None
+
+    def get_auth_user_by_id(self, user_id: int) -> AuthUser | None:
+        """Return an auth user by id, or None."""
+        return self._auth_users.get(user_id)
+
+    def get_primary_auth_user(self) -> AuthUser | None:
+        """Return the first created auth user, or None."""
+        if not self._auth_users:
+            return None
+        return self._auth_users[min(self._auth_users.keys())]
+
+    def list_auth_users(self) -> list[AuthUser]:
+        """Return all auth users ordered by id."""
+        return [self._auth_users[k] for k in sorted(self._auth_users.keys())]
+
+    def create_auth_user(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        role: UserRole,
+        created_at: datetime,
+        display_name: str = "",
+        must_change_password: bool = False,
+    ) -> AuthUser:
+        """Insert a new auth user."""
+        uid = self._alloc_id()
+        user = AuthUser(
+            id=uid,
+            email=email.strip().lower(),
+            display_name=display_name.strip(),
+            role=role,
+            is_active=True,
+            password_hash=password_hash,
+            must_change_password=must_change_password,
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        self._auth_users[uid] = user
+        return user
+
+    def update_auth_user_credentials(
+        self,
+        user_id: int,
+        *,
+        email: str | None = None,
+        display_name: str | None = None,
+        password_hash: str | None = None,
+        must_change_password: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update user email, display_name, password_hash, or must_change_password."""
+        user = self._auth_users[user_id]
+        updates: dict[str, Any] = {"updated_at": updated_at}
+        if email is not None:
+            updates["email"] = email.strip().lower()
+        if display_name is not None:
+            updates["display_name"] = display_name.strip()
+        if password_hash is not None:
+            updates["password_hash"] = password_hash
+        if must_change_password is not None:
+            updates["must_change_password"] = must_change_password
+        updated = user.model_copy(update=updates)
+        self._auth_users[user_id] = updated
+        return updated
+
+    def update_auth_user_admin_fields(
+        self,
+        user_id: int,
+        *,
+        role: UserRole | None = None,
+        is_active: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update role or is_active flag on an auth user."""
+        user = self._auth_users[user_id]
+        updates: dict[str, Any] = {"updated_at": updated_at}
+        if role is not None:
+            updates["role"] = role
+        if is_active is not None:
+            updates["is_active"] = is_active
+        updated = user.model_copy(update=updates)
+        self._auth_users[user_id] = updated
+        return updated
+
+    def update_auth_user_totp(
+        self,
+        user_id: int,
+        *,
+        totp_secret_enc: str | None,
+        totp_enabled: bool,
+        last_totp_step: int | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update encrypted TOTP secret, enabled flag, and last used step."""
+        user = self._auth_users[user_id]
+        updated = user.model_copy(
+            update={
+                "totp_secret_enc": totp_secret_enc,
+                "totp_enabled": totp_enabled,
+                "last_totp_step": last_totp_step,
+                "updated_at": updated_at,
+            }
+        )
+        self._auth_users[user_id] = updated
+        return updated
+
+    def record_auth_failure(
+        self,
+        user_id: int,
+        *,
+        failed_attempts: int,
+        locked_until: datetime | None,
+        updated_at: datetime,
+    ) -> None:
+        """Record a failed login/TOTP attempt and optional lockout timestamp."""
+        user = self._auth_users[user_id]
+        self._auth_users[user_id] = user.model_copy(
+            update={
+                "failed_attempts": failed_attempts,
+                "locked_until": locked_until,
+                "updated_at": updated_at,
+            }
+        )
+
+    def reset_auth_failures(self, user_id: int, updated_at: datetime) -> None:
+        """Clear failed_attempts and locked_until after successful auth."""
+        user = self._auth_users[user_id]
+        self._auth_users[user_id] = user.model_copy(
+            update={"failed_attempts": 0, "locked_until": None, "updated_at": updated_at}
+        )
+
+    def record_totp_step(self, user_id: int, step: int, updated_at: datetime) -> None:
+        """Persist the latest accepted TOTP time step."""
+        user = self._auth_users[user_id]
+        self._auth_users[user_id] = user.model_copy(
+            update={"last_totp_step": step, "updated_at": updated_at}
+        )
+
+    def create_session(
+        self,
+        *,
+        user_id: int,
+        token_hash: str,
+        remember_me: bool,
+        user_agent: str,
+        ip_address: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthSession:
+        """Create a new persistent or browser-session row."""
+        sid = self._alloc_id()
+        sess = AuthSession(
+            id=sid,
+            user_id=user_id,
+            token_hash=token_hash,
+            remember_me=remember_me,
+            user_agent=user_agent[:256],
+            ip_address=ip_address[:64],
+            created_at=created_at,
+            last_seen_at=created_at,
+            expires_at=expires_at,
+        )
+        self._auth_sessions[sid] = sess
+        return sess
+
+    def get_session_by_token_hash(self, token_hash: str) -> AuthSession | None:
+        """Look up a session by its SHA-256 token hash."""
+        for sess in self._auth_sessions.values():
+            if sess.token_hash == token_hash:
+                return sess
+        return None
+
+    def touch_session(
+        self, session_id: int, *, last_seen_at: datetime, expires_at: datetime
+    ) -> None:
+        """Update last_seen_at and sliding expires_at on an active session."""
+        sess = self._auth_sessions.get(session_id)
+        if sess is not None:
+            self._auth_sessions[session_id] = sess.model_copy(
+                update={"last_seen_at": last_seen_at, "expires_at": expires_at}
+            )
+
+    def list_sessions(self, user_id: int) -> list[AuthSession]:
+        """List active sessions for a user."""
+        rows = [s for s in self._auth_sessions.values() if s.user_id == user_id]
+        rows.sort(key=lambda s: s.last_seen_at, reverse=True)
+        return rows
+
+    def delete_session(self, session_id: int, user_id: int) -> bool:
+        """Delete a single session owned by user_id."""
+        sess = self._auth_sessions.get(session_id)
+        if sess is not None and sess.user_id == user_id:
+            del self._auth_sessions[session_id]
+            return True
+        return False
+
+    def delete_session_by_token_hash(self, token_hash: str) -> None:
+        """Delete a session matching token_hash."""
+        for sid, sess in list(self._auth_sessions.items()):
+            if sess.token_hash == token_hash:
+                del self._auth_sessions[sid]
+
+    def delete_other_sessions(self, user_id: int, keep_session_id: int) -> int:
+        """Revoke all sessions for user_id except keep_session_id."""
+        removed = 0
+        for sid, sess in list(self._auth_sessions.items()):
+            if sess.user_id == user_id and sid != keep_session_id:
+                del self._auth_sessions[sid]
+                removed += 1
+        return removed
+
+    def delete_all_sessions(self, user_id: int | None = None) -> int:
+        """Revoke all sessions for user_id or everyone."""
+        if user_id is None:
+            cnt = len(self._auth_sessions)
+            self._auth_sessions.clear()
+            return cnt
+        removed = 0
+        for sid, sess in list(self._auth_sessions.items()):
+            if sess.user_id == user_id:
+                del self._auth_sessions[sid]
+                removed += 1
+        return removed
+
+    def prune_expired_auth_records(self, now: datetime) -> int:
+        """Remove expired sessions and MFA challenges."""
+        removed = 0
+        for sid, sess in list(self._auth_sessions.items()):
+            if sess.expires_at <= now:
+                del self._auth_sessions[sid]
+                removed += 1
+        for tok, ch in list(self._auth_mfa_challenges.items()):
+            if ch.expires_at <= now:
+                del self._auth_mfa_challenges[tok]
+                removed += 1
+        return removed
+
+    def create_mfa_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthMfaChallenge:
+        """Store a short-lived MFA challenge."""
+        ch = AuthMfaChallenge(
+            token_hash=token_hash,
+            user_id=user_id,
+            remember_me=remember_me,
+            expires_at=expires_at,
+        )
+        self._auth_mfa_challenges[token_hash] = ch
+        return ch
+
+    def consume_mfa_challenge(self, token_hash: str, now: datetime) -> AuthMfaChallenge | None:
+        """Look up a non-expired MFA challenge."""
+        ch = self._auth_mfa_challenges.get(token_hash)
+        if ch is None:
+            return None
+        if ch.expires_at <= now:
+            del self._auth_mfa_challenges[token_hash]
+            return None
+        return ch
+
+    def delete_mfa_challenge(self, token_hash: str) -> None:
+        """Delete an MFA challenge once redeemed."""
+        self._auth_mfa_challenges.pop(token_hash, None)
+
+    def replace_recovery_codes(self, user_id: int, code_hashes: list[str]) -> None:
+        """Replace all recovery codes for a user."""
+        for cid, rc in list(self._auth_recovery_codes.items()):
+            if rc.user_id == user_id:
+                del self._auth_recovery_codes[cid]
+        for h in code_hashes:
+            cid = self._alloc_id()
+            self._auth_recovery_codes[cid] = AuthRecoveryCode(id=cid, user_id=user_id, code_hash=h)
+
+    def list_unused_recovery_codes(self, user_id: int) -> list[AuthRecoveryCode]:
+        """Return unused recovery codes for a user."""
+        return [
+            rc
+            for rc in self._auth_recovery_codes.values()
+            if rc.user_id == user_id and rc.used_at is None
+        ]
+
+    def mark_recovery_code_used(self, code_id: int, used_at: datetime) -> None:
+        """Mark a one-time recovery code as consumed."""
+        rc = self._auth_recovery_codes.get(code_id)
+        if rc is not None:
+            self._auth_recovery_codes[code_id] = rc.model_copy(update={"used_at": used_at})
+
+    def create_invite(
+        self,
+        *,
+        token_hash: str,
+        email: str,
+        role: UserRole,
+        created_by_user_id: int | None,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthInvite:
+        """Create a single-use, time-limited user invite."""
+        iid = self._alloc_id()
+        inv = AuthInvite(
+            id=iid,
+            token_hash=token_hash,
+            email=email.strip().lower(),
+            role=role,
+            created_by_user_id=created_by_user_id,
+            created_at=created_at,
+            expires_at=expires_at,
+        )
+        self._auth_invites[iid] = inv
+        return inv
+
+    def get_invite_by_token_hash(self, token_hash: str) -> AuthInvite | None:
+        """Return an invite by token hash, or None."""
+        for inv in self._auth_invites.values():
+            if inv.token_hash == token_hash:
+                return inv
+        return None
+
+    def list_pending_invites(self, now: datetime) -> list[AuthInvite]:
+        """List unused, non-expired invites."""
+        rows = [
+            inv
+            for inv in self._auth_invites.values()
+            if inv.used_at is None and inv.expires_at > now
+        ]
+        rows.sort(key=lambda i: i.created_at, reverse=True)
+        return rows
+
+    def mark_invite_used(self, invite_id: int, used_at: datetime) -> None:
+        """Mark an invite as redeemed."""
+        inv = self._auth_invites.get(invite_id)
+        if inv is not None:
+            self._auth_invites[invite_id] = inv.model_copy(update={"used_at": used_at})
+
+    def delete_invite(self, invite_id: int) -> bool:
+        """Revoke/delete a pending invite."""
+        return self._auth_invites.pop(invite_id, None) is not None
+
+    def migrate_legacy_article_states_to_user(self, user_id: int) -> int:
+        """Copy pre-multi-user articles.read_at/saved_at into user_article_states once."""
+        migrated = 0
+        for aid, art in self._articles.items():
+            if (art.read_at is not None or art.saved_at is not None) and (
+                user_id,
+                aid,
+            ) not in self._user_states:
+                self._user_states[(user_id, aid)] = (art.read_at, art.saved_at)
+                migrated += 1
+        return migrated
+
+
+class FakePasswordHasher:
+    """Fast deterministic PasswordHasher test double."""
+
+    def hash(self, password: str) -> str:
+        """Return a deterministic fake hash."""
+        return f"fakehash:{password}"
+
+    def verify(self, password: str, password_hash: str) -> bool:
+        """Verify against the fake hash."""
+        if not password_hash:
+            return False
+        return password_hash == f"fakehash:{password}"
+
+    def needs_rehash(self, password_hash: str) -> bool:
+        """Fake hashes never need rehash."""
+        return not password_hash.startswith("fakehash:")
+
+
+class FakeSecretCipher:
+    """Deterministic SecretCipher test double."""
+
+    def encrypt(self, plaintext: str, *, aad: str) -> str:
+        """Obfuscate plaintext with AAD marker."""
+        import base64
+
+        b64 = base64.urlsafe_b64encode(plaintext.encode("utf-8")).decode("ascii")
+        return f"enc:{aad}:{b64}"
+
+    def decrypt(self, ciphertext: str, *, aad: str) -> str:
+        """Unwrap plaintext and check AAD."""
+        import base64
+
+        prefix = f"enc:{aad}:"
+        if not ciphertext.startswith(prefix):
+            raise ValueError("Ciphertext authentication failed")
+        return base64.urlsafe_b64decode(ciphertext[len(prefix) :].encode("ascii")).decode("utf-8")
+
+    def sign_csrf(self, nonce: str) -> str:
+        """Sign a CSRF nonce."""
+        return f"{nonce}.fakesig"
+
+    def verify_csrf(self, token: str) -> bool:
+        """Verify a fake CSRF token."""
+        return token.endswith(".fakesig") and len(token) > len(".fakesig")
+
 
 class FakeRenderer:
     """Stub Renderer returning repr-like HTML."""
@@ -1000,9 +1457,10 @@ class FakeRenderer:
         issues: list[Issue] | None = None,
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render an IssueView."""
-        _ = (max_issues_retained, header_status)
+        _ = (max_issues_retained, header_status, current_user)
         if view is None:
             return f"<html><body>No issues ({len(issues or [])})</body></html>"
         return f"<html><body>Issue {view.issue.id} ({len(view.stories)} stories)</body></html>"
@@ -1016,9 +1474,10 @@ class FakeRenderer:
         view: ArticlesView,
         *,
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render Articles."""
-        _ = header_status
+        _ = (header_status, current_user)
         return f"<html><body>Articles ({len(view.feed_summaries)} feeds)</body></html>"
 
     def render_settings(
@@ -1034,9 +1493,24 @@ class FakeRenderer:
         header_status: HeaderStatus | None = None,
         feed_icons: dict[str, ResolvedIcon] | None = None,
         group_icons: dict[str, ResolvedIcon] | None = None,
+        current_user: AuthUser | None = None,
+        security_ctx: dict[str, Any] | None = None,
+        users_ctx: dict[str, Any] | None = None,
     ) -> str:
         """Render Settings."""
-        _ = (sections, message, error, backups, read_only, header_status, feed_icons, group_icons)
+        _ = (
+            sections,
+            message,
+            error,
+            backups,
+            read_only,
+            header_status,
+            feed_icons,
+            group_icons,
+            current_user,
+            security_ctx,
+            users_ctx,
+        )
         return f"<html><body>Settings ({section}, {len(config.feeds)} feeds)</body></html>"
 
     def render_diagnostics(
@@ -1046,15 +1520,45 @@ class FakeRenderer:
         level_filter: str = "ALL",
         query: str = "",
         header_status: HeaderStatus | None = None,
+        current_user: AuthUser | None = None,
     ) -> str:
         """Render Diagnostics."""
-        _ = (level_filter, query, header_status)
+        _ = (level_filter, query, header_status, current_user)
         return f"<html><body>Diagnostics ({len(view.logs)} logs)</body></html>"
 
-    def render_login(self, *, error: str | None = None) -> str:
+    def render_login(
+        self,
+        *,
+        error: str | None = None,
+        email: str = "",
+        csrf_token: str = "",
+    ) -> str:
         """Render Login."""
-        _ = error
+        _ = (error, email, csrf_token)
         return "<html><body>Login</body></html>"
+
+    def render_login_totp(
+        self,
+        *,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str:
+        """Render 2FA TOTP."""
+        _ = (error, csrf_token)
+        return "<html><body>Login TOTP</body></html>"
+
+    def render_invite_accept(
+        self,
+        *,
+        email: str,
+        role: UserRole,
+        token: str,
+        error: str | None = None,
+        csrf_token: str = "",
+    ) -> str:
+        """Render Invite Accept."""
+        _ = (email, role, token, error, csrf_token)
+        return "<html><body>Accept Invite</body></html>"
 
 
 class ManualScheduler:

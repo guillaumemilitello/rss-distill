@@ -403,6 +403,31 @@ def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
 
         newest_api = client.get("/api/articles", params={"sort": "newest"}).json()
         assert [a["id"] for a in newest_api["articles"]] == [a_new.id, a_mid.id, a_old.id]
+
+        # HTML filter form submits empty strings for unset hidden inputs (e.g. feed_id="")
+        form_newest_page = client.get(
+            "/articles",
+            params={
+                "view": "all",
+                "category": "",
+                "feed_id": "",
+                "from_ts": "",
+                "to_ts": "",
+                "sort": "newest",
+            },
+        )
+        assert form_newest_page.status_code == 200
+        assert 'data-sort-order="newest"' in form_newest_page.text
+
+        empty_feed_api = client.get("/api/articles", params={"feed_id": "", "sort": "newest"})
+        assert empty_feed_api.status_code == 200
+        assert [a["id"] for a in empty_feed_api.json()["articles"]] == [
+            a_new.id,
+            a_mid.id,
+            a_old.id,
+        ]
+
+        assert client.get("/articles", params={"feed_id": "not-an-int"}).status_code == 422
     finally:
         container.repository.close()
 

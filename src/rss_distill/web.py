@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
@@ -22,7 +22,7 @@ from fastapi.responses import (
     RedirectResponse,
     Response,
 )
-from pydantic import ValidationError
+from pydantic import BeforeValidator, ValidationError
 
 from rss_distill.config import (
     AppConfig,
@@ -193,6 +193,15 @@ def _parse_optional_int(raw: str | None) -> int | None:
     if not text:
         return None
     return int(text)
+
+
+def _empty_str_to_none(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+OptionalIntQuery = Annotated[int | None, BeforeValidator(_empty_str_to_none)]
 
 
 def _parse_optional_processing_mode(raw: str | None) -> FeedProcessingMode | None:
@@ -536,7 +545,7 @@ def create_app(
     def get_articles(
         view: str = "all",
         category: str | None = None,
-        feed_id: int | None = None,
+        feed_id: OptionalIntQuery = None,
         from_ts: str | None = None,
         to_ts: str | None = None,
         preset: str = "all",
@@ -746,7 +755,7 @@ def create_app(
 
     @app.get("/api/articles", response_model=None)
     def api_list_articles(
-        feed_id: int | None = None,
+        feed_id: OptionalIntQuery = None,
         category: str | None = None,
         from_ts: str | None = None,
         to_ts: str | None = None,

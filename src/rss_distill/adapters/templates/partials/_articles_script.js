@@ -780,11 +780,29 @@
   const filtersCloseBtn = document.getElementById("filters-close-btn");
   const filtersResetBtn = document.getElementById("filters-reset-btn");
 
+  const readerSettingsPanel = document.getElementById("reader-settings-panel");
+  const readerSettingsBackdrop = document.getElementById("reader-settings-backdrop");
+  const readerSettingsToggleBtn = document.getElementById("reader-settings-toggle-btn");
+  const readerSettingsCloseBtn = document.getElementById("reader-settings-close-btn");
+  const readerSettingsForm = document.getElementById("reader-settings-form");
+
   if (fromLocalEl && fromLocalEl.dataset.iso) fromLocalEl.value = toLocalInputValue(fromLocalEl.dataset.iso);
   if (toLocalEl && toLocalEl.dataset.iso) toLocalEl.value = toLocalInputValue(toLocalEl.dataset.iso);
 
+  function setReaderSettingsOpen(open) {
+    if (!readerSettingsPanel || !readerSettingsToggleBtn) return;
+    if (open) setFiltersOpen(false);
+    readerSettingsPanel.hidden = !open;
+    readerSettingsToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    readerSettingsToggleBtn.classList.toggle("is-active", open);
+    if (readerSettingsBackdrop) readerSettingsBackdrop.classList.toggle("is-open", open);
+  }
+
   function setFiltersOpen(open) {
     if (!filtersPanel || !filtersToggleBtn) return;
+    if (open && readerSettingsPanel && !readerSettingsPanel.hidden) {
+      setReaderSettingsOpen(false);
+    }
     filtersPanel.hidden = !open;
     filtersToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
     if (filtersBackdrop) filtersBackdrop.classList.toggle("is-open", open);
@@ -795,6 +813,74 @@
   }
   if (filtersCloseBtn) filtersCloseBtn.addEventListener("click", () => setFiltersOpen(false));
   if (filtersBackdrop) filtersBackdrop.addEventListener("click", () => setFiltersOpen(false));
+
+  if (readerSettingsToggleBtn && readerSettingsPanel) {
+    readerSettingsToggleBtn.addEventListener("click", () =>
+      setReaderSettingsOpen(readerSettingsPanel.hidden)
+    );
+  }
+  if (readerSettingsCloseBtn) {
+    readerSettingsCloseBtn.addEventListener("click", () => setReaderSettingsOpen(false));
+  }
+  if (readerSettingsBackdrop) {
+    readerSettingsBackdrop.addEventListener("click", () => setReaderSettingsOpen(false));
+  }
+
+  if (readerSettingsForm) {
+    readerSettingsForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById("reader-settings-save-btn");
+      const modeEl = document.getElementById("reader-setting-auto-mark-mode");
+      const delayEl = document.getElementById("reader-setting-auto-mark-delay");
+      const mobileEl = document.getElementById("reader-setting-mobile-after-read");
+      const previewEl = document.getElementById("reader-setting-show-preview");
+      const payload = {
+        auto_mark_read_mode: modeEl ? modeEl.value : state.autoMarkReadMode,
+        auto_mark_read_delay_seconds: delayEl ? Number(delayEl.value || 0) : state.autoMarkReadDelaySec,
+        mobile_after_mark_read: mobileEl ? mobileEl.value : state.mobileAfterMarkRead,
+        show_article_preview: previewEl ? previewEl.checked : state.showArticlePreview,
+      };
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/reader/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+          let detail = `HTTP ${resp.status}`;
+          try {
+            const errJson = await resp.json();
+            if (errJson && errJson.detail) detail = errJson.detail;
+          } catch (_) {
+            // ignore non-JSON error body
+          }
+          throw new Error(detail);
+        }
+        const saved = await resp.json();
+        const previewChanged = state.showArticlePreview !== Boolean(saved.show_article_preview);
+        state.showArticlePreview = Boolean(saved.show_article_preview);
+        state.autoMarkReadMode = saved.auto_mark_read_mode;
+        state.autoMarkReadDelaySec = Math.max(0, Number(saved.auto_mark_read_delay_seconds || 0));
+        state.mobileAfterMarkRead = saved.mobile_after_mark_read;
+        if (appEl) {
+          appEl.dataset.showArticlePreview = state.showArticlePreview ? "1" : "0";
+          appEl.dataset.autoMarkReadMode = state.autoMarkReadMode;
+          appEl.dataset.autoMarkReadDelay = String(state.autoMarkReadDelaySec);
+          appEl.dataset.mobileAfterMarkRead = state.mobileAfterMarkRead;
+        }
+        setReaderSettingsOpen(false);
+        if (previewChanged) {
+          await loadArticles();
+        }
+        showToast("Reader settings saved");
+      } catch (err) {
+        showToast(err.message || "Failed to save reader settings");
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+  }
 
   if (filtersResetBtn) {
     filtersResetBtn.addEventListener("click", () => {

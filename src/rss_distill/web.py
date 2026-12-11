@@ -72,7 +72,12 @@ from rss_distill.pipeline import (
     save_article_for_later,
     should_catch_up,
 )
-from rss_distill.settings_schema import SETTINGS_SECTIONS, apply_form_updates, get_section
+from rss_distill.settings_schema import (
+    SETTINGS_SECTIONS,
+    apply_articles_settings_updates,
+    apply_form_updates,
+    get_section,
+)
 from rss_distill.web_forms import ParsedForm, parse_form_body
 from rss_distill.web_security import (
     SESSION_COOKIE_NAME,
@@ -647,10 +652,43 @@ def create_app(
                 auto_mark_read_mode=cur.config.reader.auto_mark_read_mode,
                 auto_mark_read_delay_seconds=cur.config.reader.auto_mark_read_delay_seconds,
                 mobile_after_mark_read=cur.config.reader.mobile_after_mark_read,
+                config_read_only=not is_config_writable(cfg_path),
             ),
             header_status=build_header_status(cur),
         )
         return HTMLResponse(content=html)
+
+    @app.post("/api/reader/settings", response_model=None)
+    async def api_update_reader_settings(request: Request) -> JSONResponse:
+        if not is_config_writable(cfg_path):
+            raise HTTPException(
+                status_code=403,
+                detail="Config file is mounted read-only; settings cannot be saved.",
+            )
+        cur = state["container"]
+        body: dict[str, Any] = {}
+        raw = await request.body()
+        if raw.strip():
+            try:
+                parsed = await request.json()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=400, detail="Invalid JSON payload")
+            body = parsed
+        try:
+            updated = apply_articles_settings_updates(cur.config, body)
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _save_and_reload(updated)
+        return JSONResponse(
+            content={
+                "show_article_preview": updated.reader.show_article_preview,
+                "auto_mark_read_mode": updated.reader.auto_mark_read_mode,
+                "auto_mark_read_delay_seconds": updated.reader.auto_mark_read_delay_seconds,
+                "mobile_after_mark_read": updated.reader.mobile_after_mark_read,
+            }
+        )
 
     @app.post("/api/feeds/refresh", response_model=None)
     def api_refresh_all_feeds() -> JSONResponse:

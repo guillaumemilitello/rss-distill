@@ -429,6 +429,7 @@ class ArticlesView(DomainModel):
     auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
     auto_mark_read_delay_seconds: int = 3
     mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"
+    config_read_only: bool = False
 
 
 class StageStat(DomainModel):

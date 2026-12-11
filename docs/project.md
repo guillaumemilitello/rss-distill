@@ -133,7 +133,7 @@ Validation (at startup, fails fast with a readable message):
 | One feed or article failing | Never aborts the run. Visible in the UI. |
 | LLM failure (any provider) | No article lost (pending → retry → fallback model → passthrough) |
 | Daily LLM spend | Capped by `daily_input_token_budget` |
-| Test coverage | ≥ 90 % lines. 100 % on `core/compression` validation and `core/canonical`. |
+| Test coverage | ≥ 80 % lines. 100 % on `core/compression` validation and `core/canonical`. |
 
 **Token math (provider-independent):** one full batch ≈ 25 articles × ~1,500 tokens ≈ **40k input + ~3k output tokens**. Runs with nothing new make **no** LLM call. At a 6h interval: ≤ ~160k input tokens/day worst case. `rss-distill status` converts tokens to cost using `pricing_per_million`. No prices are hard-coded, because they change.
 

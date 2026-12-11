@@ -1,14 +1,19 @@
-"""Security helpers and operational status builders for the web server."""
+"""Security helpers, admin bootstrap, QR rendering, and operational status builders."""
 
-import hmac
+import io
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
+import segno
 from fastapi import Request
 
+from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher
 from rss_distill.config import AppConfig
 from rss_distill.container import AppContainer
+from rss_distill.core.auth import generate_strong_password, normalize_email
 from rss_distill.domain import (
+    AuthUser,
     DiagnosticsView,
     FailingFeedSummary,
     HeaderStatus,
@@ -16,10 +21,17 @@ from rss_distill.domain import (
 )
 from rss_distill.logging_config import get_recent_logs
 from rss_distill.pipeline import get_refreshing_feed_ids, is_run_in_progress
-from rss_distill.ports import RepositoryError
+from rss_distill.ports import Clock, PasswordHasher, Repository, RepositoryError, SecretCipher
 from rss_distill.version import get_git_sha
 
 SESSION_COOKIE_NAME = "rss_distill_session"
+MFA_COOKIE_NAME = "rss_distill_mfa"
+CSRF_COOKIE_NAME = "rss_distill_csrf"
+
+DEFAULT_ADMIN_EMAIL = "admin@rss-distill.local"
+ADMIN_EMAIL_ENV = "RSS_DISTILL_ADMIN_EMAIL"
+ADMIN_PASSWORD_ENV = "RSS_DISTILL_ADMIN_PASSWORD"  # noqa: S105
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -28,35 +40,106 @@ def is_loopback_host(host: str) -> bool:
     return host.strip().lower() in _LOOPBACK_HOSTS
 
 
-def validate_server_security(host: str, token: str | None = None) -> str | None:
-    """Return configured token if set; raise RuntimeError on non-loopback without token."""
-    resolved = (token if token is not None else os.environ.get("RSS_DISTILL_TOKEN", "")).strip()
-    if not is_loopback_host(host) and not resolved:
-        raise RuntimeError(
-            f"Refusing to bind non-loopback host '{host}' without RSS_DISTILL_TOKEN set."
+def require_secret_cipher(container: AppContainer) -> SecretCipher:
+    """Return the container's SecretCipher or construct AesGcmSecretCipher (strict env check)."""
+    if container.secret_cipher is not None:
+        return container.secret_cipher
+    return AesGcmSecretCipher()
+
+
+def ensure_default_admin(
+    repo: Repository,
+    hasher: PasswordHasher,
+    clock: Clock,
+) -> tuple[AuthUser, str | None]:
+    """Ensure at least one admin user exists; return (primary_user, generated_password_or_None)."""
+    existing = repo.get_primary_auth_user()
+    if existing is not None:
+        return existing, None
+
+    raw_email = os.environ.get(ADMIN_EMAIL_ENV, "").strip() or DEFAULT_ADMIN_EMAIL
+    try:
+        email = normalize_email(raw_email)
+    except ValueError:
+        email = DEFAULT_ADMIN_EMAIL
+
+    env_password = os.environ.get(ADMIN_PASSWORD_ENV, "").strip()
+    if env_password:
+        plaintext = env_password
+        must_change = False
+        generated_password: str | None = None
+    else:
+        plaintext = generate_strong_password()
+        must_change = True
+        generated_password = plaintext
+
+    now = clock.now()
+    with repo.transaction():
+        user = repo.create_auth_user(
+            email=email,
+            password_hash=hasher.hash(plaintext),
+            role="admin",
+            created_at=now,
+            display_name="Admin",
+            must_change_password=must_change,
         )
-    return resolved or None
+        repo.migrate_legacy_article_states_to_user(user.id)
+    return user, generated_password
 
 
-def extract_request_token(request: Request) -> str | None:
-    """Extract auth token from Authorization Bearer, X-RSS-Distill-Token header, or cookie."""
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        return auth_header[7:].strip()
-    header_token = request.headers.get("x-rss-distill-token")
-    if header_token:
-        return header_token.strip()
-    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
-    if cookie_token:
-        return cookie_token.strip()
-    return None
+def is_secure_request(request: Request, *, trust_proxy_headers: bool = True) -> bool:
+    """Return True if the request arrived over HTTPS (directly or via trusted proxy)."""
+    if request.url.scheme == "https":
+        return True
+    if trust_proxy_headers:
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return proto == "https"
+    return False
 
 
-def tokens_match(provided: str | None, expected: str) -> bool:
-    """Constant-time comparison of an incoming token against RSS_DISTILL_TOKEN."""
-    if not provided:
-        return False
-    return hmac.compare_digest(provided, expected)
+def extract_client_ip(request: Request, *, trust_proxy_headers: bool = True) -> str:
+    """Return best-effort client IP for session audit display."""
+    if trust_proxy_headers:
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return request.client.host if request.client else ""
+
+
+def verify_same_origin(request: Request, *, trust_proxy_headers: bool = True) -> bool:
+    """Verify Origin/Referer matches Host on state-changing requests (defense-in-depth CSRF)."""
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+    candidate = origin or referer
+    if not candidate:
+        return True
+    parsed = urlparse(candidate)
+    if not parsed.netloc:
+        return True
+    expected_host = (
+        request.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()
+        if trust_proxy_headers
+        else ""
+    ) or request.headers.get("host", "").strip().lower()
+    if not expected_host:
+        return True
+    return parsed.netloc.lower() == expected_host
+
+
+def render_qr_svg(uri: str) -> str:
+    """Render an inline SVG QR code for authenticator app enrollment."""
+    qr = segno.make(uri, error="M")
+    buf = io.BytesIO()
+    qr.save(buf, kind="svg", xmldecl=False, scale=5, border=2, dark="#111827", light="#ffffff")
+    return buf.getvalue().decode("utf-8")
+
+
+def render_qr_terminal(uri: str) -> str:
+    """Render a compact Unicode QR code for CLI setup output."""
+    qr = segno.make(uri, error="M")
+    buf = io.StringIO()
+    qr.terminal(out=buf, compact=True)
+    return buf.getvalue()
 
 
 def active_llm_label(config: AppConfig) -> str:
@@ -77,12 +160,12 @@ def active_llm_label(config: AppConfig) -> str:
     return config.llm.orchestration
 
 
-def build_header_status(container: AppContainer) -> HeaderStatus:
+def build_header_status(container: AppContainer, *, user_id: int | None = None) -> HeaderStatus:
     """Assemble compact header status for the navigation bar unread badge."""
     return HeaderStatus(
         run_in_progress=is_run_in_progress() or bool(get_refreshing_feed_ids()),
-        unread_count=container.repository.count_unread_articles(),
-        saved_count=container.repository.count_saved_articles(),
+        unread_count=container.repository.count_unread_articles(user_id=user_id),
+        saved_count=container.repository.count_saved_articles(user_id=user_id),
     )
 
 

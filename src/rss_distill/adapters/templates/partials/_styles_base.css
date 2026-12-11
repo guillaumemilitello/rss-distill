@@ -570,6 +570,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 
 input[type="text"],
+input[type="email"],
 input[type="url"],
 input[type="number"],
 input[type="password"],

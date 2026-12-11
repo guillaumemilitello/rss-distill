@@ -1,0 +1,41 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = false %}
+{% set hide_bottom_nav = true %}
+{% set active_tab = "" %}
+{% block title %}Accept Invite — {{ site_title }}{% endblock %}
+
+{% block content %}
+  <div class="container-narrow" style="max-width:440px; margin:2rem auto;">
+    <section class="card" style="padding:1.5rem;">
+      <h1 style="margin:0 0 0.25rem; font-size:1.25rem; letter-spacing:-0.02em;">Create your account</h1>
+      <p class="meta" style="margin:0 0 1rem;">
+        You've been invited to <strong>{{ site_title }}</strong> as <strong>{{ role }}</strong>
+        for <code>{{ email }}</code>.
+      </p>
+
+      {% if error %}
+        <div class="banner banner-err">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="/invite/{{ token }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label>Display Name (optional)
+            <input type="text" name="display_name" maxlength="80" autofocus placeholder="Your name">
+          </label>
+        </div>
+        <div class="field">
+          <label>Password (min 12 characters)
+            <input type="password" name="password" minlength="12" required autocomplete="new-password">
+          </label>
+        </div>
+        <div class="field">
+          <label>Confirm Password
+            <input type="password" name="password_confirm" minlength="12" required autocomplete="new-password">
+          </label>
+        </div>
+        <button type="submit" class="btn-primary" style="width:100%;">Create account &amp; sign in</button>
+      </form>
+    </section>
+  </div>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html.j2" %}
+{% set has_sidebar = false %}
+{% set hide_bottom_nav = true %}
+{% set active_tab = "" %}
+{% block title %}Two-Factor Verification — {{ site_title }}{% endblock %}
+
+{% block content %}
+  <div class="container-narrow" style="max-width:420px; margin:2rem auto;">
+    <section class="card" style="padding:1.5rem;">
+      <h1 style="margin:0 0 0.25rem; font-size:1.25rem; letter-spacing:-0.02em;">Two-Factor Authentication</h1>
+      <p class="meta" style="margin:0 0 1rem;">Enter the 6-digit code from your authenticator app.</p>
+
+      {% if error %}
+        <div class="banner banner-err">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="/login/totp">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label>Authenticator Code
+            <input type="text" name="code" inputmode="numeric" pattern="[0-9\s\-]{6,16}" maxlength="16" required autofocus autocomplete="one-time-code" placeholder="123456" style="font-size:1.25rem; letter-spacing:0.2em; text-align:center;">
+          </label>
+        </div>
+        <button type="submit" class="btn-primary" style="width:100%;">Verify</button>
+      </form>
+
+      <details style="margin-top:1rem;">
+        <summary class="meta" style="cursor:pointer;">Use a one-time recovery code instead</summary>
+        <form method="post" action="/login/totp" style="margin-top:0.75rem;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="field">
+            <label>Recovery Code
+              <input type="text" name="recovery_code" required autocomplete="off" placeholder="XXXX-XXXX-XXXX" style="font-family:var(--font-mono);">
+            </label>
+          </div>
+          <button type="submit" class="btn-secondary" style="width:100%;">Verify Recovery Code</button>
+        </form>
+      </details>
+
+      <div style="margin-top:1rem; text-align:center;">
+        <a href="/login" class="meta">Back to sign in</a>
+      </div>
+    </section>
+  </div>
+{% endblock %}

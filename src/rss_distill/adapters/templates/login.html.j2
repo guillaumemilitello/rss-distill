@@ -2,7 +2,7 @@
 {% set has_sidebar = false %}
 {% set hide_bottom_nav = true %}
 {% set active_tab = "" %}
-{% block title %}Login — {{ site_title }}{% endblock %}
+{% block title %}Sign in — {{ site_title }}{% endblock %}
 
 {% block content %}
   <div class="container-narrow" style="max-width:420px; margin:2rem auto;">
@@ -17,7 +17,7 @@
         </span>
         <div>
           <h1 style="margin:0; font-size:1.25rem; letter-spacing:-0.02em;">Sign in to {{ site_title }}</h1>
-          <p class="meta" style="margin:0.1rem 0 0;">Enter your <code>RSS_DISTILL_TOKEN</code> to continue.</p>
+          <p class="meta" style="margin:0.1rem 0 0;">Enter your email and password to continue.</p>
         </div>
       </div>
 
@@ -26,9 +26,21 @@
       {% endif %}
 
       <form method="post" action="/login" style="margin-top:1rem;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
-          <label>Access Token
-            <input type="password" name="token" required autofocus autocomplete="current-password">
+          <label>Email
+            <input type="email" name="email" value="{{ email }}" required autofocus autocomplete="username" placeholder="you@example.com">
+          </label>
+        </div>
+        <div class="field">
+          <label>Password
+            <input type="password" name="password" required autocomplete="current-password">
+          </label>
+        </div>
+        <div class="field" style="margin:0.75rem 0 1rem;">
+          <label style="display:flex; align-items:center; gap:0.5rem; font-weight:500; cursor:pointer;">
+            <input type="checkbox" name="remember_me" value="1" checked style="width:auto;">
+            <span>Remember this device (30 days)</span>
           </label>
         </div>
         <button type="submit" class="btn-primary" style="width:100%;">Sign in</button>

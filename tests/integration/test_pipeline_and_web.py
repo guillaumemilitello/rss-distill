@@ -102,7 +102,9 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     assert run2.new_articles == 0
 
     # Web UI routes: Reading (/), Articles (/articles), and lazy-loading APIs
-    client = TestClient(create_app(container, config_path=tmp_path / "config.yaml"))
+    client = TestClient(
+        create_app(container, config_path=tmp_path / "config.yaml", require_auth=False)
+    )
     root_resp = client.get("/", follow_redirects=False)
     assert root_resp.status_code == 303
     assert root_resp.headers["location"] == "/articles"
@@ -280,7 +282,7 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.yaml"
     cfg = AppConfig(server=ServerConfig(db_path=str(tmp_path / "app.db")))
     container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
-    client = TestClient(create_app(container, config_path=cfg_path))
+    client = TestClient(create_app(container, config_path=cfg_path, require_auth=False))
 
     assert client.get("/settings").status_code == 200
 
@@ -458,7 +460,7 @@ def test_per_feed_settings_and_refresh_api(tmp_path: Path) -> None:
     container = build_app(
         cfg, overrides={"clock": FixedClock(), "http": http, "scheduler": ManualScheduler()}
     )
-    with TestClient(create_app(container, config_path=cfg_path)) as client:
+    with TestClient(create_app(container, config_path=cfg_path, require_auth=False)) as client:
         assert client.get("/processing").status_code == 404
         assert client.post("/processing/run/fetch").status_code == 404
 

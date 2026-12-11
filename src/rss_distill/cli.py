@@ -12,6 +12,8 @@ import uvicorn
 from pydantic import BaseModel, ConfigDict
 
 from rss_distill.adapters.clock import FrozenClock
+from rss_distill.adapters.crypto_aesgcm import generate_master_key
+from rss_distill.cli_auth import register_auth_subparser, run_auth_command
 from rss_distill.config import AppConfig, ensure_config_file, load_config
 from rss_distill.container import LLM_PROVIDERS, build_app, load_symbol
 from rss_distill.domain import LLMRequest
@@ -26,7 +28,7 @@ from rss_distill.pipeline import run_once
 from rss_distill.ports import LLMError
 from rss_distill.steps import get_step
 from rss_distill.web import create_app
-from rss_distill.web_security import validate_server_security
+from rss_distill.web_security import require_secret_cipher
 
 
 class _PingOutput(BaseModel):
@@ -140,6 +142,7 @@ def _build_parser() -> argparse.ArgumentParser:
     prev_p.add_argument("--fixtures", type=Path, required=True, help="Directory with fixtures")
     prev_p.add_argument("--provider", choices=["fake", "gemini"], default="fake")
     prev_p.add_argument("--output", type=Path, default=Path("preview.html"))
+    register_auth_subparser(sub, common)
     return parser
 
 
@@ -171,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "llm-check":
         return _run_llm_check(config)
+
+    if args.command == "auth" and args.auth_command == "generate-key":
+        sys.stdout.write(f"RSS_DISTILL_MASTER_KEY={generate_master_key()}\n")
+        return 0
 
     db_override, json_out = _resolve_db_and_json(args)
     if db_override is not None:
@@ -258,9 +265,12 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(json_out, issue_view.model_dump(mode="json") if issue_view else None)
             return 1 if run.status == "failed" else 0
 
+        if args.command == "auth":
+            return run_auth_command(args, container)
+
         if args.command == "serve":
             try:
-                validate_server_security(config.server.host)
+                require_secret_cipher(container)
             except RuntimeError as exc:
                 sys.stderr.write(f"Error: {exc}\n")
                 return 1

@@ -24,6 +24,7 @@ from fastapi.responses import (
 )
 from pydantic import BeforeValidator, ValidationError
 
+from rss_distill.adapters.auth_argon2 import Argon2PasswordHasher
 from rss_distill.config import (
     AppConfig,
     FeedConfig,
@@ -73,20 +74,26 @@ from rss_distill.pipeline import (
     should_catch_up,
 )
 from rss_distill.settings_schema import (
-    SETTINGS_SECTIONS,
     apply_articles_settings_updates,
     apply_form_updates,
     get_section,
+    sections_for_role,
+)
+from rss_distill.web_auth import (
+    build_security_context,
+    build_users_context,
+    current_session,
+    current_user,
+    current_user_id,
+    register_auth,
 )
 from rss_distill.web_forms import ParsedForm, parse_form_body
 from rss_distill.web_security import (
-    SESSION_COOKIE_NAME,
     build_diagnostics_view,
     build_header_status,
     build_health_status,
-    extract_request_token,
-    tokens_match,
-    validate_server_security,
+    ensure_default_admin,
+    require_secret_cipher,
 )
 
 logger = logging.getLogger(__name__)
@@ -282,9 +289,26 @@ def create_app(
     config_path: Path | None = None,
     close_repo_on_shutdown: bool = True,
     enable_scheduler: bool = True,
+    require_auth: bool = True,
 ) -> FastAPI:
     """Create the FastAPI application wired to the given AppContainer."""
-    expected_token = validate_server_security(container.config.server.host)
+    hasher = container.password_hasher or Argon2PasswordHasher()
+    if require_auth:
+        cipher = require_secret_cipher(container)
+        boot_user, generated_pw = ensure_default_admin(
+            container.repository, hasher, container.clock
+        )
+        if generated_pw is not None:
+            logger.warning(
+                "BOOTSTRAP_ADMIN_CREATED email=%s password=%s — "
+                "Sign in and change this password in Settings -> Security.",
+                boot_user.email,
+                generated_pw,
+            )
+    else:
+        from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher, generate_master_key
+
+        cipher = container.secret_cipher or AesGcmSecretCipher(generate_master_key())
     cfg_path = resolve_config_path(config_path)
     state: dict[str, AppContainer] = {"container": container}
     feed_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="rss-feed-refresh")
@@ -295,6 +319,8 @@ def create_app(
         recovered = cur.repository.recover_stale_runs(cur.clock.now())
         if recovered:
             logger.warning("stage=startup recovered_stale_runs=%d", recovered)
+        with cur.repository.transaction():
+            cur.repository.prune_expired_auth_records(cur.clock.now())
         if enable_scheduler:
             if cur.config.retention.cleanup_interval_hours > 0:
                 await asyncio.to_thread(
@@ -342,44 +368,13 @@ def create_app(
 
     app = FastAPI(title=container.config.reader.title, lifespan=lifespan)
 
-    if expected_token is not None:
-
-        @app.middleware("http")
-        async def _token_auth_middleware(request: Request, call_next: Any) -> Any:
-            if request.url.path in {"/healthz", "/login"}:
-                return await call_next(request)
-            if tokens_match(extract_request_token(request), expected_token):
-                return await call_next(request)
-            accept = request.headers.get("accept", "")
-            if request.method == "GET" and "text/html" in accept:
-                return RedirectResponse(url="/login", status_code=303)
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    register_auth(app, state, hasher=hasher, cipher=cipher, require_auth=require_auth)
 
     def _save_and_reload(updated: AppConfig) -> None:
         cur = state["container"]
         save_config(updated, cfg_path, now=cur.clock.now())
         set_log_level(updated.logging.level)
         state["container"] = rebuild_for_config(cur, updated)
-
-    @app.get("/login", response_class=HTMLResponse)
-    def get_login() -> HTMLResponse:
-        return HTMLResponse(content=state["container"].renderer.render_login())
-
-    @app.post("/login", response_model=None)
-    async def post_login(request: Request) -> RedirectResponse | HTMLResponse:
-        form = await _read_form(request)
-        if expected_token is None or tokens_match(form.get("token"), expected_token):
-            resp = RedirectResponse(url="/", status_code=303)
-            if expected_token is not None:
-                resp.set_cookie(
-                    SESSION_COOKIE_NAME,
-                    expected_token,
-                    httponly=True,
-                    samesite="lax",
-                )
-            return resp
-        html = state["container"].renderer.render_login(error="Invalid access token.")
-        return HTMLResponse(content=html, status_code=401)
 
     @app.get("/healthz", response_model=None)
     def healthz() -> JSONResponse:
@@ -548,6 +543,7 @@ def create_app(
 
     @app.get("/articles", response_class=HTMLResponse)
     def get_articles(
+        request: Request,
         view: str = "all",
         category: str | None = None,
         feed_id: OptionalIntQuery = None,
@@ -559,6 +555,8 @@ def create_app(
         sort: str = "oldest",
     ) -> HTMLResponse:
         cur = state["container"]
+        uid = current_user_id(request)
+        user = current_user(request)
         now = cur.clock.now()
         resolved_from, resolved_to, resolved_preset = _resolve_article_window(
             from_ts, to_ts, preset, now
@@ -593,6 +591,7 @@ def create_app(
             only_unread=not show_read,
             read_since=read_since,
             include_ignored=show_ignored,
+            user_id=uid,
         )
         summaries: list[FeedArticleSummary] = []
         for f in feeds:
@@ -626,8 +625,8 @@ def create_app(
                 )
             )
         total_unread_count = sum(s.unread_count for s in summaries)
-        saved_count = cur.repository.count_saved_articles()
-        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed()
+        saved_count = cur.repository.count_saved_articles(user_id=uid)
+        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed(user_id=uid)
         html = cur.renderer.render_articles(
             ArticlesView(
                 feed_summaries=summaries,
@@ -654,7 +653,8 @@ def create_app(
                 mobile_after_mark_read=cur.config.reader.mobile_after_mark_read,
                 config_read_only=not is_config_writable(cfg_path),
             ),
-            header_status=build_header_status(cur),
+            header_status=build_header_status(cur, user_id=uid),
+            current_user=user,
         )
         return HTMLResponse(content=html)
 
@@ -691,8 +691,9 @@ def create_app(
         )
 
     @app.post("/api/feeds/refresh", response_model=None)
-    def api_refresh_all_feeds() -> JSONResponse:
+    def api_refresh_all_feeds(request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         started_ids: list[int] = []
         for feed_cfg in cur.config.feeds:
             feed_id, started = _spawn_feed_refresh(cur, feed_cfg, force=True)
@@ -701,7 +702,7 @@ def create_app(
         feeds = cur.repository.list_feeds()
         feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
         feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
-        counts_map = cur.repository.count_articles_by_feed()
+        counts_map = cur.repository.count_articles_by_feed(user_id=uid)
         payload = [
             _serialize_feed_status(
                 cur,
@@ -721,8 +722,9 @@ def create_app(
         )
 
     @app.post("/api/feeds/{feed_id}/refresh", response_model=None)
-    def api_refresh_single_feed(feed_id: int) -> JSONResponse:
+    def api_refresh_single_feed(feed_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         feeds_by_id = {f.id: f for f in cur.repository.list_feeds()}
         feed = feeds_by_id.get(feed_id)
         if feed is None:
@@ -732,7 +734,7 @@ def create_app(
         if feed_cfg is None:
             raise HTTPException(status_code=404, detail="Feed not configured")
         _, started = _spawn_feed_refresh(cur, feed_cfg, force=True)
-        counts_map = cur.repository.count_articles_by_feed()
+        counts_map = cur.repository.count_articles_by_feed(user_id=uid)
         feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
         return JSONResponse(
             content={
@@ -749,6 +751,7 @@ def create_app(
 
     @app.get("/api/feeds/status", response_model=None)
     def api_feeds_status(
+        request: Request,
         from_ts: str | None = None,
         to_ts: str | None = None,
         show_read: bool = False,
@@ -756,6 +759,7 @@ def create_app(
         read_since: str | None = None,
     ) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         feeds = cur.repository.list_feeds()
         feed_cfg_by_url = {f.url: f for f in cur.config.feeds}
         feed_icons_by_id, _, _ = _resolve_icon_maps(cur)
@@ -765,6 +769,7 @@ def create_app(
             only_unread=not show_read,
             read_since=_parse_dt_input(read_since),
             include_ignored=show_ignored,
+            user_id=uid,
         )
         payload = [
             _serialize_feed_status(
@@ -777,13 +782,13 @@ def create_app(
             for f in feeds
         ]
         filtered_unread = sum(item["unread_count"] for item in payload)
-        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed()
+        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed(user_id=uid)
         return JSONResponse(
             content={
                 "any_refreshing": any(item["refreshing"] for item in payload),
                 "filtered_unread_count": filtered_unread,
-                "total_unread_count": cur.repository.count_unread_articles(),
-                "saved_count": cur.repository.count_saved_articles(),
+                "total_unread_count": cur.repository.count_unread_articles(user_id=uid),
+                "saved_count": cur.repository.count_saved_articles(user_id=uid),
                 "saved_counts_by_feed": {
                     str(fid): cnt for fid, cnt in saved_counts_by_feed.items()
                 },
@@ -793,6 +798,7 @@ def create_app(
 
     @app.get("/api/articles", response_model=None)
     def api_list_articles(
+        request: Request,
         feed_id: OptionalIntQuery = None,
         category: str | None = None,
         from_ts: str | None = None,
@@ -806,6 +812,7 @@ def create_app(
         offset: int = 0,
     ) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         safe_limit = max(1, min(limit, 200))
         safe_offset = max(0, offset)
         resolved_sort = _resolve_sort_order(sort)
@@ -820,6 +827,7 @@ def create_app(
                 sort_order=resolved_sort,
                 limit=safe_limit + 1,
                 offset=safe_offset,
+                user_id=uid,
             )
         else:
             cat_filter = category.strip() if category and category.strip() else None
@@ -839,6 +847,7 @@ def create_app(
                 sort_order=resolved_sort,
                 limit=safe_limit + 1,
                 offset=safe_offset,
+                user_id=uid,
             )
         has_more = len(rows) > safe_limit
         page_rows = rows[:safe_limit]
@@ -905,6 +914,7 @@ def create_app(
     @app.post("/api/articles/mark-read", response_model=None)
     async def api_mark_articles_read(request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
@@ -932,9 +942,10 @@ def create_app(
                 feed_ids=feed_ids,
                 from_ts=from_dt,
                 to_ts=to_dt,
+                user_id=uid,
             )
         counts = cur.repository.count_articles_by_feed(
-            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored
+            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored, user_id=uid
         )
         filtered_unread = sum(c.unread for c in counts.values())
         feed_unread = counts[feed_id].unread if feed_id is not None and feed_id in counts else 0
@@ -944,13 +955,14 @@ def create_app(
                 "feed_unread_count": feed_unread if feed_id is not None else None,
                 "feed_unread_counts": {str(fid): c.unread for fid, c in counts.items()},
                 "filtered_unread_count": filtered_unread,
-                "total_unread_count": cur.repository.count_unread_articles(),
+                "total_unread_count": cur.repository.count_unread_articles(user_id=uid),
             }
         )
 
     @app.post("/api/articles/{article_id}/read", response_model=None)
     async def api_set_article_read(article_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
@@ -965,11 +977,12 @@ def create_app(
             art = cur.repository.set_article_read(
                 article_id,
                 cur.clock.now() if mark_read else None,
+                user_id=uid,
             )
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
         counts = cur.repository.count_articles_by_feed(
-            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored
+            from_ts=from_dt, to_ts=to_dt, include_ignored=include_ignored, user_id=uid
         )
         filtered_unread = sum(c.unread for c in counts.values())
         feed_unread = counts[art.feed_id].unread if art.feed_id in counts else 0
@@ -978,14 +991,14 @@ def create_app(
                 "article": _serialize_article_payload(art, cur.config),
                 "feed_unread_count": feed_unread,
                 "filtered_unread_count": filtered_unread,
-                "total_unread_count": cur.repository.count_unread_articles(),
+                "total_unread_count": cur.repository.count_unread_articles(user_id=uid),
             }
         )
 
     @app.get("/api/articles/{article_id}", response_model=None)
-    def api_get_article(article_id: int) -> JSONResponse:
+    def api_get_article(article_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
-        art = cur.repository.get_article(article_id)
+        art = cur.repository.get_article(article_id, user_id=current_user_id(request))
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
@@ -1027,6 +1040,7 @@ def create_app(
     @app.post("/api/articles/{article_id}/save", response_model=None)
     async def api_save_article(article_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
@@ -1046,17 +1060,18 @@ def create_app(
                 repo=cur.repository,
                 provider_resolver=cur.compress_provider_resolver,
                 image_processor=cur.image_processor,
+                user_id=uid,
             )
         else:
             with cur.repository.transaction():
-                art = cur.repository.set_article_saved(article_id, None)
+                art = cur.repository.set_article_saved(article_id, None, user_id=uid)
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
-        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed()
+        saved_counts_by_feed = cur.repository.count_saved_articles_by_feed(user_id=uid)
         return JSONResponse(
             content={
                 "article": _serialize_article_payload(art, cur.config),
-                "saved_count": cur.repository.count_saved_articles(),
+                "saved_count": cur.repository.count_saved_articles(user_id=uid),
                 "saved_counts_by_feed": {
                     str(fid): cnt for fid, cnt in saved_counts_by_feed.items()
                 },
@@ -1112,21 +1127,24 @@ def create_app(
         )
 
     @app.get("/issues", response_class=HTMLResponse)
-    def list_issues() -> HTMLResponse:
+    def list_issues(request: Request) -> HTMLResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         issues = cur.repository.list_issues()[: cur.config.reader.max_issues_retained]
         view = cur.repository.get_issue(issues[0].id) if issues else None
         html = cur.renderer.render_issue(
             view,
             issues=issues,
             max_issues_retained=cur.config.reader.max_issues_retained,
-            header_status=build_header_status(cur),
+            header_status=build_header_status(cur, user_id=uid),
+            current_user=current_user(request),
         )
         return HTMLResponse(content=html)
 
     @app.get("/issues/{issue_id}", response_class=HTMLResponse)
-    def get_issue(issue_id: int) -> HTMLResponse:
+    def get_issue(issue_id: int, request: Request) -> HTMLResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         view = cur.repository.get_issue(issue_id)
         if view is None:
             raise HTTPException(status_code=404, detail="Issue not found")
@@ -1138,19 +1156,22 @@ def create_app(
             view,
             issues=issues,
             max_issues_retained=cur.config.reader.max_issues_retained,
-            header_status=build_header_status(cur),
+            header_status=build_header_status(cur, user_id=uid),
+            current_user=current_user(request),
         )
         return HTMLResponse(content=html)
 
     @app.get("/diagnostics", response_class=HTMLResponse)
-    def get_diagnostics(level: str = "ALL", q: str = "") -> HTMLResponse:
+    def get_diagnostics(request: Request, level: str = "ALL", q: str = "") -> HTMLResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         view = build_diagnostics_view(cur, level=level, query=q)
         html = cur.renderer.render_diagnostics(
             view,
             level_filter=level.upper(),
             query=q,
-            header_status=build_header_status(cur),
+            header_status=build_header_status(cur, user_id=uid),
+            current_user=current_user(request),
         )
         return HTMLResponse(content=html)
 
@@ -1168,30 +1189,51 @@ def create_app(
         message: str | None = None,
         error: str | None = None,
         status_code: int = 200,
+        request: Request | None = None,
     ) -> HTMLResponse:
-        sec = get_section(section)
+        user = current_user(request) if request is not None else None
+        sess = current_session(request) if request is not None else None
+        uid = user.id if user is not None else None
+        effective_section = "security" if (user is not None and user.role == "user") else section
+        sec = get_section(effective_section)
         _, feed_icons_by_url, group_icons = _resolve_icon_maps(cur)
+        sec_ctx = (
+            build_security_context(cur, user, sess, cipher)
+            if sec.id == "security" and user is not None
+            else {}
+        )
+        usr_ctx = (
+            build_users_context(cur)
+            if sec.id == "users" and (user is None or user.role == "admin")
+            else {}
+        )
         html = cur.renderer.render_settings(
             cur.config,
             section=sec.id,
-            sections=list(SETTINGS_SECTIONS),
+            sections=sections_for_role(user.role if user is not None else None),
             message=message,
             error=error,
             backups=_list_backups(cfg_path),
             read_only=not is_config_writable(cfg_path),
-            header_status=build_header_status(cur),
+            header_status=build_header_status(cur, user_id=uid),
             feed_icons=feed_icons_by_url,
             group_icons=group_icons,
+            current_user=user,
+            security_ctx=sec_ctx,
+            users_ctx=usr_ctx,
         )
         return HTMLResponse(content=html, status_code=status_code)
 
     @app.get("/settings", response_class=HTMLResponse)
     def get_settings(
+        request: Request,
         section: str = "feeds",
         msg: str | None = None,
         err: str | None = None,
     ) -> HTMLResponse:
-        return _render_settings_page(state["container"], section=section, message=msg, error=err)
+        return _render_settings_page(
+            state["container"], section=section, message=msg, error=err, request=request
+        )
 
     @app.post("/settings/feeds/add", response_model=None)
     async def add_feed(request: Request) -> RedirectResponse | HTMLResponse:

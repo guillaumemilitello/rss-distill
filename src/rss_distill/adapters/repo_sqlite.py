@@ -18,6 +18,11 @@ from rss_distill.domain import (
     ArticleImageMeta,
     ArticleSortOrder,
     ArticleStatus,
+    AuthInvite,
+    AuthMfaChallenge,
+    AuthRecoveryCode,
+    AuthSession,
+    AuthUser,
     CachedIcon,
     ClusterKind,
     Feed,
@@ -31,6 +36,7 @@ from rss_distill.domain import (
     RunStatus,
     RunTrigger,
     Story,
+    UserRole,
 )
 from rss_distill.ports import RepositoryError
 
@@ -110,6 +116,70 @@ def _row_to_account(row: sqlite3.Row) -> Account:
     )
 
 
+def _row_to_auth_user(row: sqlite3.Row) -> AuthUser:
+    return AuthUser(
+        id=int(row["id"]),
+        email=str(row["email"]),
+        display_name=str(row["display_name"]),
+        role=cast(UserRole, row["role"]),
+        is_active=bool(row["is_active"]),
+        password_hash=str(row["password_hash"]),
+        totp_secret_enc=row["totp_secret_enc"],
+        totp_enabled=bool(row["totp_enabled"]),
+        last_totp_step=row["last_totp_step"],
+        must_change_password=bool(row["must_change_password"]),
+        failed_attempts=int(row["failed_attempts"]),
+        locked_until=_parse_dt(row["locked_until"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        updated_at=datetime.fromisoformat(str(row["updated_at"])),
+    )
+
+
+def _row_to_auth_session(row: sqlite3.Row) -> AuthSession:
+    return AuthSession(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        token_hash=str(row["token_hash"]),
+        remember_me=bool(row["remember_me"]),
+        user_agent=str(row["user_agent"]),
+        ip_address=str(row["ip_address"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        last_seen_at=datetime.fromisoformat(str(row["last_seen_at"])),
+        expires_at=datetime.fromisoformat(str(row["expires_at"])),
+    )
+
+
+def _row_to_auth_mfa_challenge(row: sqlite3.Row) -> AuthMfaChallenge:
+    return AuthMfaChallenge(
+        token_hash=str(row["token_hash"]),
+        user_id=int(row["user_id"]),
+        remember_me=bool(row["remember_me"]),
+        expires_at=datetime.fromisoformat(str(row["expires_at"])),
+    )
+
+
+def _row_to_auth_recovery_code(row: sqlite3.Row) -> AuthRecoveryCode:
+    return AuthRecoveryCode(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        code_hash=str(row["code_hash"]),
+        used_at=_parse_dt(row["used_at"]),
+    )
+
+
+def _row_to_auth_invite(row: sqlite3.Row) -> AuthInvite:
+    return AuthInvite(
+        id=int(row["id"]),
+        token_hash=str(row["token_hash"]),
+        email=str(row["email"]),
+        role=cast(UserRole, row["role"]),
+        created_by_user_id=row["created_by_user_id"],
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        expires_at=datetime.fromisoformat(str(row["expires_at"])),
+        used_at=_parse_dt(row["used_at"]),
+    )
+
+
 def _row_to_issue(row: sqlite3.Row) -> Issue:
     return Issue(
         id=int(row["id"]),
@@ -181,10 +251,10 @@ class SqliteRepository:
             )
             raw_conn.row_factory = sqlite3.Row
             self._conn = _LockedConnection(raw_conn, self._lock)
+            self._conn.execute("PRAGMA busy_timeout=15000;")
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
-            self._conn.execute("PRAGMA busy_timeout=15000;")
-            self._run_migrations()
+            self._run_migrations(path if str(db_path) != ":memory:" else None)
         except sqlite3.Error as exc:
             raise RepositoryError(f"Failed to initialize SQLite repository: {exc}") from exc
 
@@ -196,8 +266,8 @@ class SqliteRepository:
             _ = exc  # Best-effort WAL checkpoint on shutdown
         self._conn.close()
 
-    def _run_migrations(self) -> None:
-        with self.transaction():
+    def _run_migrations(self, db_file: Path | None = None) -> None:
+        with self._migration_file_lock(db_file), self.transaction():
             current_version = int(self._conn.execute("PRAGMA user_version;").fetchone()[0])
             migration_files = sorted(_MIGRATIONS_DIR.glob("*.sql"))
             for mig_file in migration_files:
@@ -212,6 +282,31 @@ class SqliteRepository:
                         self._backfill_article_uuids()
                     self._conn.execute(f"PRAGMA user_version = {version};")
                     current_version = version
+
+    @contextmanager
+    def _migration_file_lock(self, db_file: Path | None) -> Iterator[None]:
+        """Serialize DDL migrations across processes (e.g. supervisord multi-service boot)."""
+        if db_file is None:
+            yield
+            return
+        lock_path = db_file.with_name(f"{db_file.name}.migrate.lock")
+        with lock_path.open("a+b") as fh:
+            try:
+                import fcntl
+
+                flock = getattr(fcntl, "flock", None)
+                lock_ex = getattr(fcntl, "LOCK_EX", 2)
+                lock_un = getattr(fcntl, "LOCK_UN", 8)
+                if flock is None:
+                    yield
+                    return
+                flock(fh.fileno(), lock_ex)
+                try:
+                    yield
+                finally:
+                    flock(fh.fileno(), lock_un)
+            except ImportError:
+                yield
 
     def _backfill_article_uuids(self) -> None:
         rows = self._conn.execute(
@@ -386,12 +481,28 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"insert_articles failed: {exc}") from exc
 
-    def get_article(self, article_id: int) -> Article | None:
+    def get_article(self, article_id: int, *, user_id: int | None = None) -> Article | None:
         """Return a single article by id, or None if not found."""
         try:
-            row = self._conn.execute(
-                "SELECT * FROM articles WHERE id = ?", (article_id,)
-            ).fetchone()
+            if user_id is None:
+                row = self._conn.execute(
+                    "SELECT * FROM articles WHERE id = ?", (article_id,)
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT a.id, a.feed_id, a.guid, a.canonical_url, a.url_hash, a.uuid, "
+                    "a.title, a.summary, a.rss_content, a.rss_text, a.image_url, a.has_image, "
+                    "a.extracted_text, a.extraction_method, a.compressed_text, a.compressed_at, "
+                    "a.compression_provider, a.compression_model, a.compression_input_tokens, "
+                    "a.compression_output_tokens, a.published_at, a.discovered_at, "
+                    "uas.read_at AS read_at, uas.saved_at AS saved_at, "
+                    "a.status, a.ignore_reason, a.attempts, a.issue_id, a.story_id "
+                    "FROM articles a "
+                    "LEFT JOIN user_article_states uas "
+                    "  ON uas.article_id = a.id AND uas.user_id = ? "
+                    "WHERE a.id = ?",
+                    (user_id, article_id),
+                ).fetchone()
             return _row_to_article(row) if row is not None else None
         except sqlite3.Error as exc:
             raise RepositoryError(f"get_article failed: {exc}") from exc
@@ -424,54 +535,73 @@ class SqliteRepository:
         sort_order: ArticleSortOrder = "oldest",
         limit: int = 200,
         offset: int = 0,
+        user_id: int | None = None,
     ) -> list[Article]:
         """Return articles matching optional timestamp, feed, and processing filters."""
         try:
             if feed_ids is not None and not feed_ids:
                 return []
+            prefix = "a." if user_id is not None else ""
+            read_col = "uas.read_at" if user_id is not None else "read_at"
+            saved_col = "uas.saved_at" if user_id is not None else "saved_at"
             clauses: list[str] = []
             params: list[object] = []
+            if user_id is not None:
+                params.append(user_id)
             if from_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                clauses.append(f"COALESCE({prefix}published_at, {prefix}discovered_at) >= ?")
                 params.append(from_ts.isoformat())
             if to_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                clauses.append(f"COALESCE({prefix}published_at, {prefix}discovered_at) <= ?")
                 params.append(to_ts.isoformat())
             if feed_id is not None:
-                clauses.append("feed_id = ?")
+                clauses.append(f"{prefix}feed_id = ?")
                 params.append(feed_id)
             elif feed_ids is not None:
                 placeholders = ",".join("?" for _ in feed_ids)
-                clauses.append(f"feed_id IN ({placeholders})")
+                clauses.append(f"{prefix}feed_id IN ({placeholders})")
                 params.extend(feed_ids)
             if only_unextracted:
-                clauses.append("extracted_text IS NULL")
+                clauses.append(f"{prefix}extracted_text IS NULL")
             if only_uncompressed:
-                clauses.append("compressed_text IS NULL")
+                clauses.append(f"{prefix}compressed_text IS NULL")
             if only_saved:
-                clauses.append("saved_at IS NOT NULL")
+                clauses.append(f"{saved_col} IS NOT NULL")
             if only_unread:
-                clauses.append("read_at IS NULL")
+                clauses.append(f"{read_col} IS NULL")
             elif read_since is not None:
-                clauses.append("(read_at IS NULL OR read_at >= ?)")
+                clauses.append(f"({read_col} IS NULL OR {read_col} >= ?)")
                 params.append(read_since.isoformat())
             if not include_ignored:
-                clauses.append("status != 'ignored'")
+                clauses.append(f"{prefix}status != 'ignored'")
             else:
-                clauses.append("COALESCE(ignore_reason, '') != 'blocked'")
+                clauses.append(f"COALESCE({prefix}ignore_reason, '') != 'blocked'")
             where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
             params.extend([limit, offset])
             direction = "ASC" if sort_order == "oldest" else "DESC"
             order_by = (
-                f"saved_at {direction}, id {direction}"
+                f"{saved_col} {direction}, {prefix}id {direction}"
                 if only_saved
-                else f"COALESCE(published_at, discovered_at) {direction}, id {direction}"
+                else f"COALESCE({prefix}published_at, {prefix}discovered_at) {direction}, "
+                f"{prefix}id {direction}"
             )
-            rows = self._conn.execute(
-                f"SELECT * FROM articles{where} "  # noqa: S608
-                f"ORDER BY {order_by} LIMIT ? OFFSET ?",
-                params,
-            ).fetchall()
+            if user_id is None:
+                sql = f"SELECT * FROM articles{where} ORDER BY {order_by} LIMIT ? OFFSET ?"  # noqa: S608
+            else:
+                sql = (
+                    "SELECT a.id, a.feed_id, a.guid, a.canonical_url, a.url_hash, a.uuid, "  # noqa: S608
+                    "a.title, a.summary, a.rss_content, a.rss_text, a.image_url, a.has_image, "
+                    "a.extracted_text, a.extraction_method, a.compressed_text, a.compressed_at, "
+                    "a.compression_provider, a.compression_model, a.compression_input_tokens, "
+                    "a.compression_output_tokens, a.published_at, a.discovered_at, "
+                    "uas.read_at AS read_at, uas.saved_at AS saved_at, "
+                    "a.status, a.ignore_reason, a.attempts, a.issue_id, a.story_id "
+                    "FROM articles a "
+                    "LEFT JOIN user_article_states uas "
+                    "  ON uas.article_id = a.id AND uas.user_id = ?"
+                    f"{where} ORDER BY {order_by} LIMIT ? OFFSET ?"
+                )
+            rows = self._conn.execute(sql, params).fetchall()
             return [_row_to_article(r) for r in rows]
         except sqlite3.Error as exc:
             raise RepositoryError(f"list_articles_in_range failed: {exc}") from exc
@@ -536,36 +666,51 @@ class SqliteRepository:
         only_unread: bool = False,
         read_since: datetime | None = None,
         include_ignored: bool = True,
+        user_id: int | None = None,
     ) -> dict[int, FeedArticleCounts]:
         """Return {feed_id: FeedArticleCounts} within optional range."""
         try:
+            prefix = "a." if user_id is not None else ""
+            read_col = "uas.read_at" if user_id is not None else "read_at"
             clauses: list[str] = []
             if not include_ignored:
-                clauses.append("status != 'ignored'")
+                clauses.append(f"{prefix}status != 'ignored'")
             else:
-                clauses.append("COALESCE(ignore_reason, '') != 'blocked'")
+                clauses.append(f"COALESCE({prefix}ignore_reason, '') != 'blocked'")
             params: list[object] = []
+            if user_id is not None:
+                params.append(user_id)
             if from_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                clauses.append(f"COALESCE({prefix}published_at, {prefix}discovered_at) >= ?")
                 params.append(from_ts.isoformat())
             if to_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                clauses.append(f"COALESCE({prefix}published_at, {prefix}discovered_at) <= ?")
                 params.append(to_ts.isoformat())
             if only_unread:
-                clauses.append("read_at IS NULL")
+                clauses.append(f"{read_col} IS NULL")
             elif read_since is not None:
-                clauses.append("(read_at IS NULL OR read_at >= ?)")
+                clauses.append(f"({read_col} IS NULL OR {read_col} >= ?)")
                 params.append(read_since.isoformat())
             where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            join_sql = (
+                " articles a LEFT JOIN user_article_states uas "
+                "ON uas.article_id = a.id AND uas.user_id = ?"
+                if user_id is not None
+                else " articles"
+            )
             rows = self._conn.execute(
-                f"SELECT feed_id, COUNT(*) AS total, "  # noqa: S608
-                f"SUM(CASE WHEN read_at IS NOT NULL THEN 1 ELSE 0 END) AS read_cnt, "
-                f"SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END) AS unread_cnt, "
-                f"SUM(CASE WHEN extracted_text IS NOT NULL THEN 1 ELSE 0 END) AS extracted_cnt, "
-                f"SUM(CASE WHEN extracted_text IS NULL THEN 1 ELSE 0 END) AS unextracted_cnt, "
-                f"SUM(CASE WHEN compressed_text IS NOT NULL THEN 1 ELSE 0 END) AS compressed_cnt, "
-                f"SUM(CASE WHEN compressed_text IS NULL THEN 1 ELSE 0 END) AS uncompressed_cnt "
-                f"FROM articles{where} GROUP BY feed_id",
+                f"SELECT {prefix}feed_id AS feed_id, COUNT(*) AS total, "
+                f"SUM(CASE WHEN {read_col} IS NOT NULL THEN 1 ELSE 0 END) AS read_cnt, "
+                f"SUM(CASE WHEN {read_col} IS NULL THEN 1 ELSE 0 END) AS unread_cnt, "
+                f"SUM(CASE WHEN {prefix}extracted_text IS NOT NULL THEN 1 ELSE 0 END) "
+                f"AS extracted_cnt, "
+                f"SUM(CASE WHEN {prefix}extracted_text IS NULL THEN 1 ELSE 0 END) "
+                f"AS unextracted_cnt, "
+                f"SUM(CASE WHEN {prefix}compressed_text IS NOT NULL THEN 1 ELSE 0 END) "
+                f"AS compressed_cnt, "
+                f"SUM(CASE WHEN {prefix}compressed_text IS NULL THEN 1 ELSE 0 END) "
+                f"AS uncompressed_cnt "
+                f"FROM{join_sql}{where} GROUP BY {prefix}feed_id",
                 params,
             ).fetchall()
             return {
@@ -583,72 +728,119 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_articles_by_feed failed: {exc}") from exc
 
-    def count_unread_articles(self) -> int:
+    def count_unread_articles(self, *, user_id: int | None = None) -> int:
         """Return total unread articles across all feeds."""
         try:
-            row = self._conn.execute(
-                "SELECT COALESCE(SUM(unread_count), 0) AS cnt FROM feeds"
-            ).fetchone()
+            if user_id is None:
+                row = self._conn.execute(
+                    "SELECT COALESCE(SUM(unread_count), 0) AS cnt FROM feeds"
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM articles a "
+                    "LEFT JOIN user_article_states uas "
+                    "  ON uas.article_id = a.id AND uas.user_id = ? "
+                    "WHERE uas.read_at IS NULL AND COALESCE(a.ignore_reason, '') != 'blocked'",
+                    (user_id,),
+                ).fetchone()
             return int(row["cnt"] or 0) if row is not None else 0
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_unread_articles failed: {exc}") from exc
 
-    def count_saved_articles(self) -> int:
+    def count_saved_articles(self, *, user_id: int | None = None) -> int:
         """Return total saved articles (excluding blocked)."""
         try:
-            row = self._conn.execute(
-                "SELECT COUNT(*) AS cnt FROM articles "
-                "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked'"
-            ).fetchone()
+            if user_id is None:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM articles "
+                    "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked'"
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM articles a "
+                    "INNER JOIN user_article_states uas "
+                    "  ON uas.article_id = a.id AND uas.user_id = ? "
+                    "WHERE uas.saved_at IS NOT NULL AND COALESCE(a.ignore_reason, '') != 'blocked'",
+                    (user_id,),
+                ).fetchone()
             return int(row["cnt"] or 0) if row is not None else 0
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_saved_articles failed: {exc}") from exc
 
-    def count_saved_articles_by_feed(self) -> dict[int, int]:
+    def count_saved_articles_by_feed(self, *, user_id: int | None = None) -> dict[int, int]:
         """Return {feed_id: saved_count} for feeds with at least one saved article."""
         try:
-            rows = self._conn.execute(
-                "SELECT feed_id, COUNT(*) AS cnt FROM articles "
-                "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked' "
-                "GROUP BY feed_id"
-            ).fetchall()
+            if user_id is None:
+                rows = self._conn.execute(
+                    "SELECT feed_id, COUNT(*) AS cnt FROM articles "
+                    "WHERE saved_at IS NOT NULL AND COALESCE(ignore_reason, '') != 'blocked' "
+                    "GROUP BY feed_id"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT a.feed_id AS feed_id, COUNT(*) AS cnt FROM articles a "
+                    "INNER JOIN user_article_states uas "
+                    "  ON uas.article_id = a.id AND uas.user_id = ? "
+                    "WHERE uas.saved_at IS NOT NULL AND COALESCE(a.ignore_reason, '') != 'blocked' "
+                    "GROUP BY a.feed_id",
+                    (user_id,),
+                ).fetchall()
             return {int(r["feed_id"]): int(r["cnt"]) for r in rows}
         except sqlite3.Error as exc:
             raise RepositoryError(f"count_saved_articles_by_feed failed: {exc}") from exc
 
-    def set_article_saved(self, article_id: int, saved_at: datetime | None) -> Article | None:
+    def set_article_saved(
+        self, article_id: int, saved_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None:
         """Set or clear an article's saved_at timestamp."""
         try:
-            cur = self._conn.execute(
-                "UPDATE articles SET saved_at = ? WHERE id = ?",
-                (saved_at.isoformat() if saved_at is not None else None, article_id),
-            )
-            if cur.rowcount == 0:
+            val = saved_at.isoformat() if saved_at is not None else None
+            if user_id is None:
+                cur = self._conn.execute(
+                    "UPDATE articles SET saved_at = ? WHERE id = ?",
+                    (val, article_id),
+                )
+                if cur.rowcount == 0:
+                    return None
+                return self.get_article(article_id)
+            if self.get_article(article_id, user_id=user_id) is None:
                 return None
-            row = self._conn.execute(
-                "SELECT * FROM articles WHERE id = ?", (article_id,)
-            ).fetchone()
-            return _row_to_article(row) if row is not None else None
+            self._conn.execute(
+                "INSERT INTO user_article_states (user_id, article_id, saved_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, article_id) DO UPDATE SET saved_at = excluded.saved_at",
+                (user_id, article_id, val),
+            )
+            return self.get_article(article_id, user_id=user_id)
         except sqlite3.Error as exc:
             raise RepositoryError(f"set_article_saved failed: {exc}") from exc
 
-    def set_article_read(self, article_id: int, read_at: datetime | None) -> Article | None:
+    def set_article_read(
+        self, article_id: int, read_at: datetime | None, *, user_id: int | None = None
+    ) -> Article | None:
         """Set or clear an article's read_at timestamp and refresh its feed stats."""
         try:
-            cur = self._conn.execute(
-                "UPDATE articles SET read_at = ? WHERE id = ?",
-                (read_at.isoformat() if read_at is not None else None, article_id),
+            val = read_at.isoformat() if read_at is not None else None
+            if user_id is None:
+                cur = self._conn.execute(
+                    "UPDATE articles SET read_at = ? WHERE id = ?",
+                    (val, article_id),
+                )
+                if cur.rowcount == 0:
+                    return None
+                art = self.get_article(article_id)
+                if art is not None:
+                    self._refresh_feed_stats({art.feed_id})
+                return art
+            if self.get_article(article_id, user_id=user_id) is None:
+                return None
+            self._conn.execute(
+                "INSERT INTO user_article_states (user_id, article_id, read_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, article_id) DO UPDATE SET read_at = excluded.read_at",
+                (user_id, article_id, val),
             )
-            if cur.rowcount == 0:
-                return None
-            row = self._conn.execute(
-                "SELECT * FROM articles WHERE id = ?", (article_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            art = _row_to_article(row)
-            self._refresh_feed_stats({art.feed_id})
-            return art
+            return self.get_article(article_id, user_id=user_id)
         except sqlite3.Error as exc:
             raise RepositoryError(f"set_article_read failed: {exc}") from exc
 
@@ -660,40 +852,69 @@ class SqliteRepository:
         feed_ids: list[int] | None = None,
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
+        user_id: int | None = None,
     ) -> int:
         """Mark unread articles as read within optional feed and time range."""
         try:
             if feed_ids is not None and not feed_ids:
                 return 0
-            clauses = ["read_at IS NULL", "COALESCE(ignore_reason, '') != 'blocked'"]
-            params: list[object] = [read_at.isoformat()]
+            if user_id is None:
+                clauses = ["read_at IS NULL", "COALESCE(ignore_reason, '') != 'blocked'"]
+                params: list[object] = [read_at.isoformat()]
+                if feed_id is not None:
+                    clauses.append("feed_id = ?")
+                    params.append(feed_id)
+                elif feed_ids is not None:
+                    placeholders = ",".join("?" for _ in feed_ids)
+                    clauses.append(f"feed_id IN ({placeholders})")
+                    params.extend(feed_ids)
+                if from_ts is not None:
+                    clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                    params.append(from_ts.isoformat())
+                if to_ts is not None:
+                    clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                    params.append(to_ts.isoformat())
+                where = " AND ".join(clauses)
+                cur = self._conn.execute(
+                    f"UPDATE articles SET read_at = ? WHERE {where}",  # noqa: S608
+                    params,
+                )
+                updated = int(cur.rowcount)
+                if updated > 0:
+                    if feed_id is not None:
+                        self._refresh_feed_stats({feed_id})
+                    elif feed_ids is not None:
+                        self._refresh_feed_stats(set(feed_ids))
+                    else:
+                        self._refresh_feed_stats(None)
+                return updated
+
+            clauses = ["COALESCE(a.ignore_reason, '') != 'blocked'", "uas.read_at IS NULL"]
+            params = [user_id, read_at.isoformat(), user_id]
             if feed_id is not None:
-                clauses.append("feed_id = ?")
+                clauses.append("a.feed_id = ?")
                 params.append(feed_id)
             elif feed_ids is not None:
                 placeholders = ",".join("?" for _ in feed_ids)
-                clauses.append(f"feed_id IN ({placeholders})")
+                clauses.append(f"a.feed_id IN ({placeholders})")
                 params.extend(feed_ids)
             if from_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) >= ?")
+                clauses.append("COALESCE(a.published_at, a.discovered_at) >= ?")
                 params.append(from_ts.isoformat())
             if to_ts is not None:
-                clauses.append("COALESCE(published_at, discovered_at) <= ?")
+                clauses.append("COALESCE(a.published_at, a.discovered_at) <= ?")
                 params.append(to_ts.isoformat())
             where = " AND ".join(clauses)
             cur = self._conn.execute(
-                f"UPDATE articles SET read_at = ? WHERE {where}",  # noqa: S608
+                f"INSERT INTO user_article_states (user_id, article_id, read_at) "  # noqa: S608
+                f"SELECT ?, a.id, ? FROM articles a "
+                f"LEFT JOIN user_article_states uas "
+                f"  ON uas.article_id = a.id AND uas.user_id = ? "
+                f"WHERE {where} "
+                f"ON CONFLICT(user_id, article_id) DO UPDATE SET read_at = excluded.read_at",
                 params,
             )
-            updated = int(cur.rowcount)
-            if updated > 0:
-                if feed_id is not None:
-                    self._refresh_feed_stats({feed_id})
-                elif feed_ids is not None:
-                    self._refresh_feed_stats(set(feed_ids))
-                else:
-                    self._refresh_feed_stats(None)
-            return updated
+            return int(cur.rowcount)
         except sqlite3.Error as exc:
             raise RepositoryError(f"mark_articles_read failed: {exc}") from exc
 
@@ -1220,21 +1441,27 @@ class SqliteRepository:
     def prune_article_text(self, older_than: datetime) -> int:
         """Null out article.extracted_text and delete old image blobs while keeping rows."""
         try:
+            saved_clause = (
+                "saved_at IS NULL AND NOT EXISTS ("
+                "SELECT 1 FROM user_article_states uas "
+                "WHERE uas.article_id = articles.id AND uas.saved_at IS NOT NULL"
+                ")"
+            )
             self._conn.execute(
-                "DELETE FROM article_images "
+                "DELETE FROM article_images "  # noqa: S608
                 "WHERE article_id IN ("
-                "SELECT id FROM articles WHERE discovered_at < ? AND saved_at IS NULL"
+                f"SELECT id FROM articles WHERE discovered_at < ? AND {saved_clause}"
                 ")",
                 (older_than.isoformat(),),
             )
             self._conn.execute(
-                "UPDATE articles SET has_image = 0 "
-                "WHERE discovered_at < ? AND has_image = 1 AND saved_at IS NULL",
+                f"UPDATE articles SET has_image = 0 "  # noqa: S608
+                f"WHERE discovered_at < ? AND has_image = 1 AND {saved_clause}",
                 (older_than.isoformat(),),
             )
             cur = self._conn.execute(
-                "UPDATE articles SET extracted_text = NULL "
-                "WHERE discovered_at < ? AND extracted_text IS NOT NULL AND saved_at IS NULL",
+                f"UPDATE articles SET extracted_text = NULL "  # noqa: S608
+                f"WHERE discovered_at < ? AND extracted_text IS NOT NULL AND {saved_clause}",
                 (older_than.isoformat(),),
             )
             pruned = int(cur.rowcount)
@@ -1249,7 +1476,10 @@ class SqliteRepository:
         try:
             cur = self._conn.execute(
                 "DELETE FROM articles WHERE discovered_at < ? AND issue_id IS NULL "
-                "AND saved_at IS NULL",
+                "AND saved_at IS NULL AND NOT EXISTS ("
+                "SELECT 1 FROM user_article_states uas "
+                "WHERE uas.article_id = articles.id AND uas.saved_at IS NOT NULL"
+                ")",
                 (older_than.isoformat(),),
             )
             deleted = int(cur.rowcount)
@@ -1446,3 +1676,536 @@ class SqliteRepository:
             return len(old_ids)
         except sqlite3.Error as exc:
             raise RepositoryError(f"prune_old_issues failed: {exc}") from exc
+
+    # --- Auth & Multi-User State ---
+
+    def get_auth_user_by_email(self, email: str) -> AuthUser | None:
+        """Return an auth user by normalized email, or None."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_users WHERE email = ?",
+                (email.strip().lower(),),
+            ).fetchone()
+            return _row_to_auth_user(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_auth_user_by_email failed: {exc}") from exc
+
+    def get_auth_user_by_id(self, user_id: int) -> AuthUser | None:
+        """Return an auth user by id, or None."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            return _row_to_auth_user(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_auth_user_by_id failed: {exc}") from exc
+
+    def get_primary_auth_user(self) -> AuthUser | None:
+        """Return the first created auth user (bootstrap admin), or None."""
+        try:
+            row = self._conn.execute("SELECT * FROM auth_users ORDER BY id ASC LIMIT 1").fetchone()
+            return _row_to_auth_user(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_primary_auth_user failed: {exc}") from exc
+
+    def list_auth_users(self) -> list[AuthUser]:
+        """Return all auth users ordered by id."""
+        try:
+            rows = self._conn.execute("SELECT * FROM auth_users ORDER BY id ASC").fetchall()
+            return [_row_to_auth_user(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_auth_users failed: {exc}") from exc
+
+    def create_auth_user(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        role: UserRole,
+        created_at: datetime,
+        display_name: str = "",
+        must_change_password: bool = False,
+    ) -> AuthUser:
+        """Insert a new auth user."""
+        try:
+            now_iso = created_at.isoformat()
+            cur = self._conn.execute(
+                """
+                INSERT INTO auth_users (
+                    email, display_name, role, is_active, password_hash,
+                    must_change_password, created_at, updated_at
+                )
+                VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+                """,
+                (
+                    email.strip().lower(),
+                    display_name.strip(),
+                    role,
+                    password_hash,
+                    int(must_change_password),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            user_id = int(cur.lastrowid or 0)
+            user = self.get_auth_user_by_id(user_id)
+            if user is None:
+                raise RepositoryError("create_auth_user failed to read back row")
+            return user
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_auth_user failed: {exc}") from exc
+
+    def update_auth_user_credentials(
+        self,
+        user_id: int,
+        *,
+        email: str | None = None,
+        display_name: str | None = None,
+        password_hash: str | None = None,
+        must_change_password: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update user email, display_name, password_hash, or must_change_password."""
+        try:
+            updates: list[str] = ["updated_at = ?"]
+            params: list[object] = [updated_at.isoformat()]
+            if email is not None:
+                updates.append("email = ?")
+                params.append(email.strip().lower())
+            if display_name is not None:
+                updates.append("display_name = ?")
+                params.append(display_name.strip())
+            if password_hash is not None:
+                updates.append("password_hash = ?")
+                params.append(password_hash)
+            if must_change_password is not None:
+                updates.append("must_change_password = ?")
+                params.append(int(must_change_password))
+            params.append(user_id)
+            self._conn.execute(
+                f"UPDATE auth_users SET {', '.join(updates)} WHERE id = ?",  # noqa: S608
+                params,
+            )
+            user = self.get_auth_user_by_id(user_id)
+            if user is None:
+                raise RepositoryError(f"Auth user {user_id} not found")
+            return user
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_auth_user_credentials failed: {exc}") from exc
+
+    def update_auth_user_admin_fields(
+        self,
+        user_id: int,
+        *,
+        role: UserRole | None = None,
+        is_active: bool | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update role or is_active flag on an auth user."""
+        try:
+            updates: list[str] = ["updated_at = ?"]
+            params: list[object] = [updated_at.isoformat()]
+            if role is not None:
+                updates.append("role = ?")
+                params.append(role)
+            if is_active is not None:
+                updates.append("is_active = ?")
+                params.append(int(is_active))
+            params.append(user_id)
+            self._conn.execute(
+                f"UPDATE auth_users SET {', '.join(updates)} WHERE id = ?",  # noqa: S608
+                params,
+            )
+            user = self.get_auth_user_by_id(user_id)
+            if user is None:
+                raise RepositoryError(f"Auth user {user_id} not found")
+            return user
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_auth_user_admin_fields failed: {exc}") from exc
+
+    def update_auth_user_totp(
+        self,
+        user_id: int,
+        *,
+        totp_secret_enc: str | None,
+        totp_enabled: bool,
+        last_totp_step: int | None = None,
+        updated_at: datetime,
+    ) -> AuthUser:
+        """Update encrypted TOTP secret, enabled flag, and last used step."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_users SET totp_secret_enc = ?, totp_enabled = ?, "
+                "last_totp_step = ?, updated_at = ? WHERE id = ?",
+                (
+                    totp_secret_enc,
+                    int(totp_enabled),
+                    last_totp_step,
+                    updated_at.isoformat(),
+                    user_id,
+                ),
+            )
+            user = self.get_auth_user_by_id(user_id)
+            if user is None:
+                raise RepositoryError(f"Auth user {user_id} not found")
+            return user
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_auth_user_totp failed: {exc}") from exc
+
+    def record_auth_failure(
+        self,
+        user_id: int,
+        *,
+        failed_attempts: int,
+        locked_until: datetime | None,
+        updated_at: datetime,
+    ) -> None:
+        """Record a failed login/TOTP attempt and optional lockout timestamp."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_users SET failed_attempts = ?, locked_until = ?, updated_at = ? "
+                "WHERE id = ?",
+                (
+                    failed_attempts,
+                    locked_until.isoformat() if locked_until is not None else None,
+                    updated_at.isoformat(),
+                    user_id,
+                ),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"record_auth_failure failed: {exc}") from exc
+
+    def reset_auth_failures(self, user_id: int, updated_at: datetime) -> None:
+        """Clear failed_attempts and locked_until after successful auth."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_users SET failed_attempts = 0, locked_until = NULL, updated_at = ? "
+                "WHERE id = ?",
+                (updated_at.isoformat(), user_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"reset_auth_failures failed: {exc}") from exc
+
+    def record_totp_step(self, user_id: int, step: int, updated_at: datetime) -> None:
+        """Persist the latest accepted TOTP time step for replay protection."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_users SET last_totp_step = ?, updated_at = ? WHERE id = ?",
+                (step, updated_at.isoformat(), user_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"record_totp_step failed: {exc}") from exc
+
+    def create_session(
+        self,
+        *,
+        user_id: int,
+        token_hash: str,
+        remember_me: bool,
+        user_agent: str,
+        ip_address: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthSession:
+        """Create a new persistent or browser-session row."""
+        try:
+            now_iso = created_at.isoformat()
+            cur = self._conn.execute(
+                """
+                INSERT INTO auth_sessions (
+                    user_id, token_hash, remember_me, user_agent, ip_address,
+                    created_at, last_seen_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    token_hash,
+                    int(remember_me),
+                    user_agent[:256],
+                    ip_address[:64],
+                    now_iso,
+                    now_iso,
+                    expires_at.isoformat(),
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM auth_sessions WHERE id = ?", (int(cur.lastrowid or 0),)
+            ).fetchone()
+            if row is None:
+                raise RepositoryError("create_session failed to read back row")
+            return _row_to_auth_session(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_session failed: {exc}") from exc
+
+    def get_session_by_token_hash(self, token_hash: str) -> AuthSession | None:
+        """Look up a session by its SHA-256 token hash."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_sessions WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            return _row_to_auth_session(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_session_by_token_hash failed: {exc}") from exc
+
+    def touch_session(
+        self, session_id: int, *, last_seen_at: datetime, expires_at: datetime
+    ) -> None:
+        """Update last_seen_at and sliding expires_at on an active session."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?",
+                (last_seen_at.isoformat(), expires_at.isoformat(), session_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"touch_session failed: {exc}") from exc
+
+    def list_sessions(self, user_id: int) -> list[AuthSession]:
+        """List active sessions for a user, newest seen first."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM auth_sessions WHERE user_id = ? ORDER BY last_seen_at DESC",
+                (user_id,),
+            ).fetchall()
+            return [_row_to_auth_session(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_sessions failed: {exc}") from exc
+
+    def delete_session(self, session_id: int, user_id: int) -> bool:
+        """Delete a single session owned by user_id."""
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM auth_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            )
+            return int(cur.rowcount) > 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_session failed: {exc}") from exc
+
+    def delete_session_by_token_hash(self, token_hash: str) -> None:
+        """Delete a session matching token_hash (logout)."""
+        try:
+            self._conn.execute(
+                "DELETE FROM auth_sessions WHERE token_hash = ?",
+                (token_hash,),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_session_by_token_hash failed: {exc}") from exc
+
+    def delete_other_sessions(self, user_id: int, keep_session_id: int) -> int:
+        """Revoke all sessions for user_id except keep_session_id."""
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM auth_sessions WHERE user_id = ? AND id != ?",
+                (user_id, keep_session_id),
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_other_sessions failed: {exc}") from exc
+
+    def delete_all_sessions(self, user_id: int | None = None) -> int:
+        """Revoke all sessions for user_id, or for every user if user_id is None."""
+        try:
+            if user_id is None:
+                cur = self._conn.execute("DELETE FROM auth_sessions")
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM auth_sessions WHERE user_id = ?",
+                    (user_id,),
+                )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_all_sessions failed: {exc}") from exc
+
+    def prune_expired_auth_records(self, now: datetime) -> int:
+        """Remove expired sessions and MFA challenges."""
+        try:
+            now_iso = now.isoformat()
+            c1 = self._conn.execute(
+                "DELETE FROM auth_sessions WHERE expires_at <= ?", (now_iso,)
+            ).rowcount
+            c2 = self._conn.execute(
+                "DELETE FROM auth_mfa_challenges WHERE expires_at <= ?", (now_iso,)
+            ).rowcount
+            return int(c1) + int(c2)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"prune_expired_auth_records failed: {exc}") from exc
+
+    def create_mfa_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthMfaChallenge:
+        """Store a short-lived MFA challenge between password and TOTP steps."""
+        try:
+            self._conn.execute(
+                "INSERT INTO auth_mfa_challenges (token_hash, user_id, remember_me, expires_at) "
+                "VALUES (?, ?, ?, ?)",
+                (token_hash, user_id, int(remember_me), expires_at.isoformat()),
+            )
+            return AuthMfaChallenge(
+                token_hash=token_hash,
+                user_id=user_id,
+                remember_me=remember_me,
+                expires_at=expires_at,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_mfa_challenge failed: {exc}") from exc
+
+    def consume_mfa_challenge(self, token_hash: str, now: datetime) -> AuthMfaChallenge | None:
+        """Look up a non-expired MFA challenge (caller deletes on success)."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_mfa_challenges WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            challenge = _row_to_auth_mfa_challenge(row)
+            if challenge.expires_at <= now:
+                self._conn.execute(
+                    "DELETE FROM auth_mfa_challenges WHERE token_hash = ?", (token_hash,)
+                )
+                return None
+            return challenge
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"consume_mfa_challenge failed: {exc}") from exc
+
+    def delete_mfa_challenge(self, token_hash: str) -> None:
+        """Delete an MFA challenge once redeemed."""
+        try:
+            self._conn.execute(
+                "DELETE FROM auth_mfa_challenges WHERE token_hash = ?", (token_hash,)
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_mfa_challenge failed: {exc}") from exc
+
+    def replace_recovery_codes(self, user_id: int, code_hashes: list[str]) -> None:
+        """Replace all recovery codes for a user."""
+        try:
+            self._conn.execute("DELETE FROM auth_recovery_codes WHERE user_id = ?", (user_id,))
+            for h in code_hashes:
+                self._conn.execute(
+                    "INSERT INTO auth_recovery_codes (user_id, code_hash) VALUES (?, ?)",
+                    (user_id, h),
+                )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"replace_recovery_codes failed: {exc}") from exc
+
+    def list_unused_recovery_codes(self, user_id: int) -> list[AuthRecoveryCode]:
+        """Return unused recovery codes for a user."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM auth_recovery_codes WHERE user_id = ? AND used_at IS NULL",
+                (user_id,),
+            ).fetchall()
+            return [_row_to_auth_recovery_code(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_unused_recovery_codes failed: {exc}") from exc
+
+    def mark_recovery_code_used(self, code_id: int, used_at: datetime) -> None:
+        """Mark a one-time recovery code as consumed."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_recovery_codes SET used_at = ? WHERE id = ?",
+                (used_at.isoformat(), code_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"mark_recovery_code_used failed: {exc}") from exc
+
+    def create_invite(
+        self,
+        *,
+        token_hash: str,
+        email: str,
+        role: UserRole,
+        created_by_user_id: int | None,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> AuthInvite:
+        """Create a single-use, time-limited user invite."""
+        try:
+            cur = self._conn.execute(
+                """
+                INSERT INTO auth_invites (
+                    token_hash, email, role, created_by_user_id, created_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token_hash,
+                    email.strip().lower(),
+                    role,
+                    created_by_user_id,
+                    created_at.isoformat(),
+                    expires_at.isoformat(),
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM auth_invites WHERE id = ?", (int(cur.lastrowid or 0),)
+            ).fetchone()
+            if row is None:
+                raise RepositoryError("create_invite failed to read back row")
+            return _row_to_auth_invite(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_invite failed: {exc}") from exc
+
+    def get_invite_by_token_hash(self, token_hash: str) -> AuthInvite | None:
+        """Return an invite by token hash, or None."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_invites WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            return _row_to_auth_invite(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_invite_by_token_hash failed: {exc}") from exc
+
+    def list_pending_invites(self, now: datetime) -> list[AuthInvite]:
+        """List unused, non-expired invites."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM auth_invites WHERE used_at IS NULL AND expires_at > ? "
+                "ORDER BY created_at DESC",
+                (now.isoformat(),),
+            ).fetchall()
+            return [_row_to_auth_invite(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_pending_invites failed: {exc}") from exc
+
+    def mark_invite_used(self, invite_id: int, used_at: datetime) -> None:
+        """Mark an invite as redeemed."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_invites SET used_at = ? WHERE id = ?",
+                (used_at.isoformat(), invite_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"mark_invite_used failed: {exc}") from exc
+
+    def delete_invite(self, invite_id: int) -> bool:
+        """Revoke/delete a pending invite."""
+        try:
+            cur = self._conn.execute("DELETE FROM auth_invites WHERE id = ?", (invite_id,))
+            return int(cur.rowcount) > 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_invite failed: {exc}") from exc
+
+    def migrate_legacy_article_states_to_user(self, user_id: int) -> int:
+        """Copy pre-multi-user articles.read_at/saved_at into user_article_states once."""
+        try:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO user_article_states "
+                "(user_id, article_id, read_at, saved_at) "
+                "SELECT ?, id, read_at, saved_at FROM articles "
+                "WHERE read_at IS NOT NULL OR saved_at IS NOT NULL",
+                (user_id,),
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"migrate_legacy_article_states_to_user failed: {exc}") from exc

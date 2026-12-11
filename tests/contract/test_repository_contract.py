@@ -840,6 +840,199 @@ class RepositoryContract:
         assert repo.mark_articles_read(now, feed_ids=[]) == 0
         assert [a.id for a in repo.list_articles_in_range(only_unread=True)] == [a3.id]
 
+    def test_auth_users_sessions_invites_and_per_user_article_states(
+        self, repo: Repository
+    ) -> None:
+        now = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+        with repo.transaction():
+            u1 = repo.create_auth_user(
+                email="admin@example.com",
+                password_hash="hash1",  # noqa: S106
+                role="admin",
+                created_at=now,
+                display_name="Admin",
+                must_change_password=True,
+            )
+            u2 = repo.create_auth_user(
+                email="user@example.com",
+                password_hash="hash2",  # noqa: S106
+                role="user",
+                created_at=now,
+            )
+        assert repo.get_primary_auth_user() is not None
+        assert repo.get_auth_user_by_email("ADMIN@EXAMPLE.COM") is not None
+        assert len(repo.list_auth_users()) == 2
+
+        with repo.transaction():
+            repo.update_auth_user_credentials(
+                u1.id,
+                email="boss@example.com",
+                must_change_password=False,
+                updated_at=now,
+            )
+            repo.update_auth_user_admin_fields(u2.id, role="admin", is_active=False, updated_at=now)
+            repo.update_auth_user_totp(
+                u1.id,
+                totp_secret_enc="enc",  # noqa: S106
+                totp_enabled=True,
+                last_totp_step=10,
+                updated_at=now,
+            )
+            repo.record_totp_step(u1.id, 11, now)
+            repo.record_auth_failure(
+                u1.id, failed_attempts=5, locked_until=now + timedelta(minutes=1), updated_at=now
+            )
+            repo.reset_auth_failures(u1.id, now)
+
+            s1 = repo.create_session(
+                user_id=u1.id,
+                token_hash="tok1",  # noqa: S106
+                remember_me=True,
+                user_agent="ua",
+                ip_address="127.0.0.1",
+                created_at=now,
+                expires_at=now + timedelta(days=30),
+            )
+            s2 = repo.create_session(
+                user_id=u1.id,
+                token_hash="tok2",  # noqa: S106
+                remember_me=True,
+                user_agent="ua2",
+                ip_address="127.0.0.2",
+                created_at=now,
+                expires_at=now + timedelta(days=30),
+            )
+            repo.touch_session(
+                s1.id, last_seen_at=now + timedelta(hours=2), expires_at=now + timedelta(days=31)
+            )
+            assert repo.get_session_by_token_hash("tok1") is not None
+            assert len(repo.list_sessions(u1.id)) == 2
+            assert repo.delete_session(s2.id, u1.id) is True
+            assert repo.delete_other_sessions(u1.id, s1.id) == 0
+            repo.delete_session_by_token_hash("tok1")
+            assert repo.delete_all_sessions(u1.id) == 0
+
+            repo.create_mfa_challenge(
+                token_hash="mfa1",  # noqa: S106
+                user_id=u1.id,
+                remember_me=True,
+                expires_at=now + timedelta(minutes=5),
+            )
+            assert repo.consume_mfa_challenge("mfa1", now) is not None
+            repo.delete_mfa_challenge("mfa1")
+            assert repo.consume_mfa_challenge("mfa1", now) is None
+            repo.create_mfa_challenge(
+                token_hash="mfa_exp",  # noqa: S106
+                user_id=u1.id,
+                remember_me=False,
+                expires_at=now - timedelta(minutes=1),
+            )
+            assert repo.consume_mfa_challenge("mfa_exp", now) is None
+            assert repo.delete_session(999999, u1.id) is False
+            assert repo.delete_invite(999999) is False
+            assert repo.get_article(999999, user_id=u1.id) is None
+            assert repo.set_article_read(999999, now, user_id=u1.id) is None
+            assert repo.set_article_saved(999999, now, user_id=u1.id) is None
+
+            repo.replace_recovery_codes(u1.id, ["h1", "h2"])
+            unused = repo.list_unused_recovery_codes(u1.id)
+            assert len(unused) == 2
+            repo.mark_recovery_code_used(unused[0].id, now)
+            assert len(repo.list_unused_recovery_codes(u1.id)) == 1
+
+            inv = repo.create_invite(
+                token_hash="inv1",  # noqa: S106
+                email="new@example.com",
+                role="user",
+                created_by_user_id=u1.id,
+                created_at=now,
+                expires_at=now + timedelta(hours=24),
+            )
+            assert repo.get_invite_by_token_hash("inv1") is not None
+            assert len(repo.list_pending_invites(now)) == 1
+            repo.mark_invite_used(inv.id, now)
+            assert repo.list_pending_invites(now) == []
+            assert repo.delete_invite(inv.id) is True
+
+            repo.prune_expired_auth_records(now + timedelta(days=60))
+
+        feed = repo.upsert_feed("https://example.com/u.xml", "U", "Tech")
+        with repo.transaction():
+            art = repo.insert_articles(
+                [
+                    NewArticle(
+                        feed_id=feed.id,
+                        guid="ua1",
+                        canonical_url="https://example.com/ua1",
+                        url_hash="uah1",
+                        title="Per-user story",
+                        summary="s",
+                        published_at=now,
+                        discovered_at=now,
+                        status="delivered",
+                    )
+                ]
+            )[0]
+            repo.set_article_read(art.id, now, user_id=u1.id)
+            repo.set_article_saved(art.id, now, user_id=u1.id)
+        assert repo.count_unread_articles(user_id=u1.id) == 0
+        assert repo.count_unread_articles(user_id=u2.id) == 1
+        assert repo.count_saved_articles(user_id=u1.id) == 1
+        assert repo.count_saved_articles(user_id=u2.id) == 0
+        assert repo.count_saved_articles_by_feed(user_id=u1.id) == {feed.id: 1}
+        assert repo.get_article(art.id, user_id=u1.id) is not None
+        assert len(repo.list_articles_in_range(user_id=u1.id, only_saved=True)) == 1
+        assert len(repo.list_articles_in_range(user_id=u2.id, only_unread=True)) == 1
+        assert (
+            len(
+                repo.list_articles_in_range(
+                    user_id=u1.id,
+                    from_ts=now - timedelta(hours=1),
+                    to_ts=now + timedelta(hours=1),
+                    feed_id=feed.id,
+                    only_unextracted=True,
+                    only_uncompressed=True,
+                    read_since=now - timedelta(hours=1),
+                    include_ignored=False,
+                    sort_order="newest",
+                )
+            )
+            == 1
+        )
+        assert (
+            len(
+                repo.list_articles_in_range(
+                    user_id=u2.id,
+                    feed_ids=[feed.id],
+                )
+            )
+            == 1
+        )
+        assert repo.count_articles_by_feed(user_id=u1.id, only_unread=True) == {}
+        assert (
+            repo.count_articles_by_feed(
+                user_id=u2.id,
+                from_ts=now - timedelta(hours=1),
+                to_ts=now + timedelta(hours=1),
+                read_since=now - timedelta(hours=1),
+                include_ignored=False,
+            )[feed.id].unread
+            == 1
+        )
+        assert (
+            repo.mark_articles_read(
+                now,
+                feed_id=feed.id,
+                from_ts=now - timedelta(hours=1),
+                to_ts=now + timedelta(hours=1),
+                user_id=u2.id,
+            )
+            == 1
+        )
+        assert repo.set_article_read(art.id, None, user_id=u2.id) is not None
+        assert repo.set_article_saved(art.id, None, user_id=u1.id) is not None
+        assert repo.count_unread_articles(user_id=u2.id) == 1
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

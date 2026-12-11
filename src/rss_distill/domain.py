@@ -547,5 +547,72 @@ class SettingSection(DomainModel):
     id: str
     title: str
     nav_label: str
-    kind: Literal["fields", "feeds", "backups"] = "fields"
+    kind: Literal["fields", "feeds", "backups", "security", "users"] = "fields"
     fields: list[SettingField] = Field(default_factory=list)
+
+
+UserRole = Literal["admin", "user"]
+
+
+class AuthUser(DomainModel):
+    """Authenticated user account stored in SQLite."""
+
+    id: int
+    email: str
+    display_name: str = ""
+    role: UserRole = "user"
+    is_active: bool = True
+    password_hash: str
+    totp_secret_enc: str | None = None
+    totp_enabled: bool = False
+    last_totp_step: int | None = None
+    must_change_password: bool = False
+    failed_attempts: int = 0
+    locked_until: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AuthSession(DomainModel):
+    """Opaque persistent session stored hashed in SQLite."""
+
+    id: int
+    user_id: int
+    token_hash: str
+    remember_me: bool = True
+    user_agent: str = ""
+    ip_address: str = ""
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+
+
+class AuthMfaChallenge(DomainModel):
+    """Short-lived single-use challenge between password and TOTP verification."""
+
+    token_hash: str
+    user_id: int
+    remember_me: bool = True
+    expires_at: datetime
+
+
+class AuthRecoveryCode(DomainModel):
+    """Hashed one-time TOTP recovery code."""
+
+    id: int
+    user_id: int
+    code_hash: str
+    used_at: datetime | None = None
+
+
+class AuthInvite(DomainModel):
+    """Single-use, time-limited user invitation."""
+
+    id: int
+    token_hash: str
+    email: str
+    role: UserRole = "user"
+    created_by_user_id: int | None = None
+    created_at: datetime
+    expires_at: datetime
+    used_at: datetime | None = None

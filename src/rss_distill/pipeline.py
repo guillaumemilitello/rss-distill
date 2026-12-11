@@ -1528,15 +1528,16 @@ def save_article_for_later(
     repo: Repository,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
+    user_id: int | None = None,
 ) -> tuple[Article | None, str | None]:
     """Mark an article saved, then extract, cache image, and compress it."""
     with _get_article_lock(article_id):
-        art = repo.get_article(article_id)
+        art = repo.get_article(article_id, user_id=user_id)
         if art is None:
             return None, None
         if art.saved_at is None:
             with repo.transaction():
-                saved = repo.set_article_saved(article_id, clock.now())
+                saved = repo.set_article_saved(article_id, clock.now(), user_id=user_id)
             if saved is not None:
                 art = saved
         try:
@@ -1550,7 +1551,7 @@ def save_article_for_later(
                 provider_resolver=provider_resolver,
                 image_processor=image_processor,
             )
-            return updated, None
+            return repo.get_article(article_id, user_id=user_id) or updated, None
         except PortError as exc:
             logger.warning(
                 "stage=save_article article_id=%d error=%s action=kept_saved",

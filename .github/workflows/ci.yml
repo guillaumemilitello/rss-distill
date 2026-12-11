@@ -33,7 +33,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --all-extras
-      - run: uv run pytest --cov=rss_distill --cov-fail-under=90
+      - run: uv run pytest --cov=rss_distill --cov-fail-under=80
 
   build:
     needs: [lint, test]

@@ -4,7 +4,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from rss_distill.config import AppConfig, ensure_config_file, load_config, save_config
-from rss_distill.settings_schema import apply_form_updates, get_config_value, get_section
+from rss_distill.settings_schema import (
+    apply_articles_settings_updates,
+    apply_form_updates,
+    get_config_value,
+    get_section,
+)
 
 
 def test_apply_form_updates_for_system_and_reader_sections() -> None:
@@ -29,20 +34,39 @@ def test_apply_form_updates_for_system_and_reader_sections() -> None:
     reader_updated = apply_form_updates(
         cfg,
         {
-            "show_article_preview": "on",
-            "auto_mark_read_mode": "timer",
-            "auto_mark_read_delay_seconds": "5",
-            "mobile_after_mark_read": "next_article",
+            "title": "Custom Reader",
+            "output_language": "fr",
+            "refresh_interval_minutes": "15",
+            "on_demand_processing": "on",
         },
         section_id="reader",
     )
-    assert reader_updated.reader.show_article_preview is True
-    assert reader_updated.reader.auto_mark_read_mode == "timer"
-    assert reader_updated.reader.auto_mark_read_delay_seconds == 5
-    assert reader_updated.reader.mobile_after_mark_read == "next_article"
+    assert reader_updated.reader.title == "Custom Reader"
+    assert reader_updated.reader.output_language == "fr"
+    assert reader_updated.reader.refresh_interval_minutes == 15
+    assert reader_updated.reader.on_demand_processing is True
 
     reader_unchecked = apply_form_updates(reader_updated, {}, section_id="reader")
-    assert reader_unchecked.reader.show_article_preview is False
+    assert reader_unchecked.reader.on_demand_processing is False
+
+    articles_updated = apply_articles_settings_updates(
+        cfg,
+        {
+            "show_article_preview": True,
+            "auto_mark_read_mode": "timer",
+            "auto_mark_read_delay_seconds": 5,
+            "mobile_after_mark_read": "next_article",
+        },
+    )
+    assert articles_updated.reader.show_article_preview is True
+    assert articles_updated.reader.auto_mark_read_mode == "timer"
+    assert articles_updated.reader.auto_mark_read_delay_seconds == 5
+    assert articles_updated.reader.mobile_after_mark_read == "next_article"
+
+    articles_disabled = apply_articles_settings_updates(
+        articles_updated, {"show_article_preview": False}
+    )
+    assert articles_disabled.reader.show_article_preview is False
 
 
 def test_ensure_config_file_and_backup_rotation(tmp_path: Path) -> None:

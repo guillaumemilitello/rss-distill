@@ -118,44 +118,6 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 kind="checkbox",
             ),
             SettingField(
-                name="show_article_preview",
-                config_path="reader.show_article_preview",
-                label="Show 2-line article preview text in article list",
-                kind="checkbox",
-            ),
-            SettingField(
-                name="auto_mark_read_mode",
-                config_path="reader.auto_mark_read_mode",
-                label="Auto-mark article as read when opened",
-                kind="select",
-                options=["tldr_and_timer", "tldr_ready", "timer", "off"],
-                option_labels={
-                    "tldr_and_timer": "After TL;DR loads + delay",
-                    "tldr_ready": "Immediately when TL;DR is ready",
-                    "timer": "After delay (timer only)",
-                    "off": "Off (manual only)",
-                },
-            ),
-            SettingField(
-                name="auto_mark_read_delay_seconds",
-                config_path="reader.auto_mark_read_delay_seconds",
-                label="Auto-mark read delay (seconds)",
-                kind="number",
-                min_value=0,
-                max_value=120,
-            ),
-            SettingField(
-                name="mobile_after_mark_read",
-                config_path="reader.mobile_after_mark_read",
-                label="Mobile: after marking an article read",
-                kind="select",
-                options=["back_to_list", "next_article"],
-                option_labels={
-                    "back_to_list": "Go back to article list",
-                    "next_article": "Open next article",
-                },
-            ),
-            SettingField(
                 name="max_age_hours",
                 config_path="reader.max_age_hours",
                 label="Default max article age (hours)",
@@ -338,4 +300,23 @@ def apply_form_updates(
                 _set_nested(dump, field.config_path, val)
                 for sync_path in field.sync_paths:
                     _set_nested(dump, sync_path, val)
+    return AppConfig.model_validate(dump)
+
+
+def apply_articles_settings_updates(
+    config: AppConfig,
+    values: Mapping[str, Any],
+) -> AppConfig:
+    """Apply reader articles UI settings updates to AppConfig and validate."""
+    dump = config.model_dump()
+    reader_dump = dict(dump["reader"])
+    for key in (
+        "show_article_preview",
+        "auto_mark_read_mode",
+        "auto_mark_read_delay_seconds",
+        "mobile_after_mark_read",
+    ):
+        if key in values:
+            reader_dump[key] = values[key]
+    dump["reader"] = reader_dump
     return AppConfig.model_validate(dump)

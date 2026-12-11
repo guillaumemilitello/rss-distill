@@ -592,33 +592,38 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "badge-read-state" not in articles_html
         assert "if (showSourcePill && item.feed_name && !isRead)" in articles_html
 
+        # Reader articles settings live in the articles list settings menu
+        assert articles_soup.find(id="reader-settings-toggle-btn") is not None
+        settings_panel = articles_soup.find(id="reader-settings-panel")
+        assert settings_panel is not None
+        assert settings_panel.find("select", attrs={"name": "auto_mark_read_mode"}) is not None
+        assert (
+            settings_panel.find("input", attrs={"name": "auto_mark_read_delay_seconds"}) is not None
+        )
+        assert settings_panel.find("select", attrs={"name": "mobile_after_mark_read"}) is not None
+        assert settings_panel.find("input", attrs={"name": "show_article_preview"}) is not None
+        assert "After TL;DR loads + delay" in settings_panel.text
+        assert "Go back to article list" in settings_panel.text
+
         # Enabling show_article_preview=True yields preview text on BOTH unread and read articles
         enable_resp = client.post(
-            "/settings/update",
-            data={
-                "section": "reader",
-                "title": container.config.reader.title,
-                "output_language": container.config.reader.output_language,
-                "refresh_interval_minutes": str(container.config.reader.refresh_interval_minutes),
-                "on_demand_processing": "on",
-                "show_article_preview": "on",
+            "/api/reader/settings",
+            json={
+                "show_article_preview": True,
                 "auto_mark_read_mode": container.config.reader.auto_mark_read_mode,
-                "auto_mark_read_delay_seconds": str(
+                "auto_mark_read_delay_seconds": (
                     container.config.reader.auto_mark_read_delay_seconds
                 ),
                 "mobile_after_mark_read": container.config.reader.mobile_after_mark_read,
-                "max_age_hours": str(container.config.reader.max_age_hours),
-                "max_issues_retained": str(container.config.reader.max_issues_retained),
-                "bootstrap_items_per_feed": str(container.config.reader.bootstrap_items_per_feed),
-                "max_articles_per_batch": str(container.config.reader.max_articles_per_batch),
-                "title_similarity_threshold": str(
-                    container.config.dedupe.title_similarity_threshold
-                ),
-                "recent_window_hours": str(container.config.dedupe.recent_window_hours),
             },
-            follow_redirects=False,
         )
-        assert enable_resp.status_code == 303
+        assert enable_resp.status_code == 200
+        assert enable_resp.json()["show_article_preview"] is True
+        bad_resp = client.post(
+            "/api/reader/settings",
+            json={"auto_mark_read_mode": "invalid"},
+        )
+        assert bad_resp.status_code == 400
         preview_list = client.get("/api/articles", params={"only_unread": "false"}).json()[
             "articles"
         ]
@@ -641,19 +646,13 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         reader_settings_soup = BeautifulSoup(
             client.get("/settings", params={"section": "reader"}).text, "html.parser"
         )
-        assert (
-            reader_settings_soup.find("select", attrs={"name": "auto_mark_read_mode"}) is not None
-        )
+        assert reader_settings_soup.find("select", attrs={"name": "auto_mark_read_mode"}) is None
         assert (
             reader_settings_soup.find("input", attrs={"name": "auto_mark_read_delay_seconds"})
-            is not None
+            is None
         )
-        assert (
-            reader_settings_soup.find("select", attrs={"name": "mobile_after_mark_read"})
-            is not None
-        )
-        assert "After TL;DR loads + delay" in reader_settings_soup.text
-        assert "Go back to article list" in reader_settings_soup.text
+        assert reader_settings_soup.find("select", attrs={"name": "mobile_after_mark_read"}) is None
+        assert reader_settings_soup.find("input", attrs={"name": "show_article_preview"}) is None
 
         diag_soup = BeautifulSoup(client.get("/diagnostics").text, "html.parser")
         assert diag_soup.find("table", class_="data-table") is not None

@@ -204,6 +204,20 @@
           </button>
 
           <button type="button"
+                  id="reader-settings-toggle-btn"
+                  class="icon-pill-btn"
+                  aria-expanded="false"
+                  aria-controls="reader-settings-panel"
+                  title="Reader settings"
+                  aria-label="Reader settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span class="btn-label">Settings</span>
+          </button>
+
+          <button type="button"
                   id="view-refresh-btn"
                   class="icon-pill-btn feed-refresh-btn"
                   title="Refresh feeds"
@@ -299,6 +313,53 @@
           <span><span class="feed-next-run" id="view-feed-next-run" data-iso="" data-interval="0">manual</span></span>
           <span class="feed-error-detail" id="view-feed-error-detail" style="display:none;"></span>
         </div>
+      </section>
+
+      <div id="reader-settings-backdrop" class="filters-backdrop"></div>
+      <section class="filters-panel" id="reader-settings-panel" hidden>
+        <div class="filters-sheet-head">
+          <span class="filters-sheet-title">Reader Settings</span>
+          <button type="button" id="reader-settings-close-btn" class="filters-close-btn" aria-label="Close reader settings">✕</button>
+        </div>
+        {% if config_read_only %}
+          <p class="meta" style="margin:0 0 0.75rem; color:var(--err-fg);">Config file is mounted read-only; settings cannot be saved.</p>
+        {% endif %}
+        <form id="reader-settings-form" method="post" action="/api/reader/settings">
+          <div class="form-grid" style="margin-bottom:0.75rem;">
+            <div class="field" style="margin-bottom:0;">
+              <label>Auto-mark article as read when opened
+                <select name="auto_mark_read_mode" id="reader-setting-auto-mark-mode">
+                  <option value="tldr_and_timer" {% if auto_mark_read_mode == "tldr_and_timer" %}selected{% endif %}>After TL;DR loads + delay</option>
+                  <option value="tldr_ready" {% if auto_mark_read_mode == "tldr_ready" %}selected{% endif %}>Immediately when TL;DR is ready</option>
+                  <option value="timer" {% if auto_mark_read_mode == "timer" %}selected{% endif %}>After delay (timer only)</option>
+                  <option value="off" {% if auto_mark_read_mode == "off" %}selected{% endif %}>Off (manual only)</option>
+                </select>
+              </label>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label>Auto-mark read delay (seconds)
+                <input type="number" name="auto_mark_read_delay_seconds" id="reader-setting-auto-mark-delay" min="0" max="120" value="{{ auto_mark_read_delay_seconds }}" required>
+              </label>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label>Mobile: after marking an article read
+                <select name="mobile_after_mark_read" id="reader-setting-mobile-after-read">
+                  <option value="back_to_list" {% if mobile_after_mark_read == "back_to_list" %}selected{% endif %}>Go back to article list</option>
+                  <option value="next_article" {% if mobile_after_mark_read == "next_article" %}selected{% endif %}>Open next article</option>
+                </select>
+              </label>
+            </div>
+            <div style="display:flex; align-items:center;">
+              <label class="checkbox-row" style="margin:0;">
+                <input type="checkbox" name="show_article_preview" id="reader-setting-show-preview" value="1" {% if show_article_preview %}checked{% endif %}>
+                <span>Show 2-line article preview text in article list</span>
+              </label>
+            </div>
+          </div>
+          <div class="inline-actions" style="margin-top:0;">
+            <button type="submit" class="btn-primary" id="reader-settings-save-btn" {% if config_read_only %}disabled{% endif %}>Save</button>
+          </div>
+        </form>
       </section>
 
       <div id="articles-list" class="articles-list-scroll" aria-live="polite">

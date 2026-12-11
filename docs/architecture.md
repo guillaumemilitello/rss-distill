@@ -432,7 +432,7 @@ erDiagram
 
 - **Navigation & Shell**: Responsive top navigation (`Articles` + unread badge, `Settings`, `Diagnostics`, plus Light/Dark theme toggle) on tablet/desktop and fixed bottom navigation (`Articles`, `Saved`, `Settings`, `Diagnostics`) on mobile. Run status, planned next run, failing feed errors, and refresh controls live per-feed on `/articles`, while LLM provider/model details live inside each article's **Details** tab.
 - **Constraints**: zero JS frameworks (minimal dependency-free vanilla JS only for `/articles` lazy loading & reader shell), embedded CSS via Jinja partials, Light/Dark themes, `66ch` editorial prose. Autoescape on; lazy-loaded DOM uses safe `textContent`. LLM/feed text is never marked `|safe`.
-- **Security**: binds `127.0.0.1`. A non-loopback bind requires `RSS_DISTILL_TOKEN`.
+- **Security**: authentication is always enforced using SQLite-backed `admin`/`user` accounts, Argon2id password hashes, optional RFC 6238 TOTP 2FA (AES-256-GCM encrypted at rest via `RSS_DISTILL_MASTER_KEY`), one-time 24h invite links, and 30-day sliding `HttpOnly` session cookies (`Secure` + HSTS when served over HTTPS or trusted `X-Forwarded-Proto`). Admin-only routes (`/diagnostics`, global `/settings`, `/settings/users`) enforce `role == "admin"` (`403` otherwise); reading/read-later state is isolated per user via `user_article_states`.
 - **Scheduler**: the `Scheduler` port is started in the FastAPI lifespan. On startup, a run happens if the last successful run is older than the interval. Runs execute in a thread behind a lock. A stale `running` row is marked `failed` on startup. uvicorn runs with 1 worker.
 
 ---

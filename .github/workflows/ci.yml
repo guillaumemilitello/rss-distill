@@ -57,7 +57,7 @@ jobs:
         run: |
           docker run -d --name rss-distill-smoke \
             -p 127.0.0.1:8080:8080 \
-            -e RSS_DISTILL_TOKEN=ci-smoke-token \
+            -e RSS_DISTILL_MASTER_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
             -e RSS_DISTILL__LLM__ENABLED=false \
             -e RSS_DISTILL_CONFIG=/app/config/config.example.yaml \
             rss-distill:ci

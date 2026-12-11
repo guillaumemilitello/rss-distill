@@ -291,7 +291,7 @@ flowchart TD
 ```mermaid
 erDiagram
     FEEDS ||--o{ ARTICLES : publishes
-    ARTICLES ||--o| ARTICLE_IMAGES : caches
+    ARTICLES ||--o{ ARTICLE_IMAGES : caches
     ISSUES ||--o{ STORIES : contains
     ISSUES ||--o{ ARTICLES : delivers
     STORIES ||--o{ ARTICLES : covers
@@ -348,8 +348,15 @@ erDiagram
         int story_id FK
     }
     ARTICLE_IMAGES {
-        int article_id PK
+        int id PK
+        int article_id FK
+        int position
         string source_url
+        string alt_text
+        int width
+        int height
+        string content_hash
+        string phash
         string content_type
         blob data
         int size_bytes
@@ -415,6 +422,7 @@ erDiagram
 | `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
 | `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
+| `/api/articles/{id}/images/{image_id}` | GET | Specific cached image bytes for multi-image article galleries. |
 | `/api/icons/{icon_key}` | GET | Cached feed/override/uploaded icon bytes (`64×64` WebP or original raster/ICO) stored in SQLite `cached_icons`. |
 | `/settings/groups/icon` | POST | Set, upload, or reset a category group icon override in `group_icons`. |
 | `/issues` | GET | Archive: date, story count, unread dot (`opened_at IS NULL`). |

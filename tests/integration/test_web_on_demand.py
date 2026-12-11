@@ -1,11 +1,13 @@
 """Integration tests for on-demand extract/compress endpoints and Reading view removal."""
 
+import io
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
+from PIL import Image
 from tests.fakes import FakeExtractor, FakeHttpClient, FakeLLMProvider, FixedClock
 
 from rss_distill.config import AppConfig, FeedConfig, LLMConfig, ReaderConfig, ServerConfig
@@ -19,7 +21,9 @@ pytestmark = pytest.mark.enable_socket
 def _make_client(
     tmp_path: Path,
 ) -> tuple[TestClient, AppContainer, int, FakeLLMProvider]:
-    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 90), color=(30, 90, 180)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
     http = FakeHttpClient(
         {
             "https://example.com/img.png": HttpResponse(
@@ -69,7 +73,7 @@ def _make_client(
             )
         ]
     )
-    app = create_app(container, enable_scheduler=False)
+    app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
     return TestClient(app), container, int(inserted[0].id), llm
 
 
@@ -375,7 +379,7 @@ def test_articles_sort_order_ui_and_api(tmp_path: Path) -> None:
                 ]
             )
 
-        app = create_app(container, enable_scheduler=False)
+        app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
         client = TestClient(app)
 
         default_page = client.get("/articles")
@@ -455,7 +459,9 @@ def test_sidebar_groups_feeds_and_saved_by_feed_navigation(tmp_path: Path) -> No
             )
             container.repository.set_article_saved(a_eng.id, now)
 
-        client = TestClient(create_app(container, enable_scheduler=False))
+        client = TestClient(
+            create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+        )
 
         page = client.get("/articles")
         assert page.status_code == 200

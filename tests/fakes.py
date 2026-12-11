@@ -15,6 +15,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleImageMeta,
     ArticleSortOrder,
     ArticlesView,
     CachedIcon,
@@ -201,7 +202,7 @@ class FakeRepository:
         }
         self._feeds: dict[int, Feed] = {}
         self._articles: dict[int, Article] = {}
-        self._images: dict[int, ArticleImage] = {}
+        self._images: dict[int, list[ArticleImage]] = {}
         self._cached_icons: dict[str, CachedIcon] = {}
         self._issues: dict[int, Issue] = {}
         self._issue_stories: dict[int, list[Story]] = {}
@@ -572,23 +573,96 @@ class FakeRepository:
         source_url: str,
         content_type: str,
         data: bytes,
-    ) -> None:
+        position: int = 0,
+        alt_text: str = "",
+        width: int | None = None,
+        height: int | None = None,
+        content_hash: str = "",
+        phash: str = "",
+    ) -> int:
         """Persist binary image data for an article and mark has_image=True."""
-        self._images[article_id] = ArticleImage(
-            article_id=article_id,
-            source_url=source_url,
-            content_type=content_type,
-            data=data,
-            size_bytes=len(data),
-        )
+        imgs = self._images.setdefault(article_id, [])
+        for idx, existing in enumerate(imgs):
+            if existing.source_url == source_url:
+                updated_img = ArticleImage(
+                    id=existing.id,
+                    article_id=article_id,
+                    position=position,
+                    source_url=source_url,
+                    alt_text=alt_text,
+                    width=width,
+                    height=height,
+                    content_type=content_type,
+                    data=data,
+                    size_bytes=len(data),
+                    content_hash=content_hash,
+                    phash=phash,
+                )
+                imgs[idx] = updated_img
+                image_id = existing.id
+                break
+        else:
+            image_id = self._alloc_id()
+            imgs.append(
+                ArticleImage(
+                    id=image_id,
+                    article_id=article_id,
+                    position=position,
+                    source_url=source_url,
+                    alt_text=alt_text,
+                    width=width,
+                    height=height,
+                    content_type=content_type,
+                    data=data,
+                    size_bytes=len(data),
+                    content_hash=content_hash,
+                    phash=phash,
+                )
+            )
         art = self._articles[article_id]
+        next_url = source_url if position == 0 or art.image_url is None else art.image_url
         self._articles[article_id] = art.model_copy(
-            update={"image_url": source_url, "has_image": True}
+            update={"image_url": next_url, "has_image": True}
         )
+        return image_id
 
     def get_article_image(self, article_id: int) -> ArticleImage | None:
-        """Return persisted binary image for an article, or None."""
-        return self._images.get(article_id)
+        """Return persisted lead binary image for an article, or None."""
+        imgs = self._images.get(article_id, [])
+        if not imgs:
+            return None
+        return min(imgs, key=lambda img: (img.position, img.id))
+
+    def get_article_image_by_id(self, article_id: int, image_id: int) -> ArticleImage | None:
+        """Return a specific persisted binary image for an article, or None."""
+        for img in self._images.get(article_id, []):
+            if img.id == image_id:
+                return img
+        return None
+
+    def list_article_images_meta(self, article_id: int) -> list[ArticleImageMeta]:
+        """Return ordered image metadata (without binary blobs) for an article."""
+        imgs = sorted(self._images.get(article_id, []), key=lambda img: (img.position, img.id))
+        return [
+            ArticleImageMeta(
+                id=img.id,
+                article_id=img.article_id,
+                position=img.position,
+                source_url=img.source_url,
+                alt_text=img.alt_text,
+                width=img.width,
+                height=img.height,
+                content_type=img.content_type,
+                size_bytes=img.size_bytes,
+                content_hash=img.content_hash,
+                phash=img.phash,
+            )
+            for img in imgs
+        ]
+
+    def count_article_images_bulk(self, article_ids: list[int]) -> dict[int, int]:
+        """Return image counts keyed by article_id for the given article IDs."""
+        return {aid: len(imgs) for aid in article_ids if (imgs := self._images.get(aid))}
 
     def update_feed_icon(
         self,

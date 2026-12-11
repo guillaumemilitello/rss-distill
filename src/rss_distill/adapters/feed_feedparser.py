@@ -1,14 +1,15 @@
 """FeedparserParser adapter implementing the FeedParser port."""
 
-import re
 import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import feedparser
+from bs4 import BeautifulSoup
 
-from rss_distill.domain import FeedEntry, ParsedFeed
+from rss_distill.core.images import dedupe_image_candidates
+from rss_distill.domain import FeedEntry, ImageCandidate, ParsedFeed
 from rss_distill.ports import FeedParseError
 
 
@@ -16,9 +17,6 @@ def _parse_struct_time(st: Any) -> datetime | None:
     if isinstance(st, time.struct_time):
         return datetime(st[0], st[1], st[2], st[3], st[4], st[5], tzinfo=UTC)
     return None
-
-
-_IMG_SRC_RE = re.compile(r'<img\b[^>]*?\bsrc=["\']([^"\']+)["\']', re.IGNORECASE)
 
 
 def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
@@ -34,12 +32,22 @@ def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
     return resolved
 
 
-def _extract_entry_image_url(
+def _is_tiny_img_attr(tag: Any, *, min_dim: int = 80) -> bool:
+    for attr in ("width", "height"):
+        raw = tag.get(attr)
+        if isinstance(raw, str) and raw.strip().isdigit() and int(raw.strip()) < min_dim:
+            return True
+    return False
+
+
+def _extract_entry_images(
     raw: Any,
     base_url: str,
     content: str,
     summary: str,
-) -> str | None:
+) -> list[ImageCandidate]:
+    candidates: list[ImageCandidate] = []
+
     for media in raw.get("media_content") or ():
         if not isinstance(media, dict):
             continue
@@ -48,13 +56,13 @@ def _extract_entry_image_url(
         if (medium == "image" or m_type.startswith("image/") or (not m_type and not medium)) and (
             url := _normalize_image_url(str(media.get("url") or ""), base_url)
         ):
-            return url
+            candidates.append(ImageCandidate(url=url))
 
     for thumb in raw.get("media_thumbnail") or ():
         if isinstance(thumb, dict) and (
             url := _normalize_image_url(str(thumb.get("url") or ""), base_url)
         ):
-            return url
+            candidates.append(ImageCandidate(url=url))
 
     for enc in raw.get("enclosures") or ():
         if (
@@ -64,7 +72,7 @@ def _extract_entry_image_url(
                 url := _normalize_image_url(str(enc.get("href") or enc.get("url") or ""), base_url)
             )
         ):
-            return url
+            candidates.append(ImageCandidate(url=url))
 
     for link in raw.get("links") or ():
         if (
@@ -72,15 +80,22 @@ def _extract_entry_image_url(
             and str(link.get("type") or "").lower().startswith("image/")
             and (url := _normalize_image_url(str(link.get("href") or ""), base_url))
         ):
-            return url
+            candidates.append(ImageCandidate(url=url))
 
     for html_blob in (content, summary):
-        if not html_blob:
+        if not html_blob or "<img" not in html_blob.lower():
             continue
-        for match in _IMG_SRC_RE.finditer(html_blob):
-            if url := _normalize_image_url(match.group(1), base_url):
-                return url
-    return None
+        soup = BeautifulSoup(html_blob, "html.parser")
+        for img in soup.find_all("img"):
+            if _is_tiny_img_attr(img):
+                continue
+            raw_src = img.get("src") or img.get("data-src") or img.get("data-lazy-src")
+            if isinstance(raw_src, str) and (url := _normalize_image_url(raw_src, base_url)):
+                alt = img.get("alt")
+                alt_text = alt.strip() if isinstance(alt, str) else ""
+                candidates.append(ImageCandidate(url=url, alt=alt_text))
+
+    return dedupe_image_candidates(candidates, max_count=20)
 
 
 def _extract_feed_icon_url(raw_feed: Any, base_url: str) -> str | None:
@@ -123,7 +138,8 @@ class FeedparserParser:
             published_at = _parse_struct_time(
                 raw.get("published_parsed") or raw.get("updated_parsed")
             )
-            image_url = _extract_entry_image_url(raw, base_url, content, summary)
+            image_urls = _extract_entry_images(raw, base_url, content, summary)
+            image_url = image_urls[0].url if image_urls else None
             entries.append(
                 FeedEntry(
                     guid=guid,
@@ -132,6 +148,7 @@ class FeedparserParser:
                     summary=summary,
                     content=content,
                     image_url=image_url,
+                    image_urls=image_urls,
                     published_at=published_at,
                 )
             )

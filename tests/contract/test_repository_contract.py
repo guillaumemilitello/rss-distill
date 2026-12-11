@@ -173,6 +173,75 @@ class RepositoryContract:
         assert after_prune is not None
         assert after_prune.has_image is False
 
+    def test_multi_images_per_article_ordering_and_bulk_counts(self, repo: Repository) -> None:
+        t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
+        [art1, art2] = repo.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-m1",
+                    canonical_url="https://example.com/m1",
+                    url_hash="hash-m1",
+                    title="Multi 1",
+                    discovered_at=t0,
+                ),
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="g-m2",
+                    canonical_url="https://example.com/m2",
+                    url_hash="hash-m2",
+                    title="Multi 2",
+                    discovered_at=t0,
+                ),
+            ]
+        )
+        b1 = b"\x89PNG\r\n\x1a\n" + b"\x01" * 16
+        b2 = b"\x89PNG\r\n\x1a\n" + b"\x02" * 16
+        id2 = repo.save_article_image(
+            art1.id,
+            source_url="https://example.com/second.png",
+            content_type="image/png",
+            data=b2,
+            position=1,
+            alt_text="Second",
+            width=400,
+            height=300,
+            content_hash="h2",
+            phash="0000000000000002",
+        )
+        id1 = repo.save_article_image(
+            art1.id,
+            source_url="https://example.com/first.png",
+            content_type="image/png",
+            data=b1,
+            position=0,
+            alt_text="First",
+            width=800,
+            height=600,
+            content_hash="h1",
+            phash="0000000000000001",
+        )
+        lead = repo.get_article_image(art1.id)
+        assert lead is not None
+        assert lead.id == id1
+        assert lead.source_url == "https://example.com/first.png"
+
+        by_id = repo.get_article_image_by_id(art1.id, id2)
+        assert by_id is not None
+        assert by_id.data == b2
+        assert repo.get_article_image_by_id(art2.id, id2) is None
+
+        metas = repo.list_article_images_meta(art1.id)
+        assert [m.id for m in metas] == [id1, id2]
+        assert [m.alt_text for m in metas] == ["First", "Second"]
+        assert metas[0].width == 800
+        assert metas[0].height == 600
+
+        counts = repo.count_article_images_bulk([art1.id, art2.id])
+        assert counts.get(art1.id) == 2
+        assert counts.get(art2.id, 0) == 0
+
     def test_cached_icons_and_feed_icon_lifecycle(self, repo: Repository) -> None:
         t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
         t1 = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)

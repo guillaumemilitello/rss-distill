@@ -15,6 +15,7 @@ from rss_distill.domain import (
     Article,
     ArticleCounts,
     ArticleImage,
+    ArticleImageMeta,
     ArticleSortOrder,
     ArticleStatus,
     CachedIcon,
@@ -743,43 +744,151 @@ class SqliteRepository:
         source_url: str,
         content_type: str,
         data: bytes,
-    ) -> None:
+        position: int = 0,
+        alt_text: str = "",
+        width: int | None = None,
+        height: int | None = None,
+        content_hash: str = "",
+        phash: str = "",
+    ) -> int:
         """Persist binary image data for an article and mark has_image=1."""
         try:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """
-                INSERT OR REPLACE INTO article_images (
-                    article_id, source_url, content_type, data, size_bytes
-                ) VALUES (?, ?, ?, ?, ?)
+                INSERT INTO article_images (
+                    article_id, position, source_url, alt_text, width, height,
+                    content_hash, phash, content_type, data, size_bytes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(article_id, source_url) DO UPDATE SET
+                    position = excluded.position,
+                    alt_text = excluded.alt_text,
+                    width = excluded.width,
+                    height = excluded.height,
+                    content_hash = excluded.content_hash,
+                    phash = excluded.phash,
+                    content_type = excluded.content_type,
+                    data = excluded.data,
+                    size_bytes = excluded.size_bytes
+                RETURNING id
                 """,
-                (article_id, source_url, content_type, sqlite3.Binary(data), len(data)),
+                (
+                    article_id,
+                    position,
+                    source_url,
+                    alt_text,
+                    width,
+                    height,
+                    content_hash,
+                    phash,
+                    content_type,
+                    sqlite3.Binary(data),
+                    len(data),
+                ),
             )
-            self._conn.execute(
-                "UPDATE articles SET image_url = ?, has_image = 1 WHERE id = ?",
-                (source_url, article_id),
-            )
+            row = cur.fetchone()
+            image_id = int(row["id"]) if row is not None else 0
+            if position == 0:
+                self._conn.execute(
+                    "UPDATE articles SET image_url = ?, has_image = 1 WHERE id = ?",
+                    (source_url, article_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE articles SET image_url = COALESCE(image_url, ?), has_image = 1 "
+                    "WHERE id = ?",
+                    (source_url, article_id),
+                )
+            return image_id
         except sqlite3.Error as exc:
             raise RepositoryError(f"save_article_image failed: {exc}") from exc
 
+    @staticmethod
+    def _row_to_article_image(row: sqlite3.Row) -> ArticleImage:
+        return ArticleImage(
+            id=int(row["id"]),
+            article_id=int(row["article_id"]),
+            position=int(row["position"]),
+            source_url=str(row["source_url"]),
+            alt_text=str(row["alt_text"]),
+            width=int(row["width"]) if row["width"] is not None else None,
+            height=int(row["height"]) if row["height"] is not None else None,
+            content_type=str(row["content_type"]),
+            data=bytes(row["data"]),
+            size_bytes=int(row["size_bytes"]),
+            content_hash=str(row["content_hash"]),
+            phash=str(row["phash"]),
+        )
+
     def get_article_image(self, article_id: int) -> ArticleImage | None:
-        """Return persisted binary image for an article, or None if absent."""
+        """Return persisted lead binary image for an article, or None if absent."""
         try:
             row = self._conn.execute(
-                "SELECT article_id, source_url, content_type, data, size_bytes "
-                "FROM article_images WHERE article_id = ?",
+                "SELECT id, article_id, position, source_url, alt_text, width, height, "
+                "content_hash, phash, content_type, data, size_bytes "
+                "FROM article_images WHERE article_id = ? "
+                "ORDER BY position ASC, id ASC LIMIT 1",
                 (article_id,),
             ).fetchone()
-            if row is None:
-                return None
-            return ArticleImage(
-                article_id=int(row["article_id"]),
-                source_url=str(row["source_url"]),
-                content_type=str(row["content_type"]),
-                data=bytes(row["data"]),
-                size_bytes=int(row["size_bytes"]),
-            )
+            return self._row_to_article_image(row) if row is not None else None
         except sqlite3.Error as exc:
             raise RepositoryError(f"get_article_image failed: {exc}") from exc
+
+    def get_article_image_by_id(self, article_id: int, image_id: int) -> ArticleImage | None:
+        """Return a specific persisted binary image for an article, or None if absent."""
+        try:
+            row = self._conn.execute(
+                "SELECT id, article_id, position, source_url, alt_text, width, height, "
+                "content_hash, phash, content_type, data, size_bytes "
+                "FROM article_images WHERE article_id = ? AND id = ?",
+                (article_id, image_id),
+            ).fetchone()
+            return self._row_to_article_image(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_article_image_by_id failed: {exc}") from exc
+
+    def list_article_images_meta(self, article_id: int) -> list[ArticleImageMeta]:
+        """Return ordered image metadata (without binary blobs) for an article."""
+        try:
+            rows = self._conn.execute(
+                "SELECT id, article_id, position, source_url, alt_text, width, height, "
+                "content_hash, phash, content_type, size_bytes "
+                "FROM article_images WHERE article_id = ? "
+                "ORDER BY position ASC, id ASC",
+                (article_id,),
+            ).fetchall()
+            return [
+                ArticleImageMeta(
+                    id=int(r["id"]),
+                    article_id=int(r["article_id"]),
+                    position=int(r["position"]),
+                    source_url=str(r["source_url"]),
+                    alt_text=str(r["alt_text"]),
+                    width=int(r["width"]) if r["width"] is not None else None,
+                    height=int(r["height"]) if r["height"] is not None else None,
+                    content_type=str(r["content_type"]),
+                    size_bytes=int(r["size_bytes"]),
+                    content_hash=str(r["content_hash"]),
+                    phash=str(r["phash"]),
+                )
+                for r in rows
+            ]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_article_images_meta failed: {exc}") from exc
+
+    def count_article_images_bulk(self, article_ids: list[int]) -> dict[int, int]:
+        """Return image counts keyed by article_id for the given article IDs."""
+        if not article_ids:
+            return {}
+        try:
+            placeholders = ",".join("?" for _ in article_ids)
+            query = (
+                "SELECT article_id, COUNT(*) AS cnt FROM article_images "  # noqa: S608 - parameterized placeholders only
+                f"WHERE article_id IN ({placeholders}) GROUP BY article_id"
+            )
+            rows = self._conn.execute(query, tuple(article_ids)).fetchall()
+            return {int(r["article_id"]): int(r["cnt"]) for r in rows}
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_article_images_bulk failed: {exc}") from exc
 
     def update_feed_icon(
         self,

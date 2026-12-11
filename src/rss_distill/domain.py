@@ -36,6 +36,13 @@ class HttpResponse(DomainModel):
     final_url: str
 
 
+class ImageCandidate(DomainModel):
+    """Discovered image URL and optional alt text from a feed or HTML document."""
+
+    url: str
+    alt: str = ""
+
+
 class FeedEntry(DomainModel):
     """Parsed entry from an RSS or Atom feed."""
 
@@ -45,6 +52,7 @@ class FeedEntry(DomainModel):
     summary: str = ""
     content: str = ""
     image_url: str | None = None
+    image_urls: list[ImageCandidate] = Field(default_factory=list)
     published_at: datetime | None = None
 
 
@@ -63,6 +71,7 @@ class Extraction(DomainModel):
     text: str
     method: str
     image_url: str | None = None
+    image_urls: list[ImageCandidate] = Field(default_factory=list)
 
 
 class Feed(DomainModel):
@@ -144,14 +153,48 @@ class Article(DomainModel):
     story_id: int | None = None
 
 
+class ProcessedImage(DomainModel):
+    """Normalized image bytes with dimensions and deduplication hashes."""
+
+    content_type: str
+    data: bytes
+    width: int
+    height: int
+    content_hash: str
+    phash: str
+
+
+class ArticleImageMeta(DomainModel):
+    """Metadata for a persisted article image (without binary blob)."""
+
+    id: int
+    article_id: int
+    position: int = 0
+    source_url: str
+    alt_text: str = ""
+    width: int | None = None
+    height: int | None = None
+    content_type: str
+    size_bytes: int
+    content_hash: str = ""
+    phash: str = ""
+
+
 class ArticleImage(DomainModel):
     """Persisted binary image associated with an article."""
 
+    id: int = 0
     article_id: int
+    position: int = 0
     source_url: str
+    alt_text: str = ""
+    width: int | None = None
+    height: int | None = None
     content_type: str
     data: bytes
     size_bytes: int
+    content_hash: str = ""
+    phash: str = ""
 
 
 class CachedIcon(DomainModel):

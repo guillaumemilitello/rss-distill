@@ -22,7 +22,9 @@ Secrets live in `.env`. Everything else lives in `config/config.yaml`. Any YAML 
 ### 2.1 `.env`
 ```ini
 GEMINI_API_KEY=""                    # read by the gemini provider (api_key_env below)
-RSS_DISTILL_TOKEN=""                   # required if server.host is not loopback
+RSS_DISTILL_MASTER_KEY=""            # required: 32-byte base64url key (`rss-distill auth generate-key`)
+# RSS_DISTILL_ADMIN_EMAIL=""         # optional: bootstrap admin email on first start
+# RSS_DISTILL_ADMIN_PASSWORD=""      # optional: bootstrap admin password on first start
 ```
 
 ### 2.2 `config/config.yaml`
@@ -149,6 +151,7 @@ Validation (at startup, fails fast with a readable message):
 | `rss-distill status` | Last runs, feed health, article counts, tokens/cost today. |
 | `rss-distill preview --fixtures DIR [--provider fake\|gemini]` | Renders an Issue from fixture articles to an HTML file. Used for prompt/template work. |
 | `rss-distill prune [--days 30] [--delete-articles-days 90]` | Prunes old article text/images and optionally deletes unreferenced old article rows. |
+| `rss-distill auth <generate-key\|setup\|create-invite\|reset-password\|reset-totp\|revoke-sessions\|list-users>` | Manages master key, admin/user credentials, 2FA TOTP, one-time invite links, and active sessions. |
 
 ---
 

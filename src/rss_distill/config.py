@@ -35,6 +35,16 @@ class ServerConfig(ConfigModel):
     db_path: str = "data/rss_distill.db"
 
 
+class AuthConfig(ConfigModel):
+    """Authentication, session cookie, invite, and TOTP settings."""
+
+    session_days: int = Field(default=30, ge=1, le=365)
+    session_renewal_threshold_minutes: int = Field(default=60, ge=1, le=1440)
+    invite_ttl_hours: int = Field(default=24, ge=1, le=168)
+    trust_proxy_headers: bool = True
+    totp_issuer: str = "RSS Distill"
+
+
 class ReaderConfig(ConfigModel):
     """Reader and pipeline batching settings."""
 
@@ -358,6 +368,7 @@ class AppConfig(BaseSettings):
     )
 
     server: ServerConfig = Field(default_factory=ServerConfig)
+    auth: AuthConfig = Field(default_factory=AuthConfig)
     reader: ReaderConfig = Field(default_factory=ReaderConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)

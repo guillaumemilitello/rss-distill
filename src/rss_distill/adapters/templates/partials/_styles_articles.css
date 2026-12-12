@@ -77,6 +77,12 @@
     border-left: 1px solid var(--border);
     transition: background-color 0.15s ease;
   }
+  .sidebar-pane-resizer {
+    width: 8px;
+    flex-shrink: 0;
+    border-left: none;
+    border-right: 1px solid var(--border);
+  }
   .articles-pane-resizer::before {
     content: "";
     position: absolute;
@@ -864,6 +870,12 @@
 .reader-article {
   max-width: 66ch;
   margin: 0 auto;
+}
+@media (min-width: 1100px) {
+  .reader-article {
+    max-width: none;
+    width: 100%;
+  }
 }
 
 .reader-article-kicker {

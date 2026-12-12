@@ -2270,13 +2270,30 @@
     });
   }
 
-  // Desktop split-pane resizer
+  // Desktop real-time split-pane resizers (sidebar & articles list)
+  const SIDEBAR_WIDTH_STORAGE_KEY = "rss-distill-sidebar-width";
+  const DEFAULT_SIDEBAR_WIDTH_PX = 264;
+  const MIN_SIDEBAR_WIDTH_PX = 180;
   const LIST_WIDTH_STORAGE_KEY = "rss-distill-list-pane-width";
   const DEFAULT_LIST_WIDTH_PX = 410;
   const MIN_LIST_WIDTH_PX = 260;
   const MIN_READER_WIDTH_PX = 340;
   const RESIZER_WIDTH_PX = 8;
-  const resizerEl = document.getElementById("articles-pane-resizer");
+
+  const appShellEl = document.querySelector(".app-shell");
+  const sidebarEl = appShellEl ? appShellEl.querySelector(".sidebar") : null;
+  const sidebarResizerEl = document.getElementById("sidebar-pane-resizer");
+  const listPaneEl = appEl ? appEl.querySelector(".articles-list-pane") : null;
+  const listResizerEl = document.getElementById("articles-pane-resizer");
+
+  function clampSidebarWidth(px) {
+    const shellWidth = (appShellEl && appShellEl.clientWidth) || window.innerWidth;
+    const maxAllowed = Math.max(
+      MIN_SIDEBAR_WIDTH_PX,
+      shellWidth - MIN_LIST_WIDTH_PX - MIN_READER_WIDTH_PX - RESIZER_WIDTH_PX * 2,
+    );
+    return Math.min(maxAllowed, Math.max(MIN_SIDEBAR_WIDTH_PX, Math.round(px)));
+  }
 
   function clampListPaneWidth(px) {
     if (!appEl) return DEFAULT_LIST_WIDTH_PX;
@@ -2288,48 +2305,68 @@
     return Math.min(maxAllowed, Math.max(MIN_LIST_WIDTH_PX, Math.round(px)));
   }
 
-  function applyListPaneWidth(px, persist) {
-    if (!appEl) return;
-    const clamped = clampListPaneWidth(px);
-    appEl.style.setProperty("--articles-list-w", `${clamped}px`);
-    if (persist) {
-      try {
-        localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(clamped));
-      } catch (_e) {}
+  function reclampCssVarWidth(targetEl, cssVar, clampFn) {
+    if (!targetEl || isMobileReaderLayout()) return;
+    const curVar = targetEl.style.getPropertyValue(cssVar);
+    if (curVar) {
+      const parsed = Number.parseFloat(curVar);
+      if (Number.isFinite(parsed)) {
+        targetEl.style.setProperty(cssVar, `${clampFn(parsed)}px`);
+      }
     }
   }
 
-  function resetListPaneWidth() {
-    if (!appEl) return;
-    appEl.style.removeProperty("--articles-list-w");
-    try {
-      localStorage.removeItem(LIST_WIDTH_STORAGE_KEY);
-    } catch (_e) {}
-  }
+  function initColumnResizer({
+    resizerEl,
+    paneEl,
+    targetEl,
+    cssVar,
+    storageKey,
+    defaultWidth,
+    clampFn,
+    onAfterApply,
+  }) {
+    if (!resizerEl || !paneEl || !targetEl) return;
 
-  function initListPaneWidth() {
-    if (!appEl || isMobileReaderLayout()) return;
-    try {
-      const saved = localStorage.getItem(LIST_WIDTH_STORAGE_KEY);
-      if (saved !== null) {
-        const parsed = Number(saved);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          applyListPaneWidth(parsed, false);
-        }
+    function applyWidth(px, persist) {
+      const clamped = clampFn(px);
+      targetEl.style.setProperty(cssVar, `${clamped}px`);
+      if (onAfterApply) onAfterApply();
+      if (persist) {
+        try {
+          localStorage.setItem(storageKey, String(clamped));
+        } catch (_e) {}
       }
-    } catch (_e) {}
-  }
+    }
 
-  if (resizerEl && appEl) {
+    function resetWidth() {
+      targetEl.style.removeProperty(cssVar);
+      if (onAfterApply) onAfterApply();
+      try {
+        localStorage.removeItem(storageKey);
+      } catch (_e) {}
+    }
+
+    if (!isMobileReaderLayout()) {
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved !== null) {
+          const parsed = Number(saved);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            applyWidth(parsed, false);
+          }
+        }
+      } catch (_e) {}
+    }
+
     let dragging = false;
     let dragStartX = 0;
-    let dragStartWidth = DEFAULT_LIST_WIDTH_PX;
+    let dragStartWidth = defaultWidth;
 
     resizerEl.addEventListener("pointerdown", (e) => {
       if (isMobileReaderLayout() || e.button !== 0) return;
       e.preventDefault();
-      const listPane = appEl.querySelector(".articles-list-pane");
-      dragStartWidth = listPane ? listPane.getBoundingClientRect().width : DEFAULT_LIST_WIDTH_PX;
+      dragStartWidth = paneEl.getBoundingClientRect().width || defaultWidth;
       dragStartX = e.clientX;
       dragging = true;
       document.body.classList.add("is-resizing-panes");
@@ -2340,68 +2377,80 @@
 
     resizerEl.addEventListener("pointermove", (e) => {
       if (!dragging) return;
-      applyListPaneWidth(dragStartWidth + (e.clientX - dragStartX), false);
+      applyWidth(dragStartWidth + (e.clientX - dragStartX), false);
     });
 
     function stopResizeDrag(e) {
       if (!dragging) return;
       dragging = false;
       document.body.classList.remove("is-resizing-panes");
-      if (e && resizerEl.releasePointerCapture && resizerEl.hasPointerCapture && resizerEl.hasPointerCapture(e.pointerId)) {
+      if (
+        e &&
+        resizerEl.releasePointerCapture &&
+        resizerEl.hasPointerCapture &&
+        resizerEl.hasPointerCapture(e.pointerId)
+      ) {
         resizerEl.releasePointerCapture(e.pointerId);
       }
-      const listPane = appEl.querySelector(".articles-list-pane");
-      if (listPane) {
-        applyListPaneWidth(listPane.getBoundingClientRect().width, true);
-      }
+      applyWidth(paneEl.getBoundingClientRect().width, true);
     }
 
     resizerEl.addEventListener("pointerup", stopResizeDrag);
     resizerEl.addEventListener("pointercancel", stopResizeDrag);
-    resizerEl.addEventListener("dblclick", resetListPaneWidth);
+    resizerEl.addEventListener("dblclick", resetWidth);
     resizerEl.addEventListener("keydown", (e) => {
       if (isMobileReaderLayout()) return;
       const step = e.shiftKey ? 64 : 24;
-      const listPane = appEl.querySelector(".articles-list-pane");
-      const curWidth = listPane ? listPane.getBoundingClientRect().width : DEFAULT_LIST_WIDTH_PX;
+      const curWidth = paneEl.getBoundingClientRect().width || defaultWidth;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        applyListPaneWidth(curWidth - step, true);
+        applyWidth(curWidth - step, true);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        applyListPaneWidth(curWidth + step, true);
+        applyWidth(curWidth + step, true);
       } else if (e.key === "Enter") {
         e.preventDefault();
-        resetListPaneWidth();
+        resetWidth();
       }
     });
   }
 
-  window.addEventListener("resize", () => {
-    if (!appEl || isMobileReaderLayout()) return;
-    const curVar = appEl.style.getPropertyValue("--articles-list-w");
-    if (curVar) {
-      const parsed = Number.parseFloat(curVar);
-      if (Number.isFinite(parsed)) applyListPaneWidth(parsed, false);
-    }
+  function reclampAllColumns() {
+    reclampCssVarWidth(appShellEl, "--sidebar-w", clampSidebarWidth);
+    reclampCssVarWidth(appEl, "--articles-list-w", clampListPaneWidth);
+  }
+
+  initColumnResizer({
+    resizerEl: sidebarResizerEl,
+    paneEl: sidebarEl,
+    targetEl: appShellEl,
+    cssVar: "--sidebar-w",
+    storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
+    defaultWidth: DEFAULT_SIDEBAR_WIDTH_PX,
+    clampFn: clampSidebarWidth,
+    onAfterApply: () => reclampCssVarWidth(appEl, "--articles-list-w", clampListPaneWidth),
   });
+
+  initColumnResizer({
+    resizerEl: listResizerEl,
+    paneEl: listPaneEl,
+    targetEl: appEl,
+    cssVar: "--articles-list-w",
+    storageKey: LIST_WIDTH_STORAGE_KEY,
+    defaultWidth: DEFAULT_LIST_WIDTH_PX,
+    clampFn: clampListPaneWidth,
+  });
+
+  window.addEventListener("resize", reclampAllColumns);
 
   const drawerCheckbox = document.getElementById("drawer-toggle");
   if (drawerCheckbox) {
     drawerCheckbox.addEventListener("change", () => {
-      window.setTimeout(() => {
-        if (!appEl || isMobileReaderLayout()) return;
-        const curVar = appEl.style.getPropertyValue("--articles-list-w");
-        if (curVar) {
-          const parsed = Number.parseFloat(curVar);
-          if (Number.isFinite(parsed)) applyListPaneWidth(parsed, false);
-        }
-      }, 220);
+      window.setTimeout(reclampAllColumns, 220);
     });
   }
 
   // Initial render & load
-  initListPaneWidth();
   syncSidebarActiveClass();
   syncSidebarCounts();
   syncMobileBottomNav(null);

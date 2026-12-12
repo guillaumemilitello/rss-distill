@@ -589,6 +589,7 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert body_tag is not None
         assert "page-articles" in (body_tag.get("class") or [])
         assert articles_soup.find(id="articles-pane-resizer") is not None
+        assert articles_soup.find(id="sidebar-pane-resizer") is not None
         app_div = articles_soup.find(id="articles-app")
         assert app_div is not None
         assert app_div.get("data-show-article-preview") == "0"

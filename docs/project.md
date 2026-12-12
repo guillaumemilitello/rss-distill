@@ -85,7 +85,7 @@ llm:
 extraction:
   strategies: ["rss_content", "trafilatura", "bs4", "rss_summary"]   # order = priority
   fetch_images: true                   # download & deduplicate up to max_images_per_article images into SQLite
-  fetch_images_on_feed_fetch: true     # pre-download RSS lead image on feed refresh for unread thumbnails
+  fetch_images_on_feed_fetch: true     # pre-download 1 lead thumbnail on feed refresh (RSS first, then page og:image/lead img fallback)
   max_images_per_article: 5            # max cached images per article (1-20)
   min_image_dimension: 80              # skip tracking pixels / tiny icons below 80px
   max_image_bytes: 1048576             # 1 MB cap per image

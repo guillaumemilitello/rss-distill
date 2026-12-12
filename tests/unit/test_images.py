@@ -5,6 +5,8 @@ import pytest
 from rss_distill.core.images import (
     dedupe_image_candidates,
     dhash_hamming_distance,
+    discover_page_image_candidates,
+    extract_html_image_candidates,
     fetch_article_image,
     image_url_dedup_key,
     is_duplicate_processed_image,
@@ -151,3 +153,59 @@ def test_is_duplicate_processed_image_by_hash_and_dhash() -> None:
     assert is_duplicate_processed_image(exact_dup, existing) is True
     assert is_duplicate_processed_image(near_dup, existing) is True
     assert is_duplicate_processed_image(distinct, existing) is False
+
+
+def test_extract_html_image_candidates_prioritizes_meta_and_skips_noise() -> None:
+    html = """
+    <html>
+      <head>
+        <meta name="twitter:image" content="/images/twitter.jpg">
+        <meta property="og:image" content="/images/og.jpg">
+        <link rel="image_src" href="/images/link.jpg">
+      </head>
+      <body>
+        <header><img src="/images/logo.png" alt="Logo"></header>
+        <nav><img src="/images/nav.png"></nav>
+        <article>
+          <img src="data:image/png;base64,AAAA">
+          <img src="/images/tiny.png" width="24" height="24">
+          <img src="/images/pixel.gif">
+          <img data-src="/images/hero.webp" alt="Article hero">
+        </article>
+        <footer><img src="/images/footer.png"></footer>
+      </body>
+    </html>
+    """
+    candidates = extract_html_image_candidates(html, "https://example.com/posts/1")
+    assert [(c.url, c.alt) for c in candidates] == [
+        ("https://example.com/images/og.jpg", ""),
+        ("https://example.com/images/twitter.jpg", ""),
+        ("https://example.com/images/link.jpg", ""),
+        ("https://example.com/images/hero.webp", "Article hero"),
+    ]
+
+
+def test_discover_page_image_candidates_handles_redirects_errors_and_non_html() -> None:
+    html = b'<html><head><meta property="og:image" content="thumb.png"></head></html>'
+    http = FakeHttpClient(
+        {
+            "https://example.com/article": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                body=html,
+                final_url="https://cdn.example.com/posts/1/",
+            ),
+            "https://example.com/doc.pdf": HttpResponse(
+                status_code=200,
+                headers={"content-type": "application/pdf"},
+                body=b"%PDF-1.4",
+                final_url="https://example.com/doc.pdf",
+            ),
+            "https://example.com/error": HttpError("timeout"),
+        }
+    )
+    assert [c.url for c in discover_page_image_candidates("https://example.com/article", http)] == [
+        "https://cdn.example.com/posts/1/thumb.png"
+    ]
+    assert discover_page_image_candidates("https://example.com/doc.pdf", http) == []
+    assert discover_page_image_candidates("https://example.com/error", http) == []

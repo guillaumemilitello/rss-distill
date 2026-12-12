@@ -199,3 +199,219 @@ def test_migration_0011_preserves_existing_lead_images(tmp_path: Path) -> None:
     assert stored is not None
     assert stored.data == b"\x89PNG"
     repo.close()
+
+
+def test_feed_fetch_falls_back_to_page_og_image_and_dedups_on_extract(tmp_path: Path) -> None:
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>No-Img RSS</title>
+    <link>https://example.com</link>
+    <item>
+      <guid>g-page-1</guid>
+      <title>Text Only Feed Item</title>
+      <link>https://example.com/story-og</link>
+      <description>Short summary without images</description>
+    </item>
+    <item>
+      <guid>g-none-2</guid>
+      <title>Truly No Image Item</title>
+      <link>https://example.com/story-no-img</link>
+      <description>No image anywhere</description>
+    </item>
+  </channel>
+</rss>"""
+    story_og_html = (
+        "<html><head>"
+        '<meta property="og:image" content="https://example.com/og-thumb.png">'
+        "</head><body><article>"
+        "<p>Long enough body " + ("word " * 140) + "</p>"
+        '<img src="https://example.com/og-thumb.png">'
+        '<img src="https://example.com/second.png" alt="Second">'
+        "</article></body></html>"
+    ).encode()
+    story_no_img_html = b"<html><body><article><p>Just text.</p></article></body></html>"
+
+    og_bytes = _make_png(240, 180, pattern="gradient")
+    second_bytes = _make_png(220, 140, pattern="stripes")
+
+    http = FakeHttpClient(
+        {
+            "https://example.com/rss.xml": HttpResponse(
+                status_code=200,
+                headers={"content-type": "application/rss+xml"},
+                body=rss_xml,
+                final_url="https://example.com/rss.xml",
+            ),
+            "https://example.com/story-og": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=story_og_html,
+                final_url="https://example.com/story-og",
+            ),
+            "https://example.com/story-no-img": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=story_no_img_html,
+                final_url="https://example.com/story-no-img",
+            ),
+            "https://example.com/og-thumb.png": HttpResponse(
+                status_code=200,
+                headers={"content-type": "image/png"},
+                body=og_bytes,
+                final_url="https://example.com/og-thumb.png",
+            ),
+            "https://example.com/second.png": HttpResponse(
+                status_code=200,
+                headers={"content-type": "image/png"},
+                body=second_bytes,
+                final_url="https://example.com/second.png",
+            ),
+        }
+    )
+
+    cfg = AppConfig(
+        reader=ReaderConfig(on_demand_processing=True, min_words=20),
+        extraction=ExtractionConfig(
+            strategies=["bs4"],
+            fetch_images=True,
+            fetch_images_on_feed_fetch=True,
+            max_images_per_article=5,
+            min_image_dimension=80,
+        ),
+        feeds=[FeedConfig(name="No-Img RSS", url="https://example.com/rss.xml", category="Tech")],
+    )
+    repo = SqliteRepository(str(tmp_path / "test.db"))
+    clock = FixedClock(datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
+    img_proc = PillowImageProcessor()
+
+    ok, failed, new_count = fetch_stage(
+        config=cfg,
+        clock=clock,
+        http=http,
+        feed_parser=FeedparserParser(),
+        repo=repo,
+        force=True,
+        image_processor=img_proc,
+    )
+    assert (ok, failed, new_count) == (1, 0, 2)
+
+    by_guid = {a.guid: a for a in repo.list_articles_in_range()}
+    assert by_guid["g-page-1"].has_image is True
+    assert by_guid["g-page-1"].image_url == "https://example.com/og-thumb.png"
+    assert by_guid["g-page-1"].extracted_text is None
+    assert by_guid["g-none-2"].has_image is False
+
+    # Full extraction adds second.png without duplicating og-thumb.png
+    extractor = TieredExtractor([Bs4Strategy()], min_words=20, max_chars=6000)
+    extract_single_article(
+        by_guid["g-page-1"].id,
+        config=cfg,
+        http=http,
+        extractor=extractor,
+        repo=repo,
+        image_processor=img_proc,
+    )
+    metas = repo.list_article_images_meta(by_guid["g-page-1"].id)
+    assert [m.source_url for m in metas] == [
+        "https://example.com/og-thumb.png",
+        "https://example.com/second.png",
+    ]
+    repo.close()
+
+
+def test_feed_fetch_tries_second_rss_candidate_and_skips_page_for_full_rss(tmp_path: Path) -> None:
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Mixed Feed</title>
+    <link>https://example.com</link>
+    <item>
+      <guid>g-bad-first</guid>
+      <title>Bad First Image</title>
+      <link>https://example.com/bad-first</link>
+      <media:content url="https://example.com/tiny.png" medium="image" />
+      <media:thumbnail url="https://example.com/good.png" />
+    </item>
+  </channel>
+</rss>"""
+    full_rss_no_img = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Full RSS</title>
+    <link>https://full.example.com</link>
+    <item>
+      <guid>g-full-1</guid>
+      <title>Full RSS Entry</title>
+      <link>https://full.example.com/never-scraped</link>
+      <description>Full text in RSS without images</description>
+    </item>
+  </channel>
+</rss>"""
+
+    http = FakeHttpClient(
+        {
+            "https://example.com/rss.xml": HttpResponse(
+                status_code=200,
+                headers={"content-type": "application/rss+xml"},
+                body=rss_xml,
+                final_url="https://example.com/rss.xml",
+            ),
+            "https://example.com/tiny.png": HttpResponse(
+                status_code=200,
+                headers={"content-type": "image/png"},
+                body=_make_png(16, 16),
+                final_url="https://example.com/tiny.png",
+            ),
+            "https://example.com/good.png": HttpResponse(
+                status_code=200,
+                headers={"content-type": "image/png"},
+                body=_make_png(200, 150, pattern="gradient"),
+                final_url="https://example.com/good.png",
+            ),
+            "https://full.example.com/rss.xml": HttpResponse(
+                status_code=200,
+                headers={"content-type": "application/rss+xml"},
+                body=full_rss_no_img,
+                final_url="https://full.example.com/rss.xml",
+            ),
+            # Note: https://full.example.com/never-scraped is intentionally absent
+        }
+    )
+
+    cfg = AppConfig(
+        reader=ReaderConfig(on_demand_processing=True),
+        extraction=ExtractionConfig(
+            fetch_images=True,
+            fetch_images_on_feed_fetch=True,
+            min_image_dimension=80,
+        ),
+        feeds=[
+            FeedConfig(name="Mixed Feed", url="https://example.com/rss.xml", category="Tech"),
+            FeedConfig(
+                name="Full RSS",
+                url="https://full.example.com/rss.xml",
+                category="Tech",
+                full_content_in_rss=True,
+            ),
+        ],
+    )
+    repo = SqliteRepository(str(tmp_path / "test.db"))
+    clock = FixedClock(datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
+
+    ok, failed, new_count = fetch_stage(
+        config=cfg,
+        clock=clock,
+        http=http,
+        feed_parser=FeedparserParser(),
+        repo=repo,
+        force=True,
+        image_processor=PillowImageProcessor(),
+    )
+    assert (ok, failed, new_count) == (2, 0, 2)
+
+    by_guid = {a.guid: a for a in repo.list_articles_in_range()}
+    assert by_guid["g-bad-first"].has_image is True
+    assert by_guid["g-bad-first"].image_url == "https://example.com/good.png"
+    assert by_guid["g-full-1"].has_image is False
+    repo.close()

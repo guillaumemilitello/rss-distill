@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
 from rss_distill.config import (
     AppConfig,
@@ -27,6 +28,7 @@ from rss_distill.core.icons import (
 )
 from rss_distill.core.images import (
     dedupe_image_candidates,
+    discover_page_image_candidates,
     fetch_article_image,
     image_url_dedup_key,
     is_duplicate_processed_image,
@@ -344,6 +346,7 @@ def _fetch_and_ingest_feed(
 
     target_date = now.astimezone(UTC).date()
     new_items: list[NewArticle] = []
+    rss_candidates_by_url_hash: dict[str, list[ImageCandidate]] = {}
     skipped_future = 0
     matched_day_idx = 0
     for entry in parsed.entries:
@@ -371,6 +374,10 @@ def _fetch_and_ingest_feed(
         )
         if reason != "too_old":
             matched_day_idx += 1
+        if entry.image_urls:
+            rss_candidates_by_url_hash[u_hash] = list(entry.image_urls)
+        elif entry.image_url:
+            rss_candidates_by_url_hash[u_hash] = [ImageCandidate(url=entry.image_url)]
         new_items.append(
             NewArticle(
                 feed_id=feed.id,
@@ -462,6 +469,8 @@ def _fetch_and_ingest_feed(
         http=http,
         repo=repo,
         image_processor=image_processor,
+        rss_candidates_by_url_hash=rss_candidates_by_url_hash,
+        allow_page_fallback=not bool(feed_cfg and feed_cfg.full_content_in_rss),
     )
     return True, len(inserted)
 
@@ -1134,52 +1143,91 @@ def _prefetch_feed_lead_images(
     http: HttpClient,
     repo: Repository,
     image_processor: ImageProcessor | None = None,
+    rss_candidates_by_url_hash: dict[str, list[ImageCandidate]] | None = None,
+    allow_page_fallback: bool = True,
 ) -> int:
-    """Download RSS-provided lead images for newly inserted pending articles."""
+    """Download 1 lead thumbnail for each newly inserted pending article."""
     if not config.extraction.fetch_images or not config.extraction.fetch_images_on_feed_fetch:
         return 0
-    targets = [a for a in inserted if a.status == "pending" and a.image_url and not a.has_image]
+    targets = [a for a in inserted if a.status == "pending" and not a.has_image]
     if not targets:
         return 0
 
-    def _worker(art: Article) -> tuple[Article, ProcessedImage | None]:
-        if art.image_url is None:
-            return art, None
-        try:
-            proc = _download_and_process_image(
-                ImageCandidate(url=art.image_url),
-                config=config,
-                http=http,
-                image_processor=image_processor,
-            )
-            return art, proc
-        except Exception as exc:
-            logger.warning(
-                "stage=feed_prefetch_image article_id=%d url=%s error=%s",
-                art.id,
-                art.image_url,
-                exc,
-            )
-            return art, None
+    rss_map = rss_candidates_by_url_hash or {}
+    locks_guard = threading.Lock()
+    host_locks: dict[str, threading.Lock] = {}
+
+    def _host_lock(url: str) -> threading.Lock:
+        host = urlparse(url).netloc.lower() or "_"
+        with locks_guard:
+            lock = host_locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                host_locks[host] = lock
+            return lock
+
+    def _try_first_valid(
+        candidates: list[ImageCandidate],
+        article_id: int,
+    ) -> tuple[ImageCandidate, ProcessedImage] | None:
+        for cand in dedupe_image_candidates(candidates, max_count=5):
+            try:
+                proc = _download_and_process_image(
+                    cand,
+                    config=config,
+                    http=http,
+                    image_processor=image_processor,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "stage=feed_prefetch_image article_id=%d url=%s error=%s",
+                    article_id,
+                    cand.url,
+                    exc,
+                )
+                continue
+            if proc is not None:
+                return cand, proc
+        return None
+
+    def _worker(art: Article) -> tuple[Article, ImageCandidate | None, ProcessedImage | None]:
+        rss_cands = list(rss_map.get(art.url_hash) or ())
+        if not rss_cands and art.image_url:
+            rss_cands = [ImageCandidate(url=art.image_url)]
+        match = _try_first_valid(rss_cands, art.id) if rss_cands else None
+        if match is None and allow_page_fallback and art.canonical_url:
+            with _host_lock(art.canonical_url):
+                page_cands = discover_page_image_candidates(
+                    art.canonical_url,
+                    http,
+                    min_dim=config.extraction.min_image_dimension,
+                )
+            if page_cands:
+                match = _try_first_valid(page_cands, art.id)
+        if match is None:
+            return art, None, None
+        return art, match[0], match[1]
 
     saved = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(_worker, targets))
-    for art, proc in results:
-        if proc is None or art.image_url is None:
+    for art, cand, proc in results:
+        if cand is None or proc is None:
             continue
         repo.save_article_image(
             art.id,
-            source_url=art.image_url,
+            source_url=cand.url,
             content_type=proc.content_type,
             data=proc.data,
             position=0,
+            alt_text=cand.alt,
             width=proc.width or None,
             height=proc.height or None,
             content_hash=proc.content_hash,
             phash=proc.phash,
         )
         saved += 1
+    logger.info("stage=feed_prefetch_images targets=%d saved=%d", len(targets), saved)
     return saved
 
 

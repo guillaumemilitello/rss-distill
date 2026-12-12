@@ -1377,7 +1377,7 @@
       if (art) {
         const iconMeta = art.feed_icon || (feedInfo ? feedInfo.icon : null);
         topMeta.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
-        topMeta.appendChild(document.createTextNode(`${feedName} · ${formatLocalTs(tsIso)}`));
+        topMeta.appendChild(document.createTextNode(`${feedName} · ${formatLocalTs(tsIso)} (${formatTimeAgo(tsIso)} ago)`));
       }
     }
 

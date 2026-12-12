@@ -1253,6 +1253,13 @@
   border-radius: 999px;
   font-size: 0.85rem;
   font-weight: 600;
+  line-height: 1.2;
+}
+.reader-pill-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
 }
 .reader-pill-btn.is-saved {
   background: var(--warn-bg);

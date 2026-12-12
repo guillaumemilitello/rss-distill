@@ -51,6 +51,7 @@
     min-height: 0;
     overflow: hidden;
     padding-bottom: 0;
+    border-right: 1px solid var(--border);
   }
   .articles-list-scroll {
     flex: 1;
@@ -74,14 +75,12 @@
     user-select: none;
     touch-action: none;
     background: var(--surface);
-    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
     transition: background-color 0.15s ease;
   }
   .sidebar-pane-resizer {
     width: 8px;
     flex-shrink: 0;
-    border-left: none;
-    border-right: 1px solid var(--border);
   }
   .articles-pane-resizer::before {
     content: "";
@@ -97,7 +96,7 @@
   }
   .articles-pane-resizer:hover .articles-pane-resizer-grip,
   .articles-pane-resizer:focus-visible .articles-pane-resizer-grip,
-  body.is-resizing-panes .articles-pane-resizer-grip {
+  .articles-pane-resizer.is-resizing .articles-pane-resizer-grip {
     background: var(--accent);
     height: 48px;
   }

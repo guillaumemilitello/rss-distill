@@ -472,7 +472,12 @@
 
     {% elif section == "security" and current_user %}
       <section class="card">
-        <h1 class="settings-page-title">Account &amp; Security</h1>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <h1 class="settings-page-title" style="margin:0;">Account &amp; Security</h1>
+          <form method="post" action="/logout" style="margin:0;">
+            <button type="submit" class="btn-secondary btn-sm">Sign out</button>
+          </form>
+        </div>
         <p class="meta">Signed in as <strong>{{ current_user.email }}</strong> ({{ current_user.role }}).</p>
 
         {% if current_user.must_change_password %}

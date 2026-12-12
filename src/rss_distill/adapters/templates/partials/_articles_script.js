@@ -1373,7 +1373,11 @@
       if (art) {
         const iconMeta = art.feed_icon || (feedInfo ? feedInfo.icon : null);
         topMeta.appendChild(createEntityIconEl(iconMeta, "feed", "entity-icon-sm"));
-        topMeta.appendChild(document.createTextNode(`${feedName} · ${formatLocalTs(tsIso)} (${formatTimeAgo(tsIso)} ago)`));
+        topMeta.appendChild(el("span", "reader-topbar-feed", feedName));
+        topMeta.appendChild(el("span", "reader-topbar-time-mobile", `· ${formatTimeAgo(tsIso)} ago`));
+        topMeta.appendChild(
+          el("span", "reader-topbar-time-desktop", `· ${formatLocalTs(tsIso)} (${formatTimeAgo(tsIso)} ago)`),
+        );
       }
     }
 
@@ -1387,33 +1391,35 @@
     if (prevBtn) prevBtn.disabled = idx <= 0;
     if (nextBtn) nextBtn.disabled = idx < 0 || idx >= loadedArticles.length - 1;
 
-    ["reader-save-desktop", "reader-save-mobile"].forEach((btnId) => {
-      const btn = document.getElementById(btnId);
-      if (!btn) return;
-      btn.disabled = !art;
-      btn.classList.toggle("is-saved", isSaved);
-      const labelEl = btn.querySelector(".btn-label");
+    const saveBtn = document.getElementById("reader-save-btn");
+    if (saveBtn) {
+      saveBtn.disabled = !art;
+      saveBtn.classList.toggle("is-saved", isSaved);
+      const labelEl = saveBtn.querySelector(".btn-label");
       if (labelEl) labelEl.textContent = isSaved ? "Saved" : "Save";
-      btn.title = isSaved ? "Remove from Saved" : "Save for later";
-    });
+      const saveTitle = isSaved ? "Remove from Saved" : "Save for later";
+      saveBtn.title = saveTitle;
+      saveBtn.setAttribute("aria-label", saveTitle);
+    }
 
-    ["reader-orig-desktop", "reader-orig-mobile"].forEach((linkId) => {
-      const link = document.getElementById(linkId);
-      if (!link) return;
-      link.href = url || "#";
-      link.style.pointerEvents = art ? "" : "none";
-      link.style.opacity = art ? "" : "0.5";
-    });
+    const origLink = document.getElementById("reader-orig-btn");
+    if (origLink) {
+      origLink.href = url || "#";
+      origLink.style.pointerEvents = art ? "" : "none";
+      origLink.style.opacity = art ? "" : "0.5";
+    }
 
-    ["reader-read-desktop", "reader-read-mobile"].forEach((btnId) => {
-      const btn = document.getElementById(btnId);
-      if (!btn) return;
-      btn.disabled = !art;
-      btn.classList.toggle("btn-primary", !isRead);
-      btn.classList.toggle("is-read-done", isRead);
-      const labelEl = btn.querySelector(".btn-label");
-      if (labelEl) labelEl.textContent = isRead ? "Mark Unread" : "Mark Read";
-    });
+    const readBtn = document.getElementById("reader-read-btn");
+    if (readBtn) {
+      readBtn.disabled = !art;
+      readBtn.classList.toggle("btn-primary", !isRead);
+      readBtn.classList.toggle("is-read-done", isRead);
+      const readLabel = isRead ? "Mark Unread" : "Mark Read";
+      const labelEl = readBtn.querySelector(".btn-label");
+      if (labelEl) labelEl.textContent = readLabel;
+      readBtn.title = readLabel;
+      readBtn.setAttribute("aria-label", readLabel);
+    }
   }
 
   function renderReaderView(art, isInitialLoad) {
@@ -1434,23 +1440,13 @@
     bodyEl.textContent = "";
     syncReaderActionBars(art);
 
-    const feedInfo = feedsMeta[String(art.feed_id)];
-    const feedName = art.feed_name || (feedInfo ? feedInfo.name : `Feed #${art.feed_id}`);
-    const tsIso = art.published_at || art.discovered_at;
-
     const articleEl = el("article", "reader-article");
 
-    const kicker = el("div", "reader-article-kicker");
-    const sourcePill = el("span", "source-pill");
-    const feedIconMeta = art.feed_icon || (feedInfo ? feedInfo.icon : null);
-    sourcePill.appendChild(createEntityIconEl(feedIconMeta, "feed", "entity-icon-sm"));
-    sourcePill.appendChild(document.createTextNode(feedName));
-    kicker.appendChild(sourcePill);
-    kicker.appendChild(el("span", null, `${formatLocalTs(tsIso)} · ${formatTimeAgo(tsIso)} ago`));
     if (art.status && art.status !== "pending") {
+      const kicker = el("div", "reader-article-kicker");
       kicker.appendChild(el("span", `badge ${art.status === "ignored" ? "badge-warning" : "badge-idle"}`, art.status));
+      articleEl.appendChild(kicker);
     }
-    articleEl.appendChild(kicker);
 
     articleEl.appendChild(el("h2", "reader-article-title", art.title));
 
@@ -1737,10 +1733,8 @@
     const currentlySaved = cached ? Boolean(cached.saved_at) : (row ? row.dataset.isSaved === "1" : false);
     const nextSaved = !currentlySaved;
 
-    ["reader-save-desktop", "reader-save-mobile"].forEach((bid) => {
-      const b = document.getElementById(bid);
-      if (b && Number(state.activeArticleId) === id) b.disabled = true;
-    });
+    const saveActionBtn = document.getElementById("reader-save-btn");
+    if (saveActionBtn && Number(state.activeArticleId) === id) saveActionBtn.disabled = true;
 
     try {
       const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/save`, {
@@ -1780,10 +1774,7 @@
         syncReaderActionBars(articleCache.get(id) || cached);
       }
     } finally {
-      ["reader-save-desktop", "reader-save-mobile"].forEach((bid) => {
-        const b = document.getElementById(bid);
-        if (b) b.disabled = false;
-      });
+      if (saveActionBtn) saveActionBtn.disabled = false;
     }
   }
 
@@ -2044,24 +2035,20 @@
     });
   }
 
-  ["reader-save-desktop", "reader-save-mobile"].forEach((bid) => {
-    const btn = document.getElementById(bid);
-    if (btn) {
-      btn.addEventListener("click", () => {
-        if (state.activeArticleId !== null) toggleArticleSave(state.activeArticleId);
-      });
-    }
-  });
-  ["reader-read-desktop", "reader-read-mobile"].forEach((bid) => {
-    const btn = document.getElementById(bid);
-    if (btn) {
-      btn.addEventListener("click", () => {
-        if (state.activeArticleId !== null) {
-          toggleArticleRead(state.activeArticleId, undefined, { origin: "reader" });
-        }
-      });
-    }
-  });
+  const readerSaveBtn = document.getElementById("reader-save-btn");
+  if (readerSaveBtn) {
+    readerSaveBtn.addEventListener("click", () => {
+      if (state.activeArticleId !== null) toggleArticleSave(state.activeArticleId);
+    });
+  }
+  const readerReadBtn = document.getElementById("reader-read-btn");
+  if (readerReadBtn) {
+    readerReadBtn.addEventListener("click", () => {
+      if (state.activeArticleId !== null) {
+        toggleArticleRead(state.activeArticleId, undefined, { origin: "reader" });
+      }
+    });
+  }
 
   // Desktop keyboard shortcuts
   document.addEventListener("keydown", (e) => {

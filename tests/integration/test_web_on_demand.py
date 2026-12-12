@@ -625,7 +625,8 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "triggerAutoCompress" in articles_html
         assert "evaluateAutoMarkRead" in articles_html
         assert "badge-read-state" not in articles_html
-        assert "if (showSourcePill && item.feed_name && !isRead)" in articles_html
+        assert "if (showSourcePill && item.feed_name)" in articles_html
+        assert ".article-row.article-read .article-source-label" in articles_html
 
         # Reader articles settings live in the articles list settings menu
         assert articles_soup.find(id="reader-settings-toggle-btn") is not None

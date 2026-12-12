@@ -974,11 +974,7 @@
     const meta = row.querySelector(".article-row-meta");
     if (meta) {
       const existingSource = meta.querySelector(".article-source-label");
-      const existingSep = meta.querySelector(".article-source-sep");
-      if (isRead) {
-        if (existingSource) existingSource.remove();
-        if (existingSep) existingSep.remove();
-      } else if (shouldShowSourcePill() && !existingSource) {
+      if (shouldShowSourcePill() && !existingSource) {
         const feedInfo = feedsMeta[String(art.feed_id)];
         const feedName = art.feed_name || (feedInfo ? feedInfo.name : "");
         if (feedName) {
@@ -1844,7 +1840,7 @@
 
     const meta = el("div", "article-row-meta");
     meta.appendChild(el("span", "article-unread-dot"));
-    if (showSourcePill && item.feed_name && !isRead) {
+    if (showSourcePill && item.feed_name) {
       appendSourcePill(meta, item);
     }
     const tsIso = item.published_at || item.discovered_at;
@@ -2174,10 +2170,6 @@
           document.querySelectorAll("#articles-list .article-row").forEach((c) => {
             c.dataset.isRead = "1";
             c.classList.add("article-read");
-            const src = c.querySelector(".article-source-label");
-            if (src) src.remove();
-            const sep = c.querySelector(".article-source-sep");
-            if (sep) sep.remove();
           });
         }
         showToast("All visible articles marked as read");

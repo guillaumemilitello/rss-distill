@@ -595,6 +595,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.article-row.article-read .article-source-label {
+  font-weight: 400;
+  color: var(--muted);
+}
 
 .article-row-title {
   margin: 0;

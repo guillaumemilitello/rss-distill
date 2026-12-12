@@ -2370,6 +2370,7 @@
       dragStartX = e.clientX;
       dragging = true;
       document.body.classList.add("is-resizing-panes");
+      resizerEl.classList.add("is-resizing");
       if (resizerEl.setPointerCapture) {
         resizerEl.setPointerCapture(e.pointerId);
       }
@@ -2384,6 +2385,7 @@
       if (!dragging) return;
       dragging = false;
       document.body.classList.remove("is-resizing-panes");
+      resizerEl.classList.remove("is-resizing");
       if (
         e &&
         resizerEl.releasePointerCapture &&

@@ -600,6 +600,28 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert articles_soup.find(id="mobile-bottom-nav") is not None
         assert articles_soup.find(id="theme-toggle-btn") is not None
         assert articles_soup.find(id="reader-back-btn") is not None
+        for action_id in (
+            "reader-save-desktop",
+            "reader-orig-desktop",
+            "reader-read-desktop",
+            "reader-save-mobile",
+            "reader-orig-mobile",
+            "reader-read-mobile",
+        ):
+            action_el = articles_soup.find(id=action_id)
+            assert action_el is not None
+            svg_el = action_el.find("svg")
+            assert svg_el is not None
+            assert svg_el.get("width") == "16"
+            assert svg_el.get("height") == "16"
+            assert svg_el.get("viewbox") == "0 0 24 24"
+            assert svg_el.get("stroke-width") == "2"
+        read_desktop_el = articles_soup.find(id="reader-read-desktop")
+        assert read_desktop_el is not None
+        read_circle = read_desktop_el.find("circle")
+        assert read_circle is not None
+        assert read_circle.get("r") == "9"
+        assert ".reader-pill-btn svg" in articles_html
         assert "triggerAutoCompress" in articles_html
         assert "evaluateAutoMarkRead" in articles_html
         assert "badge-read-state" not in articles_html

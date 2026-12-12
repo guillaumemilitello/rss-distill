@@ -79,6 +79,15 @@
       <aside class="sidebar">
         {% block sidebar %}{% endblock %}
       </aside>
+      <div id="sidebar-pane-resizer"
+           class="articles-pane-resizer sidebar-pane-resizer"
+           role="separator"
+           aria-orientation="vertical"
+           aria-label="Resize navigation sidebar"
+           tabindex="0"
+           title="Drag to resize sidebar (double-click to reset)">
+        <span class="articles-pane-resizer-grip" aria-hidden="true"></span>
+      </div>
     {% endif %}
     <main class="main-pane">
       {% block content %}{% endblock %}

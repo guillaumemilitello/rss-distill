@@ -294,7 +294,7 @@ a:hover { text-decoration: underline; }
 }
 
 .sidebar {
-  width: 264px;
+  width: var(--sidebar-w, 264px);
   flex-shrink: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
@@ -367,6 +367,12 @@ a:hover { text-decoration: underline; }
     padding-right: 0;
     border-right: none;
     overflow: hidden;
+  }
+  .drawer-checkbox:checked ~ .app-shell .sidebar-pane-resizer {
+    display: none;
+  }
+  body.is-resizing-panes .sidebar {
+    transition: none;
   }
 }
 

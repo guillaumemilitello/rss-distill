@@ -250,7 +250,7 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
     SettingSection(
         id="security",
         title="Account & Security",
-        nav_label="Security",
+        nav_label="Account & Security",
         kind="security",
     ),
     SettingSection(

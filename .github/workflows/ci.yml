@@ -35,7 +35,7 @@ jobs:
       - name: Audit production dependencies for known vulnerabilities
         continue-on-error: false
         run: |
-          uv export --frozen --no-dev --format requirements-txt -o /tmp/req.txt
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/req.txt
           uvx pip-audit -r /tmp/req.txt
 
   test:

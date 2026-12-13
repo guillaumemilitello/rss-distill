@@ -598,18 +598,23 @@
           <p class="meta" style="margin-top:0.5rem;">No passkeys registered yet.</p>
         {% endfor %}
         {% if security_ctx.passkey_available %}
-          <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-top:0.75rem;">
+          <div id="passkey-reg-controls" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-top:0.75rem;">
             <input type="text" id="passkey-label-input" placeholder="Passkey label (e.g. MacBook)" maxlength="64" style="max-width:240px;">
             <button type="button" id="add-passkey-btn" class="btn-primary btn-sm">Add Passkey</button>
           </div>
           <p id="passkey-reg-status" class="meta" style="margin:0.45rem 0 0; display:none;"></p>
           <script nonce="{{ csp_nonce }}">
             (function () {
+              var controls = document.getElementById("passkey-reg-controls");
               var btn = document.getElementById("add-passkey-btn");
               var labelInp = document.getElementById("passkey-label-input");
               var statusEl = document.getElementById("passkey-reg-status");
               if (!btn || !window.PublicKeyCredential || !navigator.credentials) {
-                if (btn) btn.style.display = "none";
+                if (controls) controls.style.display = "none";
+                if (statusEl) {
+                  statusEl.textContent = "Passkeys require HTTPS.";
+                  statusEl.style.display = "block";
+                }
                 return;
               }
               function b64uToBytes(s) {

@@ -34,6 +34,20 @@ server:
   port: 8080
   db_path: "data/rss_distill.db"
 
+auth:
+  session_days: 30                     # 1–365
+  session_renewal_threshold_minutes: 60
+  invite_ttl_hours: 24                 # 1–168
+  trust_proxy_headers: true            # honor X-Forwarded-* only from trusted_proxies
+  trusted_proxies: ["127.0.0.1", "::1", "172.16.0.0/12"]
+  public_origin: null                  # e.g. "https://rss.example.synology.me" (pin external origin for CSRF & WebAuthn)
+  webauthn_rp_id: null                 # optional bare hostname override for Passkeys (defaults to public_origin / Host)
+  webauthn_rp_name: "RSS Distill"
+  require_mfa: false                   # false allows password login during rollout; set true after users enroll TOTP or Passkey
+  totp_issuer: "RSS Distill"
+  login_rate_limit_per_minute: 10      # per-IP sliding window on login/MFA endpoints
+  max_concurrent_password_hashes: 2    # bounds concurrent Argon2id hashes to protect container RAM
+
 reader:
   title: "RSS Distill"
   output_language: "en"

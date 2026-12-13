@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 .coverage
 htmlcov/
+config/config.yaml
 data/
+data/.bootstrap_admin_credentials
 logs/
 tests/

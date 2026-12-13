@@ -11,6 +11,18 @@ services:
     platform: linux/amd64
     container_name: rss-distill
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
+    read_only: true
+    tmpfs:
+      - "/tmp:noexec,nosuid,size=64m"
+    mem_limit: 1536m
+    cpus: "2.0"
+    pids_limit: 128
+    environment:
+      - "PYTHONDONTWRITEBYTECODE=1"
     ports:
       - "127.0.0.1:8080:8080"
     env_file:

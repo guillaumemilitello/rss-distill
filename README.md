@@ -24,7 +24,7 @@ uv run rss-distill serve                                # UI + scheduler
 ```
 Other commands: `run-once`, `status`, `preview`, `prune` (see [docs/project.md §4](docs/project.md)).
 
-Docker: `docker compose up` (UI bound to `127.0.0.1:8080`, data in `./data`).
+Docker: `docker compose up` (UI bound to `127.0.0.1:8080`, data in `./data`). For HTTPS reverse-proxy setup (Synology DSM, Let's Encrypt, DDNS, and 2FA/Passkey rollout), see [docs/deployment.md](docs/deployment.md).
 
 ## How it works
 ```mermaid
@@ -44,6 +44,7 @@ flowchart LR
 | :--- | :--- |
 | [docs/project.md](docs/project.md) | Scope, configuration, budget, CLI, milestones |
 | [docs/architecture.md](docs/architecture.md) | Modules, pipeline rules, AI contract, data model, UI |
+| [docs/deployment.md](docs/deployment.md) | Reverse proxy HTTPS, Synology DSM setup, and 2FA/Passkeys migration |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Coding standards, testing, verification gate |
 | [AGENTS.md](AGENTS.md) | Entry point for AI coding agents |
 | [PLAN.md](PLAN.md) | Review log & decision record |

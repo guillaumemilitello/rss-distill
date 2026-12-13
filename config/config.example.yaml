@@ -3,6 +3,14 @@ server:
   port: 8080
   db_path: "data/rss_distill.db"
 
+auth:
+  trust_proxy_headers: true
+  trusted_proxies: ["127.0.0.1", "::1", "172.16.0.0/12"]
+  public_origin: null
+  require_mfa: false
+  webauthn_rp_name: "RSS Distill"
+  login_rate_limit_per_minute: 10
+
 reader:
   title: "RSS Distill"
   output_language: "en"

@@ -27,7 +27,8 @@ ENV RSS_DISTILL_GIT_SHA=${GIT_SHA} \
     RSS_DISTILL__SERVICES__HOST=127.0.0.1 \
     RSS_DISTILL__SERVICES__LOG_DIR=/app/logs \
     PATH="/app/.venv/bin:${PATH}" \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
 RUN groupadd -r appuser && useradd -r -g appuser -d /app appuser \
     && mkdir -p /app/config /app/data /app/logs /app/docker \

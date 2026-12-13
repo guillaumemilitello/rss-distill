@@ -1,7 +1,9 @@
 .venv/
 .env
+config/config.yaml
 config/history/
 data/
+data/.bootstrap_admin_credentials
 logs/
 __pycache__/
 *.py[cod]

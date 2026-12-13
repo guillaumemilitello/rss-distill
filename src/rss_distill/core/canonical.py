@@ -13,6 +13,14 @@ def _is_tracking_param(key: str) -> bool:
     return lower.startswith("utm_") or lower in _TRACKING_EXACT
 
 
+def is_safe_http_url(url: str) -> bool:
+    """Return True iff url is an http/https URL with a netloc and no control chars."""
+    if not url or any(ch in url for ch in ("\r", "\n", "\x00")):
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
+
+
 def canonicalize_url(url: str) -> str:
     """Normalize a URL by stripping tracking params, www., fragment, and trailing slash."""
     parsed = urlparse(url.strip())

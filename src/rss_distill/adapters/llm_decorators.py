@@ -1,35 +1,87 @@
 """Composable LLMProvider decorators and ConfigModelRouter."""
 
 import logging
+import threading
 import time
 from collections.abc import Callable
-from typing import TypeVar
+from datetime import UTC
+from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
 from rss_distill.domain import LLMRequest, LLMResponse, LLMTask
 from rss_distill.ports import (
+    Clock,
     LLMAuthError,
     LLMBudgetExceeded,
     LLMError,
     LLMProvider,
     LLMRateLimitError,
     LLMUnavailableError,
+    Repository,
 )
 
 T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger(__name__)
 
 
+class TokenTracker(Protocol):
+    """Port for tracking daily LLM input/output token consumption."""
+
+    def get_input_tokens(self) -> int: ...
+
+    def add(self, input_tokens: int, output_tokens: int = 0) -> None: ...
+
+
 class DailyTokenTracker:
-    """Shared in-memory daily input token counter."""
+    """Thread-safe in-memory daily input token counter."""
 
     def __init__(self) -> None:
-        self.input_tokens: int = 0
+        self._lock = threading.Lock()
+        self._input_tokens: int = 0
 
-    def add(self, tokens: int) -> None:
-        """Record input tokens used."""
-        self.input_tokens += max(0, tokens)
+    @property
+    def input_tokens(self) -> int:
+        """Return total recorded input tokens."""
+        with self._lock:
+            return self._input_tokens
+
+    def get_input_tokens(self) -> int:
+        """Return total recorded input tokens."""
+        with self._lock:
+            return self._input_tokens
+
+    def add(self, input_tokens: int, output_tokens: int = 0) -> None:
+        """Record input and output tokens used."""
+        del output_tokens
+        with self._lock:
+            self._input_tokens += max(0, input_tokens)
+
+
+class RepositoryTokenTracker:
+    """SQLite/Repository-backed daily token tracker surviving process restarts."""
+
+    def __init__(self, repo: Repository, clock: Clock) -> None:
+        self._repo = repo
+        self._clock = clock
+
+    def _today(self) -> str:
+        return self._clock.now().astimezone(UTC).date().isoformat()
+
+    def get_input_tokens(self) -> int:
+        """Return persisted input tokens used today (UTC)."""
+        return self._repo.get_daily_input_tokens(self._today())
+
+    def add(self, input_tokens: int, output_tokens: int = 0) -> None:
+        """Persist input and output token usage for today (UTC)."""
+        now = self._clock.now()
+        with self._repo.transaction():
+            self._repo.add_daily_token_usage(
+                now.astimezone(UTC).date().isoformat(),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                updated_at=now,
+            )
 
 
 class BudgetGuardProvider:
@@ -39,7 +91,7 @@ class BudgetGuardProvider:
         self,
         inner: LLMProvider,
         *,
-        tracker: DailyTokenTracker,
+        tracker: TokenTracker,
         max_input_tokens_per_day: int,
     ) -> None:
         self._inner = inner
@@ -49,13 +101,13 @@ class BudgetGuardProvider:
 
     def generate(self, req: LLMRequest[T]) -> LLMResponse[T]:
         """Reject call if daily budget is exhausted, otherwise delegate and record tokens."""
-        if self._max_tokens > 0 and self._tracker.input_tokens >= self._max_tokens:
+        used = self._tracker.get_input_tokens()
+        if self._max_tokens > 0 and used >= self._max_tokens:
             raise LLMBudgetExceeded(
-                f"Daily input token budget ({self._max_tokens}) exceeded "
-                f"(used {self._tracker.input_tokens})"
+                f"Daily input token budget ({self._max_tokens}) exceeded (used {used})"
             )
         resp = self._inner.generate(req)
-        self._tracker.add(resp.input_tokens)
+        self._tracker.add(resp.input_tokens, resp.output_tokens)
         return resp
 
 

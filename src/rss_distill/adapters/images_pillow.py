@@ -7,6 +7,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from rss_distill.domain import ProcessedImage
 
+Image.MAX_IMAGE_PIXELS = 25_000_000
+
 
 def _compute_dhash(img: Image.Image) -> str:
     """Compute a 64-bit difference hash (dHash) as a 16-char lowercase hex string."""
@@ -43,8 +45,8 @@ class PillowImageProcessor:
         content_type: str,
         *,
         max_dimension: int | None = None,
-    ) -> tuple[str, bytes]:
-        """Resize and encode image bytes as WebP; fall back to original on decode error."""
+    ) -> tuple[str, bytes] | None:
+        """Resize and encode image bytes as WebP; return None on decode/bomb error."""
         limit = max_dimension if max_dimension is not None else self._max_dimension
         try:
             with Image.open(io.BytesIO(data)) as img:
@@ -59,8 +61,8 @@ class PillowImageProcessor:
                 buf = io.BytesIO()
                 oriented.save(buf, format="WEBP", quality=self._quality, method=4)
                 return "image/webp", buf.getvalue()
-        except (UnidentifiedImageError, OSError, ValueError):
-            return content_type, data
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
+            return None
 
     def process_article_image(
         self,
@@ -97,5 +99,5 @@ class PillowImageProcessor:
                     content_hash=content_hash,
                     phash=phash,
                 )
-        except (UnidentifiedImageError, OSError, ValueError):
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
             return None

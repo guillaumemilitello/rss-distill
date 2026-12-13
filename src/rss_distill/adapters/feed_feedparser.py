@@ -32,6 +32,19 @@ def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
     return resolved
 
 
+def _normalize_entry_url(raw_url: str | None, base_url: str) -> str:
+    if not raw_url:
+        return ""
+    cleaned = raw_url.strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        return ""
+    resolved = urljoin(base_url, cleaned)
+    parsed = urlparse(resolved)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return resolved
+
+
 def _is_tiny_img_attr(tag: Any, *, min_dim: int = 80) -> bool:
     for attr in ("width", "height"):
         raw = tag.get(attr)
@@ -127,7 +140,7 @@ class FeedparserParser:
         icon_url = _extract_feed_icon_url(parsed.feed, base_url)
         entries: list[FeedEntry] = []
         for raw in parsed.entries:
-            url = str(raw.get("link") or "")
+            url = _normalize_entry_url(str(raw.get("link") or ""), base_url)
             guid = str(raw.get("id") or url)
             title = str(raw.get("title") or "")
             summary = str(raw.get("summary") or "")

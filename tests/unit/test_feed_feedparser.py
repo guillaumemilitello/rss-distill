@@ -130,3 +130,26 @@ def test_parse_extracts_feed_icon_and_site_url() -> None:
     parsed_atom = FeedparserParser().parse(atom, "https://atom.example.com/atom.xml")
     assert parsed_atom.site_url == "https://atom.example.com/"
     assert parsed_atom.icon_url == "https://atom.example.com/icon.png"
+
+
+def test_parse_drops_unsafe_entry_link_schemes() -> None:
+    rss = b"""<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>XSS Feed</title>
+    <item>
+      <title>Bad Link</title>
+      <link>javascript:alert(1)</link>
+      <guid>bad-1</guid>
+    </item>
+    <item>
+      <title>Relative Link</title>
+      <link>/posts/hello</link>
+      <guid>good-1</guid>
+    </item>
+  </channel>
+</rss>"""
+    parsed = FeedparserParser().parse(rss, "https://example.com/feed.xml")
+    assert len(parsed.entries) == 2
+    assert parsed.entries[0].url == ""
+    assert parsed.entries[1].url == "https://example.com/posts/hello"

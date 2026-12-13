@@ -1,5 +1,7 @@
 """Unit tests for LLM decorators and ConfigModelRouter."""
 
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import BaseModel, ConfigDict
 
@@ -8,6 +10,7 @@ from rss_distill.adapters.llm_decorators import (
     ConfigModelRouter,
     DailyTokenTracker,
     FallbackChainProvider,
+    RepositoryTokenTracker,
     RetryingProvider,
 )
 from rss_distill.domain import LLMRequest
@@ -17,7 +20,7 @@ from rss_distill.ports import (
     LLMOutputError,
     LLMRateLimitError,
 )
-from tests.fakes import FakeLLMProvider
+from tests.fakes import FakeLLMProvider, FakeRepository, FixedClock
 
 
 class _Out(BaseModel):
@@ -57,6 +60,36 @@ def test_budget_guard_and_router() -> None:
 
     router.for_task("compress").generate(_req())
     assert tracker.input_tokens == 10
+    assert tracker.get_input_tokens() == 10
 
     with pytest.raises(LLMBudgetExceeded):
         router.for_task("compress").generate(_req())
+
+
+def test_repository_token_tracker_persists_and_resets_by_utc_day() -> None:
+    repo = FakeRepository()
+    clock = FixedClock(datetime(2026, 4, 1, 23, 50, tzinfo=UTC))
+    tracker1 = RepositoryTokenTracker(repo, clock)
+    guarded1 = BudgetGuardProvider(
+        FakeLLMProvider([_Out(ok=True)]),
+        tracker=tracker1,
+        max_input_tokens_per_day=10,
+    )
+    guarded1.generate(_req())
+    assert tracker1.get_input_tokens() == 10
+
+    # New tracker instance on the same day sees the persisted budget exhaustion
+    tracker2 = RepositoryTokenTracker(repo, clock)
+    guarded2 = BudgetGuardProvider(
+        FakeLLMProvider([_Out(ok=True)]),
+        tracker=tracker2,
+        max_input_tokens_per_day=10,
+    )
+    with pytest.raises(LLMBudgetExceeded):
+        guarded2.generate(_req())
+
+    # Advancing into the next UTC day resets the daily budget
+    clock.advance(minutes=20)
+    assert tracker2.get_input_tokens() == 0
+    resp = guarded2.generate(_req())
+    assert resp.output.ok is True

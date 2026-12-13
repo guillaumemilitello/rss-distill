@@ -1,5 +1,7 @@
 """Pure prompt formatting and LLM output validation for compression."""
 
+import re
+
 from rss_distill.domain import (
     Article,
     CompressionContext,
@@ -10,6 +12,14 @@ from rss_distill.domain import (
 )
 
 PROMPT_VERSION = "v1"
+
+_UNTRUSTED_TAG_RE = re.compile(r"<(/?untrusted_articles?)", re.IGNORECASE)
+
+
+def _sanitize_untrusted_text(text: str) -> str:
+    """Escape untrusted_article(s) delimiter tags inside untrusted text."""
+    return _UNTRUSTED_TAG_RE.sub(lambda m: f"[{m.group(1)}]", text)
+
 
 TRIAGE_SYSTEM = (
     "You are a senior newsletter editor triaging articles for a category section. "
@@ -59,8 +69,9 @@ def format_triage_user(
         lines.extend(f"- {h}" for h in context.recent_headlines[:30])
     lines.append("<untrusted_articles>")
     for art in batch:
-        lead = (art.summary or art.extracted_text or "")[:lead_chars]
-        lines.append(f"[{art.id}] {art.title} | {lead}")
+        lead = _sanitize_untrusted_text((art.summary or art.extracted_text or "")[:lead_chars])
+        title = _sanitize_untrusted_text(art.title)
+        lines.append(f"[{art.id}] {title} | {lead}")
     lines.append("</untrusted_articles>")
     return "\n".join(lines)
 
@@ -86,8 +97,11 @@ def format_compress_user(
             lines.append(f"Suggested duplicate groups: {relevant_groups}")
     lines.append("<untrusted_articles>")
     for art in batch:
-        body = (art.extracted_text or art.summary or art.title)[:max_chars_per_article]
-        lines.append(f"[{art.id}] {art.title}\n{body}")
+        body = _sanitize_untrusted_text(
+            (art.extracted_text or art.summary or art.title)[:max_chars_per_article]
+        )
+        title = _sanitize_untrusted_text(art.title)
+        lines.append(f"[{art.id}] {title}\n{body}")
     lines.append("</untrusted_articles>")
     return "\n".join(lines)
 
@@ -107,13 +121,16 @@ def format_single_article_user(
     max_chars_per_article: int = 3000,
 ) -> str:
     """Build the user prompt for compressing a single article."""
-    body = (article.extracted_text or article.rss_text or article.summary or article.title)[
-        :max_chars_per_article
-    ]
+    body = _sanitize_untrusted_text(
+        (article.extracted_text or article.rss_text or article.summary or article.title)[
+            :max_chars_per_article
+        ]
+    )
+    title = _sanitize_untrusted_text(article.title)
     return (
         f"Output language: {output_language}\n"
         f"<untrusted_article>\n"
-        f"Title: {article.title}\n"
+        f"Title: {title}\n"
         f"{body}\n"
         f"</untrusted_article>"
     )

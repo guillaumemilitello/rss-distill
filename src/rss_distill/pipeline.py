@@ -15,7 +15,7 @@ from rss_distill.config import (
     effective_processing_mode,
     effective_refresh_interval,
 )
-from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url
+from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url, is_safe_http_url
 from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
 from rss_distill.core.filters import classify_entry, is_after_target_day
 from rss_distill.core.icons import (
@@ -76,6 +76,10 @@ _REFRESHING_FEED_IDS: set[int] = set()
 def _get_article_lock(article_id: int) -> threading.Lock:
     """Return a per-article lock to coalesce concurrent on-demand requests."""
     with _ARTICLE_LOCKS_GUARD:
+        if len(_ARTICLE_LOCKS) > 512:
+            stale = [aid for aid, lk in _ARTICLE_LOCKS.items() if not lk.locked()]
+            for aid in stale:
+                del _ARTICLE_LOCKS[aid]
         lock = _ARTICLE_LOCKS.get(article_id)
         if lock is None:
             lock = threading.Lock()
@@ -356,6 +360,8 @@ def _fetch_and_ingest_feed(
             skipped_future += 1
             continue
         canon = canonicalize_url(entry.url)
+        if not is_safe_http_url(canon):
+            continue
         u_hash = hash_url(canon)
         if repo.is_article_known(feed.id, entry.guid, u_hash):
             continue
@@ -892,6 +898,7 @@ def run_retention_cleanup(
         if config.retention.delete_articles_after_days > 0:
             cutoff = now - timedelta(days=config.retention.delete_articles_after_days)
             deleted_articles = repo.delete_old_articles(cutoff)
+        repo.prune_expired_auth_records(now)
     logger.info(
         "stage=cleanup pruned_text=%d deleted_articles=%d pruned_runs=%d pruned_issues=%d",
         pruned_text,

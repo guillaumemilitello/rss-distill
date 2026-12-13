@@ -112,10 +112,23 @@ def test_validate_and_fetch_icon_bytes() -> None:
 
 
 def test_prepare_icon_bytes_with_processor() -> None:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(10, 20, 30)).save(buf, format="PNG")
+    real_png = buf.getvalue()
+
     assert prepare_icon_bytes(b"<svg/>", max_bytes=1024) is None
     assert prepare_icon_bytes(PNG_BYTES, max_bytes=4) is None
-    res = prepare_icon_bytes(PNG_BYTES, max_bytes=1024, image_processor=PillowImageProcessor())
+    assert (
+        prepare_icon_bytes(PNG_BYTES, max_bytes=1024, image_processor=PillowImageProcessor())
+        is None
+    )
+    res = prepare_icon_bytes(real_png, max_bytes=4096, image_processor=PillowImageProcessor())
     assert res is not None
+    assert res[0] == "image/webp"
 
 
 def test_candidate_feed_icon_urls_priority_and_dedupe() -> None:

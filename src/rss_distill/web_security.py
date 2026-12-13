@@ -1,7 +1,12 @@
 """Security helpers, admin bootstrap, QR rendering, and operational status builders."""
 
 import io
+import ipaddress
 import os
+import threading
+import time
+from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -9,7 +14,7 @@ import segno
 from fastapi import Request
 
 from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher
-from rss_distill.config import AppConfig
+from rss_distill.config import AppConfig, AuthConfig
 from rss_distill.container import AppContainer
 from rss_distill.core.auth import generate_strong_password, normalize_email
 from rss_distill.domain import (
@@ -28,6 +33,12 @@ SESSION_COOKIE_NAME = "rss_distill_session"
 MFA_COOKIE_NAME = "rss_distill_mfa"
 CSRF_COOKIE_NAME = "rss_distill_csrf"
 
+HOST_SESSION_COOKIE_NAME = "__Host-rss_distill_session"
+HOST_MFA_COOKIE_NAME = "__Host-rss_distill_mfa"
+HOST_CSRF_COOKIE_NAME = "__Host-rss_distill_csrf"
+
+BOOTSTRAP_CREDENTIALS_FILENAME = ".bootstrap_admin_credentials"
+
 DEFAULT_ADMIN_EMAIL = "admin@rss-distill.local"
 ADMIN_EMAIL_ENV = "RSS_DISTILL_ADMIN_EMAIL"
 ADMIN_PASSWORD_ENV = "RSS_DISTILL_ADMIN_PASSWORD"  # noqa: S105
@@ -40,11 +51,71 @@ def is_loopback_host(host: str) -> bool:
     return host.strip().lower() in _LOOPBACK_HOSTS
 
 
+def cookie_names(secure: bool) -> tuple[str, str, str]:
+    """Return (session, mfa, csrf) cookie names, using __Host- prefix when secure."""
+    if secure:
+        return HOST_SESSION_COOKIE_NAME, HOST_MFA_COOKIE_NAME, HOST_CSRF_COOKIE_NAME
+    return SESSION_COOKIE_NAME, MFA_COOKIE_NAME, CSRF_COOKIE_NAME
+
+
+def get_cookie_value(request: Request, plain_name: str, host_name: str) -> str:
+    """Read a cookie preferring __Host- prefixed name when present."""
+    val = request.cookies.get(host_name)
+    if val:
+        return val.strip()
+    return (request.cookies.get(plain_name) or "").strip()
+
+
+def _parse_ip(raw: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not raw:
+        return None
+    cleaned = raw.strip().split("%", 1)[0]
+    if not cleaned:
+        return None
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+
+
+def is_trusted_proxy(client_host: str | None, trusted_proxies: Sequence[str]) -> bool:
+    """Return True if client_host is a valid IP contained in any trusted_proxies CIDR/IP."""
+    addr = _parse_ip(client_host)
+    if addr is None:
+        return False
+    for entry in trusted_proxies:
+        try:
+            net = ipaddress.ip_network(entry.strip(), strict=False)
+        except ValueError:
+            continue
+        if addr in net:
+            return True
+    return False
+
+
 def require_secret_cipher(container: AppContainer) -> SecretCipher:
     """Return the container's SecretCipher or construct AesGcmSecretCipher (strict env check)."""
     if container.secret_cipher is not None:
         return container.secret_cipher
     return AesGcmSecretCipher()
+
+
+def write_bootstrap_credentials_file(db_path: str, email: str, password: str) -> Path:
+    """Write initial bootstrap admin credentials to a 0600 file beside the database."""
+    parent = Path(db_path).parent if db_path and db_path != ":memory:" else Path()
+    parent.mkdir(parents=True, exist_ok=True)
+    cred_path = parent / BOOTSTRAP_CREDENTIALS_FILENAME
+    cred_path.write_text(f"email={email}\npassword={password}\n", encoding="utf-8")
+    if os.name != "nt":
+        cred_path.chmod(0o600)
+    return cred_path
+
+
+def remove_bootstrap_credentials_file(db_path: str) -> None:
+    """Remove the bootstrap admin credentials file once the admin updates credentials."""
+    parent = Path(db_path).parent if db_path and db_path != ":memory:" else Path()
+    cred_path = parent / BOOTSTRAP_CREDENTIALS_FILENAME
+    cred_path.unlink(missing_ok=True)
 
 
 def ensure_default_admin(
@@ -87,43 +158,161 @@ def ensure_default_admin(
     return user, generated_password
 
 
-def is_secure_request(request: Request, *, trust_proxy_headers: bool = True) -> bool:
-    """Return True if the request arrived over HTTPS (directly or via trusted proxy)."""
+def is_secure_request(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = True,
+    trusted_proxies: Sequence[str] = (),
+) -> bool:
+    """Return True if the request arrived over HTTPS (directly or via a trusted proxy)."""
     if request.url.scheme == "https":
         return True
-    if trust_proxy_headers:
+    client_host = request.client.host if request.client else None
+    if trust_proxy_headers and is_trusted_proxy(client_host, trusted_proxies):
         proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
         return proto == "https"
     return False
 
 
-def extract_client_ip(request: Request, *, trust_proxy_headers: bool = True) -> str:
-    """Return best-effort client IP for session audit display."""
-    if trust_proxy_headers:
-        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if fwd:
-            return fwd
-    return request.client.host if request.client else ""
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = True,
+    trusted_proxies: Sequence[str] = (),
+) -> str:
+    """Return best-effort client IP, walking X-Forwarded-For right-to-left past trusted proxies."""
+    client_host = request.client.host if request.client else ""
+    if trust_proxy_headers and is_trusted_proxy(client_host, trusted_proxies):
+        raw_xff = request.headers.get("x-forwarded-for", "")
+        if raw_xff:
+            hops = [part.strip() for part in raw_xff.split(",") if part.strip()]
+            valid_hops: list[str] = []
+            for hop in hops:
+                parsed = _parse_ip(hop)
+                if parsed is not None:
+                    valid_hops.append(str(parsed))
+            for hop_ip in reversed(valid_hops):
+                if not is_trusted_proxy(hop_ip, trusted_proxies):
+                    return hop_ip
+            if valid_hops:
+                return valid_hops[0]
+    return client_host
 
 
-def verify_same_origin(request: Request, *, trust_proxy_headers: bool = True) -> bool:
-    """Verify Origin/Referer matches Host on state-changing requests (defense-in-depth CSRF)."""
+def resolve_public_origin(request: Request, auth_cfg: AuthConfig) -> str:
+    """Resolve the public http(s)://host[:port] origin for WebAuthn and invite links."""
+    if auth_cfg.public_origin:
+        return auth_cfg.public_origin
+    client_host = request.client.host if request.client else None
+    secure = is_secure_request(
+        request,
+        trust_proxy_headers=auth_cfg.trust_proxy_headers,
+        trusted_proxies=auth_cfg.trusted_proxies,
+    )
+    scheme = "https" if secure else "http"
+    fwd_host = ""
+    if auth_cfg.trust_proxy_headers and is_trusted_proxy(client_host, auth_cfg.trusted_proxies):
+        fwd_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()
+    host = fwd_host or request.headers.get("host", "").strip().lower() or request.url.netloc.lower()
+    if not host:
+        host = "localhost"
+    return f"{scheme}://{host}"
+
+
+def resolve_webauthn_rp_id(request: Request, auth_cfg: AuthConfig) -> str:
+    """Resolve the WebAuthn Relying Party ID (bare lowercase hostname)."""
+    if auth_cfg.webauthn_rp_id:
+        return auth_cfg.webauthn_rp_id
+    origin = resolve_public_origin(request, auth_cfg)
+    hostname = urlparse(origin).hostname
+    return (hostname or "localhost").lower()
+
+
+def verify_same_origin(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = True,
+    trusted_proxies: Sequence[str] = (),
+) -> bool:
+    """Verify Sec-Fetch-Site / Origin / Referer on state-changing requests."""
+    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        return False
+
     origin = request.headers.get("origin")
     referer = request.headers.get("referer")
+    if origin is not None and origin.strip().lower() == "null":
+        return False
+
     candidate = origin or referer
     if not candidate:
         return True
+
     parsed = urlparse(candidate)
     if not parsed.netloc:
-        return True
-    expected_host = (
-        request.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()
-        if trust_proxy_headers
-        else ""
-    ) or request.headers.get("host", "").strip().lower()
+        return False
+
+    client_host = request.client.host if request.client else None
+    fwd_host = ""
+    if trust_proxy_headers and is_trusted_proxy(client_host, trusted_proxies):
+        fwd_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()
+    expected_host = fwd_host or request.headers.get("host", "").strip().lower()
     if not expected_host:
-        return True
+        return False
     return parsed.netloc.lower() == expected_host
+
+
+def safe_local_redirect(target: str | None, default: str = "/") -> str:
+    """Validate that a redirect target is a safe local path (no scheme, host, or CRLF)."""
+    if not target:
+        return default
+    if any(ch in target for ch in ("\r", "\n", "\x00")):
+        return default
+    if not target.startswith("/") or target.startswith(("//", "/\\")):
+        return default
+    parsed = urlparse(target)
+    if parsed.scheme or parsed.netloc:
+        return default
+    return target
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe in-memory sliding-window rate limiter with bounded key capacity."""
+
+    def __init__(self, max_requests: int, window_seconds: int, max_keys: int = 4096) -> None:
+        self._max_requests = max(1, max_requests)
+        self._window_seconds = max(1, window_seconds)
+        self._max_keys = max(1, max_keys)
+        self._buckets: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+        self._ops = 0
+
+    def allow(self, key: str, now: float | None = None) -> bool:
+        """Record an attempt for key if under limit; return True if allowed."""
+        ts = time.monotonic() if now is None else now
+        cutoff = ts - self._window_seconds
+        with self._lock:
+            self._ops += 1
+            if self._ops % 256 == 0 or len(self._buckets) > self._max_keys:
+                self._evict_expired(cutoff)
+            dq = self._buckets.get(key)
+            if dq is None:
+                if len(self._buckets) >= self._max_keys:
+                    oldest_key = next(iter(self._buckets))
+                    self._buckets.pop(oldest_key, None)
+                dq = deque()
+                self._buckets[key] = dq
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= self._max_requests:
+                return False
+            dq.append(ts)
+            return True
+
+    def _evict_expired(self, cutoff: float) -> None:
+        stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] <= cutoff]
+        for k in stale:
+            self._buckets.pop(k, None)
 
 
 def render_qr_svg(uri: str) -> str:

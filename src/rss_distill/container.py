@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from rss_distill.adapters.auth_argon2 import Argon2PasswordHasher
+from rss_distill.adapters.auth_webauthn import PyWebAuthnVerifier
 from rss_distill.adapters.clock import SystemClock
 from rss_distill.adapters.crypto_aesgcm import MASTER_KEY_ENV, AesGcmSecretCipher
 from rss_distill.adapters.extract import TieredExtractor
@@ -19,7 +20,9 @@ from rss_distill.adapters.llm_decorators import (
     ConfigModelRouter,
     DailyTokenTracker,
     FallbackChainProvider,
+    RepositoryTokenTracker,
     RetryingProvider,
+    TokenTracker,
 )
 from rss_distill.adapters.render_jinja import JinjaRenderer
 from rss_distill.adapters.repo_sqlite import SqliteRepository
@@ -40,6 +43,7 @@ from rss_distill.ports import (
     HttpClient,
     ImageProcessor,
     LLMProvider,
+    PasskeyVerifier,
     PasswordHasher,
     Renderer,
     Repository,
@@ -103,6 +107,7 @@ class AppContainer:
     compress_provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None
     password_hasher: PasswordHasher | None = None
     secret_cipher: SecretCipher | None = None
+    passkey_verifier: PasskeyVerifier | None = None
 
 
 def _build_extractor(config: AppConfig) -> ContentExtractor:
@@ -118,7 +123,7 @@ def _build_extractor(config: AppConfig) -> ContentExtractor:
 
 def _build_provider(
     profile: ModelProfileConfig,
-    tracker: DailyTokenTracker,
+    tracker: TokenTracker,
     daily_budget: int,
 ) -> LLMProvider | None:
     if profile.provider == "gemini" and not os.environ.get(profile.api_key_env):
@@ -140,11 +145,11 @@ def _build_provider(
     )
 
 
-def _build_compressor(config: AppConfig) -> Compressor:
+def _build_compressor(config: AppConfig, *, tracker: TokenTracker | None = None) -> Compressor:
     if not config.llm.enabled or config.llm.orchestration == "passthrough":
         return PassthroughCompressor()
 
-    tracker = DailyTokenTracker()
+    active_tracker: TokenTracker = tracker if tracker is not None else DailyTokenTracker()
     routes: dict[LLMTask, LLMProvider] = {}
     for task_name, profile_names in (
         ("triage", config.llm.routing.triage),
@@ -157,7 +162,7 @@ def _build_compressor(config: AppConfig) -> Compressor:
             if (
                 p := _build_provider(
                     config.llm.models[name],
-                    tracker,
+                    active_tracker,
                     config.llm.daily_input_token_budget,
                 )
             )
@@ -195,8 +200,10 @@ def _build_compressor(config: AppConfig) -> Compressor:
 
 def _build_compress_provider_resolver(
     config: AppConfig,
+    *,
+    tracker: TokenTracker | None = None,
 ) -> Callable[[str | None, str | None], LLMProvider | None]:
-    tracker = DailyTokenTracker()
+    active_tracker: TokenTracker = tracker if tracker is not None else DailyTokenTracker()
     cache: dict[tuple[str | None, str | None], LLMProvider | None] = {}
 
     def _default_provider() -> LLMProvider | None:
@@ -208,7 +215,7 @@ def _build_compress_provider_resolver(
             if (
                 p := _build_provider(
                     config.llm.models[name],
-                    tracker,
+                    active_tracker,
                     config.llm.daily_input_token_budget,
                 )
             )
@@ -244,7 +251,7 @@ def _build_compress_provider_resolver(
             cache[key] = resolved
             return resolved
         profile = ModelProfileConfig(provider=prov_name, model=model_id)
-        built = _build_provider(profile, tracker, config.llm.daily_input_token_budget)
+        built = _build_provider(profile, active_tracker, config.llm.daily_input_token_budget)
         resolved = (
             RetryingProvider(built, attempts=config.llm.retry_attempts)
             if built is not None
@@ -273,9 +280,14 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
     deduplicator: Deduplicator = (
         ovr["deduplicator"] if "deduplicator" in ovr else _build_deduplicator(config)
     )
-    compressor: Compressor = ovr["compressor"] if "compressor" in ovr else _build_compressor(config)
     repository: Repository = (
         ovr["repository"] if "repository" in ovr else SqliteRepository(config.server.db_path)
+    )
+    token_tracker = RepositoryTokenTracker(repository, clock)
+    compressor: Compressor = (
+        ovr["compressor"]
+        if "compressor" in ovr
+        else _build_compressor(config, tracker=token_tracker)
     )
     renderer: Renderer = (
         ovr["renderer"] if "renderer" in ovr else JinjaRenderer(title=config.reader.title)
@@ -287,6 +299,9 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
     )
     password_hasher: PasswordHasher = (
         ovr["password_hasher"] if "password_hasher" in ovr else Argon2PasswordHasher()
+    )
+    passkey_verifier: PasskeyVerifier = (
+        ovr["passkey_verifier"] if "passkey_verifier" in ovr else PyWebAuthnVerifier()
     )
     secret_cipher: SecretCipher | None
     if "secret_cipher" in ovr:
@@ -310,10 +325,12 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
             ovr["image_processor"] if "image_processor" in ovr else PillowImageProcessor()
         ),
         compress_provider_resolver=ovr.get(
-            "compress_provider_resolver", _build_compress_provider_resolver(config)
+            "compress_provider_resolver",
+            _build_compress_provider_resolver(config, tracker=token_tracker),
         ),
         password_hasher=password_hasher,
         secret_cipher=secret_cipher,
+        passkey_verifier=passkey_verifier,
     )
 
 
@@ -321,12 +338,15 @@ def rebuild_for_config(container: AppContainer, new_config: AppConfig) -> AppCon
     """Rebuild config-dependent services while preserving stateful repository/clock/http."""
     if isinstance(container.scheduler, AsyncIntervalScheduler):
         container.scheduler.update_interval(min_active_refresh_interval(new_config))
+    token_tracker = RepositoryTokenTracker(container.repository, container.clock)
     return replace(
         container,
         config=new_config,
         extractor=_build_extractor(new_config),
         deduplicator=_build_deduplicator(new_config),
-        compressor=_build_compressor(new_config),
+        compressor=_build_compressor(new_config, tracker=token_tracker),
         renderer=JinjaRenderer(title=new_config.reader.title),
-        compress_provider_resolver=_build_compress_provider_resolver(new_config),
+        compress_provider_resolver=_build_compress_provider_resolver(
+            new_config, tracker=token_tracker
+        ),
     )

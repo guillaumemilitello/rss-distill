@@ -1,5 +1,21 @@
 (function () {
   const PAGE_SIZE = 50;
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  function postHeaders(extra) {
+    const h = { ...(extra || {}) };
+    if (csrfToken) h["X-CSRF-Token"] = csrfToken;
+    return h;
+  }
+  function safeExternalUrl(raw) {
+    if (!raw) return "#";
+    try {
+      const parsed = new URL(String(raw), window.location.origin);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.href;
+      }
+    } catch (_e) {}
+    return "#";
+  }
   const appEl = document.getElementById("articles-app");
   const metaEl = document.getElementById("feeds-meta-json");
   const feedsMeta = metaEl ? JSON.parse(metaEl.textContent || "{}") : {};
@@ -844,7 +860,7 @@
       try {
         const resp = await fetch("/api/reader/settings", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: postHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
         });
         if (!resp.ok) {
@@ -924,7 +940,10 @@
     const map = action === "compress" ? inFlightCompress : inFlightExtract;
     if (map.has(id)) return map.get(id);
     const promise = (async () => {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/${action}`, {
+        method: "POST",
+        headers: postHeaders(),
+      });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const art = await resp.json();
       articleCache.set(id, art);
@@ -1404,7 +1423,8 @@
 
     const origLink = document.getElementById("reader-orig-btn");
     if (origLink) {
-      origLink.href = url || "#";
+      origLink.href = safeExternalUrl(url);
+      origLink.rel = "noopener noreferrer";
       origLink.style.pointerEvents = art ? "" : "none";
       origLink.style.opacity = art ? "" : "0.5";
     }
@@ -1655,7 +1675,7 @@
     try {
       const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/read`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           read: nextRead,
           from_ts: state.fromTs || null,
@@ -1739,7 +1759,7 @@
     try {
       const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/save`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ saved: nextSaved }),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -1857,9 +1877,9 @@
 
     const actions = el("div", "article-row-actions");
     const origBtn = el("a", "row-action-btn");
-    origBtn.href = item.canonical_url;
+    origBtn.href = safeExternalUrl(item.canonical_url);
     origBtn.target = "_blank";
-    origBtn.rel = "noopener";
+    origBtn.rel = "noopener noreferrer";
     origBtn.title = "Open original";
     origBtn.setAttribute("aria-label", "Open original");
     origBtn.appendChild(
@@ -2137,7 +2157,7 @@
       try {
         const resp = await fetch("/api/articles/mark-read", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: postHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -2208,7 +2228,7 @@
 
   async function triggerRefreshAllFeeds() {
     try {
-      const resp = await fetch("/api/feeds/refresh", { method: "POST" });
+      const resp = await fetch("/api/feeds/refresh", { method: "POST", headers: postHeaders() });
       if (!resp.ok) return;
       const data = await resp.json();
       for (const item of data.feeds || []) {
@@ -2231,12 +2251,20 @@
       viewRefreshBtn.classList.add("is-refreshing");
       try {
         if (state.view === "feed" && state.feedId) {
-          const resp = await fetch(`/api/feeds/${encodeURIComponent(state.feedId)}/refresh`, { method: "POST" });
+          const resp = await fetch(`/api/feeds/${encodeURIComponent(state.feedId)}/refresh`, {
+            method: "POST",
+            headers: postHeaders(),
+          });
           if (resp.ok) scheduleFeedStatusPoll();
         } else if (state.view === "group" && state.category) {
           const targets = Object.values(feedsMeta).filter((f) => f.category === state.category);
           await Promise.all(
-            targets.map((f) => fetch(`/api/feeds/${encodeURIComponent(f.id)}/refresh`, { method: "POST" })),
+            targets.map((f) =>
+              fetch(`/api/feeds/${encodeURIComponent(f.id)}/refresh`, {
+                method: "POST",
+                headers: postHeaders(),
+              }),
+            ),
           );
           scheduleFeedStatusPoll();
         } else {

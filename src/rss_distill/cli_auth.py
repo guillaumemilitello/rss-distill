@@ -51,6 +51,9 @@ def register_auth_subparser(
     rt_p = auth_sub.add_parser("reset-totp", help="Disable 2FA TOTP for a user (recovery)")
     rt_p.add_argument("--email", required=True, help="Target user email")
 
+    rpk_p = auth_sub.add_parser("reset-passkeys", help="Remove all passkeys for a user (recovery)")
+    rpk_p.add_argument("--email", required=True, help="Target user email")
+
     rs_p = auth_sub.add_parser("revoke-sessions", help="Revoke active sessions")
     rs_p.add_argument("--email", default=None, help="Target user email (default: all users)")
 
@@ -186,6 +189,17 @@ def run_auth_command(args: argparse.Namespace, container: AppContainer) -> int:
         sys.stdout.write(f"2FA disabled for {email}.\n")
         return 0
 
+    if cmd == "reset-passkeys":
+        email = normalize_email(args.email)
+        target = repo.get_auth_user_by_email(email)
+        if target is None:
+            sys.stderr.write(f"Error: User '{email}' not found.\n")
+            return 1
+        with repo.transaction():
+            removed = repo.delete_all_passkeys(target.id)
+        sys.stdout.write(f"Removed {removed} passkey(s) for {email}.\n")
+        return 0
+
     if cmd == "revoke-sessions":
         target_uid: int | None = None
         if args.email:
@@ -206,8 +220,10 @@ def run_auth_command(args: argparse.Namespace, container: AppContainer) -> int:
             sys.stdout.write("No users yet (bootstrap admin is created on first web start).\n")
             return 0
         for u in users:
+            pk_count = repo.count_passkeys(u.id)
             sys.stdout.write(
-                f"{u.id}: {u.email} role={u.role} active={u.is_active} totp={u.totp_enabled}\n"
+                f"{u.id}: {u.email} role={u.role} active={u.is_active} "
+                f"totp={u.totp_enabled} passkeys={pk_count}\n"
             )
         return 0
 

@@ -70,7 +70,7 @@
                       {% set feed = feeds_by_id.get(art.feed_id) if feeds_by_id is defined else none %}
                       <li class="source-item">
                         <span class="source-pill">{{ feed.name if feed else "Feed #" ~ art.feed_id }}</span>
-                        <a href="{{ art.canonical_url }}" target="_blank" rel="noopener">{{ art.title }}</a>
+                        <a href="{{ art.canonical_url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ art.title }}</a>
                         <span class="meta">· {{ st.headline }}</span>
                       </li>
                     {% endif %}
@@ -122,7 +122,7 @@
                           {% set feed = feeds_by_id.get(art.feed_id) if feeds_by_id is defined else none %}
                           <li class="source-item">
                             <span class="source-pill">{{ feed.name if feed else "Feed #" ~ art.feed_id }}</span>
-                            <a href="{{ art.canonical_url }}" target="_blank" rel="noopener">{{ art.title }}</a>
+                            <a href="{{ art.canonical_url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ art.title }}</a>
                             {% if aid == story.primary_article_id and story.covered_article_ids|length > 1 %}
                               <span class="meta">(primary)</span>
                             {% endif %}
@@ -135,6 +135,7 @@
                   <details class="meta">
                     <summary style="cursor: pointer; font-weight: 600;">Tune topic</summary>
                     <form method="post" action="/settings/keywords/add" class="inline-actions">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                       <input type="hidden" name="return_to" value="/issues/{{ issue.id }}">
                       <input type="text" name="keyword" placeholder="Regex pattern..." required style="flex: 1; min-width: 160px;">
                       <button type="submit" class="btn-sm" name="mode" value="always">Always</button>

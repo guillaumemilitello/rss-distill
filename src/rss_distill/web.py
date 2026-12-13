@@ -55,9 +55,11 @@ from rss_distill.domain import (
     ArticleSortOrder,
     ArticlesView,
     ArticlesViewMode,
+    AutoMarkReadMode,
     Feed,
     FeedArticleCounts,
     FeedArticleSummary,
+    MobileAfterMarkRead,
     ResolvedIcon,
     RunTrigger,
 )
@@ -82,6 +84,8 @@ from rss_distill.settings_schema import (
 from rss_distill.web_auth import (
     build_security_context,
     build_users_context,
+    current_csp_nonce,
+    current_csrf_token,
     current_session,
     current_user,
     current_user_id,
@@ -89,11 +93,14 @@ from rss_distill.web_auth import (
 )
 from rss_distill.web_forms import ParsedForm, parse_form_body
 from rss_distill.web_security import (
+    SlidingWindowRateLimiter,
     build_diagnostics_view,
     build_header_status,
     build_health_status,
     ensure_default_admin,
     require_secret_cipher,
+    safe_local_redirect,
+    write_bootstrap_credentials_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,6 +150,37 @@ def _build_article_excerpt(
         return cleaned
     cutoff = cleaned[: max_chars - 1].rsplit(" ", 1)[0].rstrip(".,;:")
     return f"{cutoff or cleaned[: max_chars - 1]}…"
+
+
+_BACKUP_NAME_RE = re.compile(r"config\.\d{8}T\d{6}Z\.yaml")
+
+
+def _effective_reader_prefs(
+    cur: AppContainer, uid: int | None
+) -> tuple[bool, AutoMarkReadMode, int, MobileAfterMarkRead]:
+    prefs = cur.repository.get_user_preferences(uid) if uid is not None else None
+    r = cur.config.reader
+    if prefs is None:
+        return (
+            r.show_article_preview,
+            r.auto_mark_read_mode,
+            r.auto_mark_read_delay_seconds,
+            r.mobile_after_mark_read,
+        )
+    return (
+        prefs.show_article_preview
+        if prefs.show_article_preview is not None
+        else r.show_article_preview,
+        prefs.auto_mark_read_mode
+        if prefs.auto_mark_read_mode is not None
+        else r.auto_mark_read_mode,
+        prefs.auto_mark_read_delay_seconds
+        if prefs.auto_mark_read_delay_seconds is not None
+        else r.auto_mark_read_delay_seconds,
+        prefs.mobile_after_mark_read
+        if prefs.mobile_after_mark_read is not None
+        else r.mobile_after_mark_read,
+    )
 
 
 def _list_backups(config_path: Path) -> list[str]:
@@ -299,11 +337,13 @@ def create_app(
             container.repository, hasher, container.clock
         )
         if generated_pw is not None:
+            cred_path = write_bootstrap_credentials_file(
+                container.config.server.db_path, boot_user.email, generated_pw
+            )
             logger.warning(
-                "BOOTSTRAP_ADMIN_CREATED email=%s password=%s — "
-                "Sign in and change this password in Settings -> Security.",
+                "BOOTSTRAP_ADMIN_CREATED email=%s credentials_file=%s",
                 boot_user.email,
-                generated_pw,
+                cred_path,
             )
     else:
         from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher, generate_master_key
@@ -366,9 +406,16 @@ def create_app(
             if close_repo_on_shutdown:
                 state["container"].repository.close()
 
-    app = FastAPI(title=container.config.reader.title, lifespan=lifespan)
+    app = FastAPI(
+        title=container.config.reader.title,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     register_auth(app, state, hasher=hasher, cipher=cipher, require_auth=require_auth)
+    refresh_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60)
 
     def _save_and_reload(updated: AppConfig) -> None:
         cur = state["container"]
@@ -377,11 +424,16 @@ def create_app(
         state["container"] = rebuild_for_config(cur, updated)
 
     @app.get("/healthz", response_model=None)
-    def healthz() -> JSONResponse:
+    def healthz(request: Request) -> JSONResponse:
         health = build_health_status(state["container"])
+        user = current_user(request)
+        if require_auth and (user is None or user.role != "admin"):
+            payload: dict[str, Any] = {"status": health.status, "db_ok": health.db_ok}
+        else:
+            payload = health.model_dump(mode="json")
         return JSONResponse(
             status_code=200 if health.db_ok else 503,
-            content=health.model_dump(mode="json"),
+            content=payload,
         )
 
     def _run_feed_task(cur: AppContainer, feed_cfg: FeedConfig, *, force: bool) -> None:
@@ -532,8 +584,7 @@ def create_app(
 
     @app.post("/refresh", response_model=None)
     async def post_refresh(request: Request) -> RedirectResponse:
-        referer = request.headers.get("referer", "/")
-        return_to = "/" if "://" in referer or not referer.startswith("/") else referer
+        return_to = safe_local_redirect(request.headers.get("referer"), default="/")
         _spawn_background_run(state["container"], "manual", force=True)
         return RedirectResponse(url=return_to, status_code=303)
 
@@ -627,6 +678,7 @@ def create_app(
         total_unread_count = sum(s.unread_count for s in summaries)
         saved_count = cur.repository.count_saved_articles(user_id=uid)
         saved_counts_by_feed = cur.repository.count_saved_articles_by_feed(user_id=uid)
+        show_preview, auto_mode, auto_delay, mobile_after = _effective_reader_prefs(cur, uid)
         html = cur.renderer.render_articles(
             ArticlesView(
                 feed_summaries=summaries,
@@ -647,31 +699,34 @@ def create_app(
                 total_unread_count=total_unread_count,
                 saved_count=saved_count,
                 saved_counts_by_feed=saved_counts_by_feed,
-                show_article_preview=cur.config.reader.show_article_preview,
-                auto_mark_read_mode=cur.config.reader.auto_mark_read_mode,
-                auto_mark_read_delay_seconds=cur.config.reader.auto_mark_read_delay_seconds,
-                mobile_after_mark_read=cur.config.reader.mobile_after_mark_read,
-                config_read_only=not is_config_writable(cfg_path),
+                show_article_preview=show_preview,
+                auto_mark_read_mode=auto_mode,
+                auto_mark_read_delay_seconds=auto_delay,
+                mobile_after_mark_read=mobile_after,
+                config_read_only=(False if uid is not None else not is_config_writable(cfg_path)),
             ),
             header_status=build_header_status(cur, user_id=uid),
             current_user=user,
+            csrf_token=current_csrf_token(request),
+            csp_nonce=current_csp_nonce(request),
         )
         return HTMLResponse(content=html)
 
     @app.post("/api/reader/settings", response_model=None)
     async def api_update_reader_settings(request: Request) -> JSONResponse:
-        if not is_config_writable(cfg_path):
+        cur = state["container"]
+        uid = current_user_id(request)
+        if uid is None and not is_config_writable(cfg_path):
             raise HTTPException(
                 status_code=403,
                 detail="Config file is mounted read-only; settings cannot be saved.",
             )
-        cur = state["container"]
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
             try:
                 parsed = await request.json()
-            except ValueError as exc:
+            except (ValueError, UnicodeEncodeError) as exc:
                 raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
             if not isinstance(parsed, dict):
                 raise HTTPException(status_code=400, detail="Invalid JSON payload")
@@ -680,7 +735,18 @@ def create_app(
             updated = apply_articles_settings_updates(cur.config, body)
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        _save_and_reload(updated)
+        if uid is not None:
+            with cur.repository.transaction():
+                cur.repository.upsert_user_preferences(
+                    uid,
+                    show_article_preview=updated.reader.show_article_preview,
+                    auto_mark_read_mode=updated.reader.auto_mark_read_mode,
+                    auto_mark_read_delay_seconds=updated.reader.auto_mark_read_delay_seconds,
+                    mobile_after_mark_read=updated.reader.mobile_after_mark_read,
+                    updated_at=cur.clock.now(),
+                )
+        else:
+            _save_and_reload(updated)
         return JSONResponse(
             content={
                 "show_article_preview": updated.reader.show_article_preview,
@@ -694,6 +760,8 @@ def create_app(
     def api_refresh_all_feeds(request: Request) -> JSONResponse:
         cur = state["container"]
         uid = current_user_id(request)
+        if not refresh_limiter.allow(f"user:{uid or 'anon'}"):
+            raise HTTPException(status_code=429, detail="Too many refresh requests; please wait.")
         started_ids: list[int] = []
         for feed_cfg in cur.config.feeds:
             feed_id, started = _spawn_feed_refresh(cur, feed_cfg, force=True)
@@ -725,6 +793,8 @@ def create_app(
     def api_refresh_single_feed(feed_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
         uid = current_user_id(request)
+        if not refresh_limiter.allow(f"user:{uid or 'anon'}"):
+            raise HTTPException(status_code=429, detail="Too many refresh requests; please wait.")
         feeds_by_id = {f.id: f for f in cur.repository.list_feeds()}
         feed = feeds_by_id.get(feed_id)
         if feed is None:
@@ -852,6 +922,7 @@ def create_app(
         has_more = len(rows) > safe_limit
         page_rows = rows[:safe_limit]
         image_counts = cur.repository.count_article_images_bulk([a.id for a in page_rows])
+        show_preview, _, _, _ = _effective_reader_prefs(cur, uid)
         items = [
             {
                 "id": a.id,
@@ -867,7 +938,7 @@ def create_app(
                 "title": a.title,
                 "excerpt": _build_article_excerpt(
                     a,
-                    enabled=cur.config.reader.show_article_preview,
+                    enabled=show_preview,
                 ),
                 "canonical_url": a.canonical_url,
                 "published_at": a.published_at.isoformat() if a.published_at else None,
@@ -918,7 +989,10 @@ def create_app(
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
-            parsed = await request.json()
+            try:
+                parsed = await request.json()
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
             if isinstance(parsed, dict):
                 body = parsed
         raw_feed_id = body.get("feed_id")
@@ -966,7 +1040,10 @@ def create_app(
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
-            parsed = await request.json()
+            try:
+                parsed = await request.json()
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
             if isinstance(parsed, dict):
                 body = parsed
         mark_read = bool(body.get("read", True))
@@ -1044,7 +1121,10 @@ def create_app(
         body: dict[str, Any] = {}
         raw = await request.body()
         if raw.strip():
-            parsed = await request.json()
+            try:
+                parsed = await request.json()
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
             if isinstance(parsed, dict):
                 body = parsed
         mark_saved = bool(body.get("saved", True))
@@ -1089,7 +1169,7 @@ def create_app(
             content=image.data,
             media_type=image.content_type,
             headers={
-                "Cache-Control": "public, max-age=86400",
+                "Cache-Control": "private, max-age=86400",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -1104,7 +1184,7 @@ def create_app(
             content=image.data,
             media_type=image.content_type,
             headers={
-                "Cache-Control": "public, max-age=86400",
+                "Cache-Control": "private, max-age=86400",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -1121,7 +1201,7 @@ def create_app(
             content=icon.data,
             media_type=icon.content_type,
             headers={
-                "Cache-Control": "public, max-age=86400, immutable",
+                "Cache-Control": "private, max-age=86400, immutable",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -1138,6 +1218,8 @@ def create_app(
             max_issues_retained=cur.config.reader.max_issues_retained,
             header_status=build_header_status(cur, user_id=uid),
             current_user=current_user(request),
+            csrf_token=current_csrf_token(request),
+            csp_nonce=current_csp_nonce(request),
         )
         return HTMLResponse(content=html)
 
@@ -1158,6 +1240,8 @@ def create_app(
             max_issues_retained=cur.config.reader.max_issues_retained,
             header_status=build_header_status(cur, user_id=uid),
             current_user=current_user(request),
+            csrf_token=current_csrf_token(request),
+            csp_nonce=current_csp_nonce(request),
         )
         return HTMLResponse(content=html)
 
@@ -1172,6 +1256,8 @@ def create_app(
             query=q,
             header_status=build_header_status(cur, user_id=uid),
             current_user=current_user(request),
+            csrf_token=current_csrf_token(request),
+            csp_nonce=current_csp_nonce(request),
         )
         return HTMLResponse(content=html)
 
@@ -1221,6 +1307,8 @@ def create_app(
             current_user=user,
             security_ctx=sec_ctx,
             users_ctx=usr_ctx,
+            csrf_token=current_csrf_token(request) if request is not None else "",
+            csp_nonce=current_csp_nonce(request) if request is not None else "",
         )
         return HTMLResponse(content=html, status_code=status_code)
 
@@ -1273,8 +1361,10 @@ def create_app(
                 }
             )
             updated = _sync_ingest_job_interval(updated)
-        except (ValidationError, ValueError) as exc:
-            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
+        except (ValidationError, ValueError, UnicodeEncodeError) as exc:
+            return _render_settings_page(
+                cur, section="feeds", error=str(exc), status_code=400, request=request
+            )
         _save_and_reload(updated)
         return RedirectResponse(url="/settings?section=feeds&msg=Feed+added", status_code=303)
 
@@ -1324,8 +1414,10 @@ def create_app(
                     new_feeds.append(feed.model_dump())
             updated = AppConfig.model_validate({**cur.config.model_dump(), "feeds": new_feeds})
             updated = _sync_ingest_job_interval(updated)
-        except (ValidationError, ValueError) as exc:
-            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
+        except (ValidationError, ValueError, UnicodeEncodeError) as exc:
+            return _render_settings_page(
+                cur, section="feeds", error=str(exc), status_code=400, request=request
+            )
         _save_and_reload(updated)
         return RedirectResponse(url="/settings?section=feeds&msg=Feed+updated", status_code=303)
 
@@ -1348,17 +1440,24 @@ def create_app(
             updated = AppConfig.model_validate(
                 {**cur.config.model_dump(), "group_icons": group_icons_cfg}
             )
-        except (ValidationError, ValueError) as exc:
-            return _render_settings_page(cur, section="feeds", error=str(exc), status_code=400)
+        except (ValidationError, ValueError, UnicodeEncodeError) as exc:
+            return _render_settings_page(
+                cur, section="feeds", error=str(exc), status_code=400, request=request
+            )
         _save_and_reload(updated)
         msg = quote(f"Group icon updated for {category}")
         return RedirectResponse(url=f"/settings?section=feeds&msg={msg}", status_code=303)
 
     @app.post("/settings/feeds/delete", response_model=None)
-    async def delete_feed(request: Request) -> RedirectResponse:
-        form = await _read_form(request)
-        url = form.get("url", "")
+    async def delete_feed(request: Request) -> RedirectResponse | HTMLResponse:
         cur = state["container"]
+        try:
+            form = await _read_form(request)
+        except (ValueError, UnicodeEncodeError) as exc:
+            return _render_settings_page(
+                cur, section="feeds", error=str(exc), status_code=400, request=request
+            )
+        url = form.get("url", "")
         remaining = [f for f in cur.config.feeds if f.url != url]
         updated = _sync_ingest_job_interval(cur.config.model_copy(update={"feeds": remaining}))
         _save_and_reload(updated)
@@ -1366,24 +1465,23 @@ def create_app(
 
     @app.post("/settings/update", response_model=None)
     async def update_settings(request: Request) -> RedirectResponse | HTMLResponse:
-        form = await _read_form(request)
+        cur = state["container"]
+        try:
+            form = await _read_form(request)
+        except (ValueError, UnicodeEncodeError) as exc:
+            return _render_settings_page(
+                cur, section="reader", error=str(exc), status_code=400, request=request
+            )
         section_id = form.get("section")
         sec = get_section(section_id or "reader")
-        cur = state["container"]
         try:
             updated = apply_form_updates(cur.config, form, section_id=section_id)
             if sec.id == "reader":
                 updated = _sync_ingest_job_interval(updated)
         except (ValidationError, ValueError) as exc:
-            html = cur.renderer.render_settings(
-                cur.config,
-                section=sec.id,
-                error=str(exc),
-                backups=_list_backups(cfg_path),
-                read_only=not is_config_writable(cfg_path),
-                header_status=build_header_status(cur),
+            return _render_settings_page(
+                cur, section=sec.id, error=str(exc), status_code=400, request=request
             )
-            return HTMLResponse(content=html, status_code=400)
         _save_and_reload(updated)
         return RedirectResponse(
             url=f"/settings?section={sec.id}&msg=Settings+saved", status_code=303
@@ -1391,10 +1489,20 @@ def create_app(
 
     @app.post("/settings/backups/restore", response_model=None)
     async def restore_backup(request: Request) -> RedirectResponse:
-        form = await _read_form(request)
-        filename = Path(form.get("filename", "")).name
-        backup_file = cfg_path.parent / "history" / filename
-        if not filename or not backup_file.exists():
+        try:
+            form = await _read_form(request)
+        except (ValueError, UnicodeEncodeError):
+            return RedirectResponse(
+                url="/settings?section=backups&err=Invalid+backup+request", status_code=303
+            )
+        raw_name = form.get("filename", "").strip()
+        if not _BACKUP_NAME_RE.fullmatch(raw_name):
+            return RedirectResponse(
+                url="/settings?section=backups&err=Backup+not+found", status_code=303
+            )
+        history_dir = (cfg_path.parent / "history").resolve()
+        backup_file = (history_dir / raw_name).resolve()
+        if not backup_file.is_relative_to(history_dir) or not backup_file.is_file():
             return RedirectResponse(
                 url="/settings?section=backups&err=Backup+not+found", status_code=303
             )
@@ -1406,11 +1514,12 @@ def create_app(
 
     @app.post("/settings/keywords/add", response_model=None)
     async def add_keyword(request: Request) -> RedirectResponse:
-        form = await _read_form(request)
+        try:
+            form = await _read_form(request)
+        except (ValueError, UnicodeEncodeError):
+            return RedirectResponse(url="/settings?section=rules", status_code=303)
         keyword = form.get("keyword", "").strip()
-        return_to = form.get("return_to", "/settings?section=rules")
-        if not return_to.startswith("/"):
-            return_to = "/settings?section=rules"
+        return_to = safe_local_redirect(form.get("return_to"), default="/settings?section=rules")
         cur = state["container"]
         if keyword:
             filters_dict = cur.config.filters.model_dump()

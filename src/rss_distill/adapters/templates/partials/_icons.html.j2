@@ -3,7 +3,7 @@
     <span class="{{ cls }} entity-icon-emoji" aria-hidden="true">{{ icon.value }}</span>
   {%- elif icon and icon.kind == "image" and icon.value -%}
     <span class="{{ cls }} entity-icon-wrap" aria-hidden="true">
-      <img class="entity-icon-img" src="{{ icon.value }}" alt="" loading="lazy" onerror="this.parentElement.classList.add('is-fallback')">
+      <img class="entity-icon-img" src="{{ icon.value }}" alt="" loading="lazy">
       {{ render_default_svg(fallback, "entity-icon-fallback") }}
     </span>
   {%- else -%}

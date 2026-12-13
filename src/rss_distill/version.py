@@ -1,5 +1,6 @@
 """Commit-hash and package version helpers."""
 
+import functools
 import os
 import shutil
 import subprocess
@@ -16,11 +17,8 @@ class BuildInfo(DomainModel):
     package_version: str
 
 
-def get_git_sha() -> str:
-    """Return commit SHA from RSS_DISTILL_GIT_SHA, local git HEAD, or 'dev'."""
-    env_sha = os.environ.get("RSS_DISTILL_GIT_SHA", "").strip()
-    if env_sha:
-        return env_sha
+@functools.lru_cache(maxsize=1)
+def _git_rev_parse_head() -> str:
     git_bin = shutil.which("git")
     if not git_bin:
         return "dev"
@@ -34,6 +32,14 @@ def get_git_sha() -> str:
         return out or "dev"
     except (OSError, subprocess.SubprocessError):
         return "dev"
+
+
+def get_git_sha() -> str:
+    """Return commit SHA from RSS_DISTILL_GIT_SHA, local git HEAD, or 'dev'."""
+    env_sha = os.environ.get("RSS_DISTILL_GIT_SHA", "").strip()
+    if env_sha:
+        return env_sha
+    return _git_rev_parse_head()
 
 
 def get_package_version() -> str:

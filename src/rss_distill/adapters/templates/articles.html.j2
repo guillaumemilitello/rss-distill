@@ -457,5 +457,5 @@
 
   <script type="application/json" id="feeds-meta-json">{{ feeds_meta | tojson }}</script>
   <script type="application/json" id="group-icons-json">{{ group_icons_meta | tojson }}</script>
-  <script>{% include "partials/_articles_script.js" %}</script>
+  <script nonce="{{ csp_nonce }}">{% include "partials/_articles_script.js" %}</script>
 {% endblock %}

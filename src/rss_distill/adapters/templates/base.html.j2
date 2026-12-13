@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)">
+  {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
   <title>{% block title %}{{ site_title }}{% endblock %}</title>
-  <script>
+  <script nonce="{{ csp_nonce }}">
     (function () {
       try {
         var t = localStorage.getItem("rss-distill-theme");
@@ -43,6 +44,7 @@
     </div>
 
     <div class="topbar-right">
+      {% if not hide_nav %}
       <nav class="nav-tabs" aria-label="Primary navigation">
         <a href="/articles" class="nav-tab {% if active_tab == 'articles' %}active{% endif %}">
           Articles
@@ -53,6 +55,7 @@
           <a href="/diagnostics" class="nav-tab {% if active_tab == 'diagnostics' %}active{% endif %}">Diagnostics</a>
         {% endif %}
       </nav>
+      {% endif %}
 
       <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
         <svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -88,7 +91,7 @@
     </main>
   </div>
 
-  {% if not hide_bottom_nav %}
+  {% if not hide_bottom_nav and not hide_nav %}
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
       <a href="/articles" class="mobile-bnav-item {% if active_tab == 'articles' and view_mode != 'saved' %}active{% endif %}" data-bnav="all">
         <span class="mobile-bnav-icon-wrap">
@@ -136,8 +139,14 @@
     <button type="button" id="app-toast-action" class="app-toast-btn" style="display:none;"></button>
   </div>
 
-  <script>
+  <script nonce="{{ csp_nonce }}">
     (function () {
+      document.addEventListener("error", function (ev) {
+        var target = ev.target;
+        if (target && target.tagName === "IMG" && target.classList && target.classList.contains("entity-icon-img")) {
+          if (target.parentElement) target.parentElement.classList.add("is-fallback");
+        }
+      }, true);
       var btn = document.getElementById("theme-toggle-btn");
       if (!btn) return;
       function resolvedTheme() {

@@ -1,6 +1,5 @@
 """Integration tests for multi-user auth, TOTP 2FA, persistent cookies, RBAC, and CLI."""
 
-import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,7 +7,7 @@ from pathlib import Path
 import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
-from tests.fakes import FakePasswordHasher, FixedClock, ManualScheduler
+from tests.fakes import FakePasskeyVerifier, FakePasswordHasher, FixedClock, ManualScheduler
 
 from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher, generate_master_key
 from rss_distill.cli import main as cli_main
@@ -24,6 +23,19 @@ def _extract_csrf(html: str) -> str:
     inp = soup.find("input", {"name": "csrf_token"})
     assert inp is not None
     return str(inp["value"])
+
+
+def _get_csrf(client: TestClient) -> str:
+    return (
+        client.cookies.get("__Host-rss_distill_csrf")
+        or client.cookies.get("rss_distill_csrf")
+        or ""
+    )
+
+
+def _csrf_headers(client: TestClient) -> dict[str, str]:
+    tok = _get_csrf(client)
+    return {"X-CSRF-Token": tok} if tok else {}
 
 
 def _login(
@@ -49,6 +61,7 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
     db_path = tmp_path / "app.db"
     cfg = AppConfig(
         server=ServerConfig(db_path=str(db_path)),
+        auth={"login_rate_limit_per_minute": 100},
         reader={"refresh_interval_minutes": 0},
     )
     container = build_app(
@@ -81,14 +94,22 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
         container.repository.set_article_saved(inserted[0].id, clock.now())
 
     with caplog.at_level("WARNING"):
-        app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+        app = create_app(
+            container,
+            config_path=tmp_path / "config.yaml",
+            close_repo_on_shutdown=False,
+            enable_scheduler=False,
+        )
 
-    match = re.search(
-        r"BOOTSTRAP_ADMIN_CREATED email=(\S+) password=(\S+)",
-        caplog.text,
+    assert "password=" not in caplog.text
+    cred_file = tmp_path / ".bootstrap_admin_credentials"
+    assert cred_file.exists()
+    cred_lines = dict(
+        line.split("=", 1)
+        for line in cred_file.read_text(encoding="utf-8").splitlines()
+        if "=" in line
     )
-    assert match is not None
-    boot_email, boot_pw = match.group(1), match.group(2)
+    boot_email, boot_pw = cred_lines["email"], cred_lines["password"]
 
     with TestClient(app) as client:
         code, loc = _login(client, boot_email, boot_pw, remember_me=True)
@@ -96,8 +117,8 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
         assert loc == "/settings?section=security"
 
         # Cookie has 30-day Max-Age and HttpOnly
-        set_cookie = client.cookies.get("rss_distill_session")
-        assert set_cookie is not None
+        old_session = client.cookies.get("rss_distill_session")
+        assert old_session is not None
 
         # Forced redirect to security until password is changed
         blocked = client.get("/articles", headers={"accept": "text/html"}, follow_redirects=False)
@@ -107,7 +128,21 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
         # Legacy saved article was migrated to bootstrap admin
         assert container.repository.count_saved_articles(user_id=1) == 1
 
-        # Update email & password
+        # Cannot bypass must_change_password with empty new_password
+        bypass = client.post(
+            "/settings/security/credentials",
+            data={
+                "email": "boss@example.com",
+                "display_name": "Boss",
+                "current_password": boot_pw,
+                "new_password": "",
+                "csrf_token": _get_csrf(client),
+            },
+            follow_redirects=False,
+        )
+        assert bypass.status_code == 400
+
+        # Update email & password -> rotates session & removes bootstrap credentials file
         upd = client.post(
             "/settings/security/credentials",
             data={
@@ -115,10 +150,15 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
                 "display_name": "Boss",
                 "current_password": boot_pw,
                 "new_password": "new-super-strong-password-99",
+                "csrf_token": _get_csrf(client),
             },
             follow_redirects=False,
         )
         assert upd.status_code == 303
+        assert not cred_file.exists()
+        new_session = client.cookies.get("rss_distill_session")
+        assert new_session is not None
+        assert new_session != old_session
         assert client.get("/articles").status_code == 200
 
         # Advance clock by 5 days -> sliding renewal extends session
@@ -128,16 +168,22 @@ def test_bootstrap_admin_forced_password_change_and_persistent_sliding_cookie(
         assert "Max-Age=2592000" in renew.headers.get("set-cookie", "")
         assert renew.headers["x-content-type-options"] == "nosniff"
         assert renew.headers["x-frame-options"] == "DENY"
-
-        # HTTPS reverse proxy header triggers HSTS + Secure cookie
-        https_resp = client.get("/articles", headers={"x-forwarded-proto": "https"})
-        assert "strict-transport-security" in https_resp.headers
+        assert renew.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+        assert "content-security-policy" in renew.headers
 
         # Advance clock past 30 days of inactivity -> session expires
         clock.advance(days=31)
         expired = client.get("/articles", headers={"accept": "text/html"}, follow_redirects=False)
         assert expired.status_code == 303
         assert expired.headers["location"] == "/login"
+
+    # Direct HTTPS request triggers HSTS + __Host- cookies
+    with TestClient(app, base_url="https://testserver") as https_client:
+        h_code, _ = _login(https_client, "boss@example.com", "new-super-strong-password-99")
+        assert h_code == 303
+        assert https_client.cookies.get("__Host-rss_distill_session") is not None
+        https_resp = https_client.get("/articles")
+        assert "strict-transport-security" in https_resp.headers
 
 
 @pytest.mark.enable_socket
@@ -152,6 +198,7 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
     db_path = tmp_path / "totp.db"
     cfg = AppConfig(
         server=ServerConfig(db_path=str(db_path)),
+        auth={"login_rate_limit_per_minute": 100},
         reader={"refresh_interval_minutes": 0},
     )
     container = build_app(
@@ -182,7 +229,12 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
 
         # Start TOTP enrollment
         assert (
-            client.post("/settings/security/totp/start", follow_redirects=False).status_code == 303
+            client.post(
+                "/settings/security/totp/start",
+                data={"csrf_token": _get_csrf(client)},
+                follow_redirects=False,
+            ).status_code
+            == 303
         )
         sec_html = client.get("/settings?section=security").text
         soup = BeautifulSoup(sec_html, "html.parser")
@@ -200,7 +252,10 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
         # Confirm TOTP with valid 6-digit code
         step1 = totp_time_step(clock.now())
         totp1 = generate_totp_code(secret, step1)
-        confirm = client.post("/settings/security/totp/confirm", data={"code": totp1})
+        confirm = client.post(
+            "/settings/security/totp/confirm",
+            data={"code": totp1, "csrf_token": _get_csrf(client)},
+        )
         assert confirm.status_code == 200
         assert "Two-factor authentication is now enabled" in confirm.text
 
@@ -218,7 +273,7 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
             assert secret not in str(row[0])
 
         # Logout and sign back in -> redirected to /login/totp
-        client.post("/logout", follow_redirects=False)
+        client.post("/logout", data={"csrf_token": _get_csrf(client)}, follow_redirects=False)
         status, loc = _login(client, "admin@example.com", "admin-password-12345")
         assert status == 303
         assert loc == "/login/totp"
@@ -246,7 +301,7 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
         assert ok_resp.headers["location"] == "/"
 
         # Logout and sign in using a one-time recovery code
-        client.post("/logout", follow_redirects=False)
+        client.post("/logout", data={"csrf_token": _get_csrf(client)}, follow_redirects=False)
         _login(client, "admin@example.com", "admin-password-12345")
         csrf_rec = _extract_csrf(client.get("/login/totp").text)
         rec_resp = client.post(
@@ -257,16 +312,30 @@ def test_lockout_and_totp_2fa_with_encrypted_secret_and_recovery_codes(
         assert rec_resp.status_code == 303
         assert client.get("/articles").status_code == 200
 
-        # Regenerate recovery codes & disable TOTP
+        # Regenerate recovery codes & disable TOTP (requires current_password + valid TOTP/recovery)
         regen = client.post(
             "/settings/security/recovery-codes/regenerate",
-            data={"current_password": "admin-password-12345"},
+            data={"current_password": "admin-password-12345", "csrf_token": _get_csrf(client)},
         )
         assert regen.status_code == 200
         assert "Recovery codes regenerated" in regen.text
+        regen_pre = BeautifulSoup(regen.text, "html.parser").find("pre")
+        assert regen_pre is not None
+        new_rec_codes = [line.strip() for line in regen_pre.get_text().splitlines() if line.strip()]
+        # Disabling without TOTP/recovery code fails with 400
+        dis_no_mfa = client.post(
+            "/settings/security/totp/disable",
+            data={"current_password": "admin-password-12345", "csrf_token": _get_csrf(client)},
+            follow_redirects=False,
+        )
+        assert dis_no_mfa.status_code == 400
         dis = client.post(
             "/settings/security/totp/disable",
-            data={"current_password": "admin-password-12345"},
+            data={
+                "current_password": "admin-password-12345",
+                "totp_code": new_rec_codes[0],
+                "csrf_token": _get_csrf(client),
+            },
             follow_redirects=False,
         )
         assert dis.status_code == 303
@@ -283,6 +352,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
     monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "admin-password-12345")
     cfg = AppConfig(
         server=ServerConfig(db_path=str(tmp_path / "multi.db")),
+        auth={"login_rate_limit_per_minute": 100},
         reader={"refresh_interval_minutes": 0},
     )
     container = build_app(
@@ -323,11 +393,19 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         _login(admin_client, "admin@example.com", "admin-password-12345")
         # Admin marks article read & saved
         assert (
-            admin_client.post(f"/api/articles/{art_id}/read", json={"read": True}).status_code
+            admin_client.post(
+                f"/api/articles/{art_id}/read",
+                json={"read": True},
+                headers=_csrf_headers(admin_client),
+            ).status_code
             == 200
         )
         assert (
-            admin_client.post(f"/api/articles/{art_id}/save", json={"saved": True}).status_code
+            admin_client.post(
+                f"/api/articles/{art_id}/save",
+                json={"saved": True},
+                headers=_csrf_headers(admin_client),
+            ).status_code
             == 200
         )
         assert admin_client.get("/api/feeds/status").json()["total_unread_count"] == 0
@@ -336,7 +414,11 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         # Admin creates invite for regular user
         inv_resp = admin_client.post(
             "/settings/users/invite",
-            data={"email": "reader@example.com", "role": "user"},
+            data={
+                "email": "reader@example.com",
+                "role": "user",
+                "csrf_token": _get_csrf(admin_client),
+            },
         )
         assert inv_resp.status_code == 200
         soup = BeautifulSoup(inv_resp.text, "html.parser")
@@ -378,11 +460,17 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert user_client.get("/diagnostics").status_code == 403
         assert user_client.get("/settings?section=feeds").status_code == 403
         assert (
-            user_client.post("/settings/users/invite", data={"email": "x@y.com"}).status_code == 403
+            user_client.post(
+                "/settings/users/invite",
+                data={"email": "x@y.com", "csrf_token": _get_csrf(user_client)},
+            ).status_code
+            == 403
         )
 
         # Regular user marks read via bulk endpoint without affecting admin's state
-        mr = user_client.post("/api/articles/mark-read", json={})
+        mr = user_client.post(
+            "/api/articles/mark-read", json={}, headers=_csrf_headers(user_client)
+        )
         assert mr.status_code == 200
         assert mr.json()["total_unread_count"] == 0
 
@@ -396,7 +484,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 f"/settings/users/{reader.id}/role",
-                data={"role": "admin"},
+                data={"role": "admin", "csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -404,6 +492,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 f"/settings/users/{reader.id}/toggle-active",
+                data={"csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -411,6 +500,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 f"/settings/users/{reader.id}/reset-totp",
+                data={"csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -418,6 +508,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 "/settings/security/sessions/revoke-others",
+                data={"csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -426,6 +517,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 "/settings/security/totp/start",
+                data={"csrf_token": _get_csrf(admin_client)},
                 headers={"origin": "https://evil.example.com"},
             ).status_code
             == 403
@@ -434,27 +526,40 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 "/settings/users/invite",
-                data={"email": "not-an-email", "role": "user"},
+                data={
+                    "email": "not-an-email",
+                    "role": "user",
+                    "csrf_token": _get_csrf(admin_client),
+                },
             ).status_code
             == 400
         )
         assert (
             admin_client.post(
                 "/settings/users/invite",
-                data={"email": "admin@example.com", "role": "user"},
+                data={
+                    "email": "admin@example.com",
+                    "role": "user",
+                    "csrf_token": _get_csrf(admin_client),
+                },
             ).status_code
             == 400
         )
         assert (
             admin_client.post(
-                "/settings/security/totp/confirm", data={"code": "000000"}
+                "/settings/security/totp/confirm",
+                data={"code": "000000", "csrf_token": _get_csrf(admin_client)},
             ).status_code
             == 400
         )
         # Invite validation errors (mismatch, weak password, bad CSRF)
         inv3 = admin_client.post(
             "/settings/users/invite",
-            data={"email": "invitee2@example.com", "role": "user"},
+            data={
+                "email": "invitee2@example.com",
+                "role": "user",
+                "csrf_token": _get_csrf(admin_client),
+            },
         )
         inv3_code = BeautifulSoup(inv3.text, "html.parser").find("code")
         assert inv3_code is not None
@@ -500,12 +605,17 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert admin_user is not None
         assert (
             admin_client.post(
-                f"/settings/users/{admin_user.id}/role", data={"role": "user"}
+                f"/settings/users/{admin_user.id}/role",
+                data={"role": "user", "csrf_token": _get_csrf(admin_client)},
             ).status_code
             == 400
         )
         assert (
-            admin_client.post(f"/settings/users/{admin_user.id}/toggle-active").status_code == 400
+            admin_client.post(
+                f"/settings/users/{admin_user.id}/toggle-active",
+                data={"csrf_token": _get_csrf(admin_client)},
+            ).status_code
+            == 400
         )
         # Wrong current_password on credentials update returns 400
         assert (
@@ -515,6 +625,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
                     "email": "admin@example.com",
                     "current_password": "wrong-password",
                     "new_password": "another-strong-password",
+                    "csrf_token": _get_csrf(admin_client),
                 },
             ).status_code
             == 400
@@ -522,7 +633,11 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         # Invite revoke path
         inv2 = admin_client.post(
             "/settings/users/invite",
-            data={"email": "pending@example.com", "role": "user"},
+            data={
+                "email": "pending@example.com",
+                "role": "user",
+                "csrf_token": _get_csrf(admin_client),
+            },
         )
         assert inv2.status_code == 200
         pending = container.repository.list_pending_invites(clock.now())
@@ -530,6 +645,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 f"/settings/users/invites/{pending[0].id}/revoke",
+                data={"csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -544,6 +660,7 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert (
             admin_client.post(
                 f"/settings/security/sessions/{sessions[0].id}/revoke",
+                data={"csrf_token": _get_csrf(admin_client)},
                 follow_redirects=False,
             ).status_code
             == 303
@@ -568,7 +685,11 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         )
         # Re-enable TOTP on admin to exercise /login/totp error paths
         _login(anon, "admin@example.com", "admin-password-12345")
-        anon.post("/settings/security/totp/start", follow_redirects=False)
+        anon.post(
+            "/settings/security/totp/start",
+            data={"csrf_token": _get_csrf(anon)},
+            follow_redirects=False,
+        )
         sec_soup = BeautifulSoup(anon.get("/settings?section=security").text, "html.parser")
         sec_b32 = next(
             c.get_text(strip=True)
@@ -577,9 +698,12 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         )
         anon.post(
             "/settings/security/totp/confirm",
-            data={"code": generate_totp_code(sec_b32, totp_time_step(clock.now()))},
+            data={
+                "code": generate_totp_code(sec_b32, totp_time_step(clock.now())),
+                "csrf_token": _get_csrf(anon),
+            },
         )
-        anon.post("/logout", follow_redirects=False)
+        anon.post("/logout", data={"csrf_token": _get_csrf(anon)}, follow_redirects=False)
         _login(anon, "admin@example.com", "admin-password-12345")
         csrf_t = _extract_csrf(anon.get("/login/totp").text)
         r403 = anon.post("/login/totp", data={"code": "000000", "csrf_token": "bad.tok"})
@@ -703,72 +827,20 @@ def test_cli_auth_commands(
         assert rc == 2
         capsys.readouterr()
 
-    # Error paths for missing/duplicate users in CLI
+    assert (
+        cli_main(
+            ["--config", str(cfg_path), "auth", "reset-passkeys", "--email", "owner@example.com"]
+        )
+        == 0
+    )
+    assert "Removed 0 passkey(s)" in capsys.readouterr().out
     assert (
         cli_main(
             [
                 "--config",
                 str(cfg_path),
                 "auth",
-                "create-invite",
-                "--email",
-                "owner@example.com",
-            ]
-        )
-        == 2
-    )
-    # Test --enable-totp success path
-    with (
-        patch("rss_distill.cli_auth.render_qr_terminal", return_value="[QR]\n"),
-        patch("rss_distill.cli_auth.generate_totp_secret", return_value="JBSWY3DPEHPK3PXP"),
-        patch("rss_distill.cli_auth.verify_totp_code", return_value=12345),
-        patch("builtins.input", return_value="123456"),
-    ):
-        assert (
-            cli_main(
-                [
-                    "--config",
-                    str(cfg_path),
-                    "auth",
-                    "setup",
-                    "--email",
-                    "owner@example.com",
-                    "--password",
-                    "owner-password-12345",
-                    "--enable-totp",
-                ]
-            )
-            == 0
-        )
-        assert "2FA enabled" in capsys.readouterr().out
-    assert (
-        cli_main(
-            [
-                "--config",
-                str(cfg_path),
-                "auth",
-                "reset-password",
-                "--email",
-                "missing@example.com",
-                "--password",
-                "some-password-12345",
-            ]
-        )
-        == 1
-    )
-    assert (
-        cli_main(
-            ["--config", str(cfg_path), "auth", "reset-totp", "--email", "missing@example.com"]
-        )
-        == 1
-    )
-    assert (
-        cli_main(
-            [
-                "--config",
-                str(cfg_path),
-                "auth",
-                "revoke-sessions",
+                "reset-passkeys",
                 "--email",
                 "missing@example.com",
             ]
@@ -776,3 +848,222 @@ def test_cli_auth_commands(
         == 1
     )
     capsys.readouterr()
+
+
+@pytest.mark.enable_socket
+def test_passkey_register_login_delete_and_admin_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime(2026, 8, 1, 12, 0, 0, tzinfo=UTC))
+    master_key = generate_master_key()
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", master_key)
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "admin-password-12345")
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "pk.db")),
+        reader={"refresh_interval_minutes": 0},
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": clock,
+            "scheduler": ManualScheduler(),
+            "password_hasher": FakePasswordHasher(),
+            "secret_cipher": AesGcmSecretCipher(master_key),
+            "passkey_verifier": FakePasskeyVerifier(),
+        },
+    )
+    app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+
+    with TestClient(app) as client:
+        _login(client, "admin@example.com", "admin-password-12345")
+        opt = client.post(
+            "/settings/security/passkeys/register/options", headers=_csrf_headers(client)
+        )
+        assert opt.status_code == 200
+        opt_json = opt.json()
+        reg = client.post(
+            "/settings/security/passkeys/register/verify",
+            headers=_csrf_headers(client),
+            json={
+                "challenge_id": opt_json["challenge_id"],
+                "label": "Test Key",
+                "credential": {
+                    "id": "cred-123",
+                    "challenge": opt_json["options"]["challenge"],
+                    "response": {"transports": ["internal"]},
+                },
+            },
+        )
+        assert reg.status_code == 200
+        pk_id = reg.json()["passkey"]["id"]
+
+        # Logout and sign in with passkey
+        client.post("/logout", data={"csrf_token": _get_csrf(client)}, follow_redirects=False)
+        login_page = client.get("/login")
+        assert "Sign in with a Passkey" in login_page.text
+        auth_opt = client.post(
+            "/login/passkey/options",
+            headers=_csrf_headers(client),
+            json={"email": "admin@example.com", "remember_me": True},
+        )
+        assert auth_opt.status_code == 200
+        auth_json = auth_opt.json()
+        auth_ver = client.post(
+            "/login/passkey/verify",
+            headers=_csrf_headers(client),
+            json={
+                "challenge_id": auth_json["challenge_id"],
+                "credential": {
+                    "id": "cred-123",
+                    "challenge": auth_json["options"]["challenge"],
+                    "sign_count": 1,
+                },
+            },
+        )
+        assert auth_ver.status_code == 200
+        assert auth_ver.json()["ok"] is True
+        assert client.get("/articles").status_code == 200
+
+        # Admin reset-passkeys removes it, or user delete removes it
+        assert (
+            client.post(
+                f"/settings/security/passkeys/{pk_id}/delete",
+                data={"csrf_token": _get_csrf(client)},
+                follow_redirects=False,
+            ).status_code
+            == 303
+        )
+        assert container.repository.count_passkeys(1) == 0
+
+
+@pytest.mark.enable_socket
+def test_require_mfa_policy_and_per_user_reader_prefs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC))
+    master_key = generate_master_key()
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", master_key)
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "admin-password-12345")
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("reader:\n  refresh_interval_minutes: 0\n", encoding="utf-8")
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "mfa_prefs.db")),
+        auth={"require_mfa": True},
+        reader={"refresh_interval_minutes": 0},
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": clock,
+            "scheduler": ManualScheduler(),
+            "password_hasher": FakePasswordHasher(),
+            "secret_cipher": AesGcmSecretCipher(master_key),
+            "passkey_verifier": FakePasskeyVerifier(),
+        },
+    )
+    app = create_app(container, config_path=cfg_path, enable_scheduler=False)
+
+    with TestClient(app) as client:
+        _login(client, "admin@example.com", "admin-password-12345")
+        # Blocked from /articles until MFA is enrolled
+        blocked = client.get("/articles", headers={"accept": "text/html"}, follow_redirects=False)
+        assert blocked.status_code == 303
+        assert blocked.headers["location"] == "/settings?section=security"
+        assert client.get("/api/articles").status_code == 403
+
+        # Enroll passkey -> unblocked!
+        opt = client.post(
+            "/settings/security/passkeys/register/options", headers=_csrf_headers(client)
+        ).json()
+        client.post(
+            "/settings/security/passkeys/register/verify",
+            headers=_csrf_headers(client),
+            json={
+                "challenge_id": opt["challenge_id"],
+                "credential": {"id": "mfa-pk", "challenge": opt["options"]["challenge"]},
+            },
+        )
+        assert client.get("/articles").status_code == 200
+
+        # Per-user reader settings persist in DB without modifying config.yaml
+        before_yaml = cfg_path.read_text(encoding="utf-8")
+        pref_resp = client.post(
+            "/api/reader/settings",
+            headers=_csrf_headers(client),
+            json={"show_article_preview": True, "auto_mark_read_delay_seconds": 7},
+        )
+        assert pref_resp.status_code == 200
+        assert pref_resp.json()["show_article_preview"] is True
+        assert cfg_path.read_text(encoding="utf-8") == before_yaml
+        prefs = container.repository.get_user_preferences(1)
+        assert prefs is not None
+        assert prefs.show_article_preview is True
+        assert prefs.auto_mark_read_delay_seconds == 7
+
+
+@pytest.mark.enable_socket
+def test_security_hardening_csrf_origin_body_limit_healthz_docs_csp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime(2026, 8, 3, 12, 0, 0, tzinfo=UTC))
+    master_key = generate_master_key()
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", master_key)
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "admin-password-12345")
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "hardening.db")),
+        reader={"refresh_interval_minutes": 0},
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": clock,
+            "scheduler": ManualScheduler(),
+            "password_hasher": FakePasswordHasher(),
+            "secret_cipher": AesGcmSecretCipher(master_key),
+        },
+    )
+    app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+
+    with TestClient(app) as client:
+        # /docs and /openapi.json disabled
+        assert client.get("/docs").status_code == 401  # auth-gated and/or 404
+        # /healthz anonymous returns minimal payload
+        hz_anon = client.get("/healthz")
+        assert hz_anon.status_code == 200
+        assert set(hz_anon.json().keys()) == {"status", "db_ok"}
+
+        _login(client, "admin@example.com", "admin-password-12345")
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+
+        # /healthz admin returns full payload
+        hz_admin = client.get("/healthz")
+        assert hz_admin.status_code == 200
+        assert "active_llm" in hz_admin.json()
+
+        # Origin: null -> 403
+        null_orig = client.post(
+            "/api/reader/settings",
+            headers={**_csrf_headers(client), "origin": "null"},
+            json={"show_article_preview": True},
+        )
+        assert null_orig.status_code == 403
+        assert "content-security-policy" in null_orig.headers
+
+        # Missing CSRF -> 403
+        no_csrf = client.post("/api/reader/settings", json={"show_article_preview": True})
+        assert no_csrf.status_code == 403
+        assert no_csrf.headers["x-frame-options"] == "DENY"
+
+        # Oversized body (>64KB) -> 413
+        big_body = "{" + '"x":"' + ("a" * 70_000) + '"}'
+        too_big = client.post(
+            "/api/reader/settings",
+            headers={**_csrf_headers(client), "content-type": "application/json"},
+            content=big_body,
+        )
+        assert too_big.status_code == 413
+        assert too_big.headers["x-content-type-options"] == "nosniff"

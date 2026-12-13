@@ -6,6 +6,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from rss_distill.config import AppConfig
+from rss_distill.core.canonical import is_safe_http_url
 from rss_distill.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYSTEM
 from rss_distill.domain import (
     ArchiveView,
@@ -24,6 +25,12 @@ from rss_distill.settings_schema import SETTINGS_SECTIONS, get_config_value
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
+def _safe_url_filter(value: str | None) -> str:
+    if value and is_safe_http_url(value):
+        return value
+    return "#"
+
+
 class JinjaRenderer:
     """Renderer implementation using Jinja2 with autoescape enabled."""
 
@@ -34,6 +41,7 @@ class JinjaRenderer:
             autoescape=select_autoescape(["html", "j2"], default_for_string=True),
         )
         self._env.globals["get_config_value"] = get_config_value
+        self._env.filters["safe_url"] = _safe_url_filter
 
     def render_issue(
         self,
@@ -43,6 +51,8 @@ class JinjaRenderer:
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the 2-pane Reading page (issue sidebar + selected Issue)."""
         template = self._env.get_template("issue.html.j2")
@@ -57,6 +67,8 @@ class JinjaRenderer:
             max_issues_retained=max_issues_retained,
             header_status=header_status,
             current_user=current_user,
+            csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
         )
 
     def render_archive(self, view: ArchiveView) -> str:
@@ -69,6 +81,8 @@ class JinjaRenderer:
         *,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the lazy-loaded Articles explorer page."""
         template = self._env.get_template("articles.html.j2")
@@ -147,6 +161,8 @@ class JinjaRenderer:
             config_read_only=view.config_read_only,
             header_status=header_status,
             current_user=current_user,
+            csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
         )
 
     def render_settings(
@@ -165,6 +181,8 @@ class JinjaRenderer:
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the 2-pane schema-driven Settings page."""
         template = self._env.get_template("settings.html.j2")
@@ -199,6 +217,8 @@ class JinjaRenderer:
             current_user=current_user,
             security_ctx=security_ctx or {},
             users_ctx=users_ctx or {},
+            csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
         )
 
     def render_diagnostics(
@@ -209,6 +229,8 @@ class JinjaRenderer:
         query: str = "",
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the Diagnostics page."""
         template = self._env.get_template("diagnostics.html.j2")
@@ -219,6 +241,8 @@ class JinjaRenderer:
             query=query,
             header_status=header_status,
             current_user=current_user,
+            csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
         )
 
     def render_login(
@@ -227,6 +251,8 @@ class JinjaRenderer:
         error: str | None = None,
         email: str = "",
         csrf_token: str = "",
+        csp_nonce: str = "",
+        passkey_available: bool = False,
     ) -> str:
         """Render the email/password login page."""
         template = self._env.get_template("login.html.j2")
@@ -235,6 +261,9 @@ class JinjaRenderer:
             error=error,
             email=email,
             csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
+            passkey_available=passkey_available,
+            hide_nav=True,
         )
 
     def render_login_totp(
@@ -242,6 +271,7 @@ class JinjaRenderer:
         *,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the 2FA TOTP verification page."""
         template = self._env.get_template("login_totp.html.j2")
@@ -249,6 +279,8 @@ class JinjaRenderer:
             site_title=self._title,
             error=error,
             csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
+            hide_nav=True,
         )
 
     def render_invite_accept(
@@ -259,6 +291,7 @@ class JinjaRenderer:
         token: str,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render the one-time invite acceptance page."""
         template = self._env.get_template("invite_accept.html.j2")
@@ -269,4 +302,6 @@ class JinjaRenderer:
             token=token,
             error=error,
             csrf_token=csrf_token,
+            csp_nonce=csp_nonce,
+            hide_nav=True,
         )

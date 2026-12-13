@@ -1,5 +1,6 @@
 """Configuration loading and validation for rss_distill."""
 
+import ipaddress
 import os
 import re
 import shutil
@@ -36,13 +37,76 @@ class ServerConfig(ConfigModel):
 
 
 class AuthConfig(ConfigModel):
-    """Authentication, session cookie, invite, and TOTP settings."""
+    """Authentication, session cookie, invite, TOTP, and Passkey settings."""
 
     session_days: int = Field(default=30, ge=1, le=365)
     session_renewal_threshold_minutes: int = Field(default=60, ge=1, le=1440)
     invite_ttl_hours: int = Field(default=24, ge=1, le=168)
     trust_proxy_headers: bool = True
+    trusted_proxies: list[str] = Field(
+        default_factory=lambda: ["127.0.0.1", "::1", "172.16.0.0/12"]
+    )
+    public_origin: str | None = None
+    webauthn_rp_id: str | None = None
+    webauthn_rp_name: str = "RSS Distill"
+    require_mfa: bool = False
     totp_issuer: str = "RSS Distill"
+    login_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
+    max_concurrent_password_hashes: int = Field(default=2, ge=1, le=16)
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def validate_trusted_proxies(cls, value: list[str]) -> list[str]:
+        """Ensure every trusted proxy entry is a valid IP address or CIDR network."""
+        cleaned: list[str] = []
+        for entry in value:
+            text = entry.strip()
+            if not text:
+                continue
+            try:
+                ipaddress.ip_network(text, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Invalid trusted_proxies entry '{entry}': {exc}") from exc
+            cleaned.append(text)
+        return cleaned
+
+    @field_validator("public_origin")
+    @classmethod
+    def validate_public_origin(cls, value: str | None) -> str | None:
+        """Ensure public_origin is a bare http(s) origin without path, query, or fragment."""
+        if value is None:
+            return None
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"auth.public_origin must be http(s)://host[:port]: '{value}'")
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.params:
+            raise ValueError(
+                f"auth.public_origin must not contain a path, query, or fragment: '{value}'"
+            )
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+    @field_validator("webauthn_rp_id")
+    @classmethod
+    def validate_webauthn_rp_id(cls, value: str | None) -> str | None:
+        """Ensure webauthn_rp_id is a bare lowercase hostname without scheme, port, or path."""
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if (
+            "://" in cleaned
+            or "/" in cleaned
+            or ":" in cleaned
+            or any(c.isspace() for c in cleaned)
+        ):
+            raise ValueError(
+                f"auth.webauthn_rp_id must be a bare hostname (no scheme/port/path): '{value}'"
+            )
+        return cleaned
 
 
 class ReaderConfig(ConfigModel):

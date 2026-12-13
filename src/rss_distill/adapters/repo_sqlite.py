@@ -20,9 +20,12 @@ from rss_distill.domain import (
     ArticleStatus,
     AuthInvite,
     AuthMfaChallenge,
+    AuthPasskey,
     AuthRecoveryCode,
     AuthSession,
     AuthUser,
+    AuthWebAuthnChallenge,
+    AutoMarkReadMode,
     CachedIcon,
     ClusterKind,
     Feed,
@@ -30,12 +33,14 @@ from rss_distill.domain import (
     IgnoreReason,
     Issue,
     IssueView,
+    MobileAfterMarkRead,
     ModelTokenUsage,
     NewArticle,
     Run,
     RunStatus,
     RunTrigger,
     Story,
+    UserPreferences,
     UserRole,
 )
 from rss_distill.ports import RepositoryError
@@ -150,11 +155,57 @@ def _row_to_auth_session(row: sqlite3.Row) -> AuthSession:
 
 
 def _row_to_auth_mfa_challenge(row: sqlite3.Row) -> AuthMfaChallenge:
+    attempts = int(row["attempts"]) if "attempts" in set(row.keys()) else 0
     return AuthMfaChallenge(
         token_hash=str(row["token_hash"]),
         user_id=int(row["user_id"]),
         remember_me=bool(row["remember_me"]),
         expires_at=datetime.fromisoformat(str(row["expires_at"])),
+        attempts=attempts,
+    )
+
+
+def _row_to_auth_passkey(row: sqlite3.Row) -> AuthPasskey:
+    raw_transports = json.loads(str(row["transports_json"] or "[]"))
+    transports = [str(t) for t in raw_transports] if isinstance(raw_transports, list) else []
+    return AuthPasskey(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        credential_id=str(row["credential_id"]),
+        public_key=bytes(row["public_key"]),
+        sign_count=int(row["sign_count"]),
+        transports=transports,
+        aaguid=str(row["aaguid"]),
+        label=str(row["label"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        last_used_at=_parse_dt(row["last_used_at"]),
+    )
+
+
+def _row_to_auth_webauthn_challenge(row: sqlite3.Row) -> AuthWebAuthnChallenge:
+    purpose = str(row["purpose"])
+    if purpose not in ("register", "authenticate"):
+        raise RepositoryError(f"Invalid webauthn challenge purpose: {purpose!r}")
+    return AuthWebAuthnChallenge(
+        token_hash=str(row["token_hash"]),
+        user_id=int(row["user_id"]) if row["user_id"] is not None else None,
+        purpose=cast(Any, purpose),
+        challenge_b64=str(row["challenge_b64"]),
+        remember_me=bool(row["remember_me"]),
+        expires_at=datetime.fromisoformat(str(row["expires_at"])),
+    )
+
+
+def _row_to_user_preferences(row: sqlite3.Row) -> UserPreferences:
+    preview_raw = row["show_article_preview"]
+    delay_raw = row["auto_mark_read_delay_seconds"]
+    return UserPreferences(
+        user_id=int(row["user_id"]),
+        show_article_preview=bool(preview_raw) if preview_raw is not None else None,
+        auto_mark_read_mode=cast(AutoMarkReadMode | None, row["auto_mark_read_mode"]),
+        auto_mark_read_delay_seconds=int(delay_raw) if delay_raw is not None else None,
+        mobile_after_mark_read=cast(MobileAfterMarkRead | None, row["mobile_after_mark_read"]),
+        updated_at=datetime.fromisoformat(str(row["updated_at"])),
     )
 
 
@@ -2020,7 +2071,7 @@ class SqliteRepository:
             raise RepositoryError(f"delete_all_sessions failed: {exc}") from exc
 
     def prune_expired_auth_records(self, now: datetime) -> int:
-        """Remove expired sessions and MFA challenges."""
+        """Remove expired sessions, challenges, and expired/used invites."""
         try:
             now_iso = now.isoformat()
             c1 = self._conn.execute(
@@ -2029,7 +2080,14 @@ class SqliteRepository:
             c2 = self._conn.execute(
                 "DELETE FROM auth_mfa_challenges WHERE expires_at <= ?", (now_iso,)
             ).rowcount
-            return int(c1) + int(c2)
+            c3 = self._conn.execute(
+                "DELETE FROM auth_webauthn_challenges WHERE expires_at <= ?", (now_iso,)
+            ).rowcount
+            c4 = self._conn.execute(
+                "DELETE FROM auth_invites WHERE expires_at <= ? OR used_at IS NOT NULL",
+                (now_iso,),
+            ).rowcount
+            return int(c1) + int(c2) + int(c3) + int(c4)
         except sqlite3.Error as exc:
             raise RepositoryError(f"prune_expired_auth_records failed: {exc}") from exc
 
@@ -2209,3 +2267,289 @@ class SqliteRepository:
             return int(cur.rowcount)
         except sqlite3.Error as exc:
             raise RepositoryError(f"migrate_legacy_article_states_to_user failed: {exc}") from exc
+
+    def create_passkey(
+        self,
+        *,
+        user_id: int,
+        credential_id: str,
+        public_key: bytes,
+        sign_count: int,
+        transports: list[str],
+        aaguid: str,
+        label: str,
+        created_at: datetime,
+    ) -> AuthPasskey:
+        """Store a newly registered WebAuthn passkey for a user."""
+        try:
+            cur = self._conn.execute(
+                """
+                INSERT INTO auth_passkeys (
+                    user_id, credential_id, public_key, sign_count,
+                    transports_json, aaguid, label, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    credential_id,
+                    sqlite3.Binary(public_key),
+                    sign_count,
+                    json.dumps(transports),
+                    aaguid,
+                    label,
+                    created_at.isoformat(),
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM auth_passkeys WHERE id = ?", (int(cur.lastrowid or 0),)
+            ).fetchone()
+            if row is None:
+                raise RepositoryError("create_passkey failed to read back row")
+            return _row_to_auth_passkey(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_passkey failed: {exc}") from exc
+
+    def list_passkeys(self, user_id: int) -> list[AuthPasskey]:
+        """List all registered passkeys for a user."""
+        try:
+            rows = self._conn.execute(
+                "SELECT * FROM auth_passkeys WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+                (user_id,),
+            ).fetchall()
+            return [_row_to_auth_passkey(r) for r in rows]
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"list_passkeys failed: {exc}") from exc
+
+    def count_passkeys(self, user_id: int) -> int:
+        """Return the number of registered passkeys for a user."""
+        try:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM auth_passkeys WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            return int(row["cnt"]) if row is not None else 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"count_passkeys failed: {exc}") from exc
+
+    def get_passkey_by_credential_id(self, credential_id: str) -> AuthPasskey | None:
+        """Look up a passkey by its base64url credential_id."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_passkeys WHERE credential_id = ?",
+                (credential_id,),
+            ).fetchone()
+            return _row_to_auth_passkey(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_passkey_by_credential_id failed: {exc}") from exc
+
+    def update_passkey_usage(
+        self,
+        passkey_id: int,
+        *,
+        sign_count: int,
+        last_used_at: datetime,
+    ) -> None:
+        """Update sign_count and last_used_at after a successful passkey assertion."""
+        try:
+            self._conn.execute(
+                "UPDATE auth_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?",
+                (sign_count, last_used_at.isoformat(), passkey_id),
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"update_passkey_usage failed: {exc}") from exc
+
+    def delete_passkey(self, passkey_id: int, user_id: int) -> bool:
+        """Delete a passkey owned by user_id; returns True if deleted."""
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM auth_passkeys WHERE id = ? AND user_id = ?",
+                (passkey_id, user_id),
+            )
+            return int(cur.rowcount) > 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_passkey failed: {exc}") from exc
+
+    def delete_all_passkeys(self, user_id: int) -> int:
+        """Delete all passkeys for a user; returns count deleted."""
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM auth_passkeys WHERE user_id = ?",
+                (user_id,),
+            )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"delete_all_passkeys failed: {exc}") from exc
+
+    def create_webauthn_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int | None,
+        purpose: str,
+        challenge_b64: str,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthWebAuthnChallenge:
+        """Store a short-lived WebAuthn registration or authentication challenge."""
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO auth_webauthn_challenges (
+                    token_hash, user_id, purpose, challenge_b64, remember_me, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token_hash,
+                    user_id,
+                    purpose,
+                    challenge_b64,
+                    int(remember_me),
+                    expires_at.isoformat(),
+                ),
+            )
+            return AuthWebAuthnChallenge(
+                token_hash=token_hash,
+                user_id=user_id,
+                purpose=cast(Any, purpose),
+                challenge_b64=challenge_b64,
+                remember_me=remember_me,
+                expires_at=expires_at,
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"create_webauthn_challenge failed: {exc}") from exc
+
+    def pop_webauthn_challenge(
+        self,
+        token_hash: str,
+        *,
+        purpose: str,
+        now: datetime,
+    ) -> AuthWebAuthnChallenge | None:
+        """Atomically look up and delete a single-use WebAuthn challenge."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM auth_webauthn_challenges WHERE token_hash = ? AND purpose = ?",
+                (token_hash, purpose),
+            ).fetchone()
+            if row is None:
+                return None
+            self._conn.execute(
+                "DELETE FROM auth_webauthn_challenges WHERE token_hash = ?",
+                (token_hash,),
+            )
+            challenge = _row_to_auth_webauthn_challenge(row)
+            if challenge.expires_at <= now:
+                return None
+            return challenge
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"pop_webauthn_challenge failed: {exc}") from exc
+
+    def increment_mfa_challenge_attempts(self, token_hash: str) -> int:
+        """Increment and return the failed verification attempt count for an MFA challenge."""
+        try:
+            row = self._conn.execute(
+                "UPDATE auth_mfa_challenges SET attempts = attempts + 1 "
+                "WHERE token_hash = ? RETURNING attempts",
+                (token_hash,),
+            ).fetchone()
+            return int(row["attempts"]) if row is not None else 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"increment_mfa_challenge_attempts failed: {exc}") from exc
+
+    def get_user_preferences(self, user_id: int) -> UserPreferences | None:
+        """Return stored per-user reader preferences, or None if not yet set."""
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM user_preferences WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            return _row_to_user_preferences(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_user_preferences failed: {exc}") from exc
+
+    def upsert_user_preferences(
+        self,
+        user_id: int,
+        *,
+        show_article_preview: bool | None,
+        auto_mark_read_mode: str | None,
+        auto_mark_read_delay_seconds: int | None,
+        mobile_after_mark_read: str | None,
+        updated_at: datetime,
+    ) -> UserPreferences:
+        """Create or update per-user reader preferences."""
+        try:
+            preview_val = int(show_article_preview) if show_article_preview is not None else None
+            self._conn.execute(
+                """
+                INSERT INTO user_preferences (
+                    user_id, show_article_preview, auto_mark_read_mode,
+                    auto_mark_read_delay_seconds, mobile_after_mark_read, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    show_article_preview = excluded.show_article_preview,
+                    auto_mark_read_mode = excluded.auto_mark_read_mode,
+                    auto_mark_read_delay_seconds = excluded.auto_mark_read_delay_seconds,
+                    mobile_after_mark_read = excluded.mobile_after_mark_read,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    user_id,
+                    preview_val,
+                    auto_mark_read_mode,
+                    auto_mark_read_delay_seconds,
+                    mobile_after_mark_read,
+                    updated_at.isoformat(),
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM user_preferences WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                raise RepositoryError("upsert_user_preferences failed to read back row")
+            return _row_to_user_preferences(row)
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"upsert_user_preferences failed: {exc}") from exc
+
+    def get_daily_input_tokens(self, usage_date: str) -> int:
+        """Return total LLM input tokens recorded for usage_date (YYYY-MM-DD)."""
+        try:
+            row = self._conn.execute(
+                "SELECT input_tokens FROM llm_daily_usage WHERE usage_date = ?",
+                (usage_date,),
+            ).fetchone()
+            return int(row["input_tokens"]) if row is not None else 0
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"get_daily_input_tokens failed: {exc}") from exc
+
+    def add_daily_token_usage(
+        self,
+        usage_date: str,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        updated_at: datetime,
+    ) -> int:
+        """Add token usage for usage_date and return the updated daily input_tokens total."""
+        try:
+            in_tok = max(0, input_tokens)
+            out_tok = max(0, output_tokens)
+            row = self._conn.execute(
+                """
+                INSERT INTO llm_daily_usage (usage_date, input_tokens, output_tokens, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(usage_date) DO UPDATE SET
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    updated_at = excluded.updated_at
+                RETURNING input_tokens
+                """,
+                (usage_date, in_tok, out_tok, updated_at.isoformat()),
+            ).fetchone()
+            return int(row["input_tokens"]) if row is not None else in_tok
+        except sqlite3.Error as exc:
+            raise RepositoryError(f"add_daily_token_usage failed: {exc}") from exc

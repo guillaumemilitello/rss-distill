@@ -227,6 +227,18 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 min_value=1,
                 max_value=200,
             ),
+            SettingField(
+                name="require_mfa",
+                config_path="auth.require_mfa",
+                label="Require 2FA (TOTP or Passkey) for all users",
+                kind="checkbox",
+            ),
+            SettingField(
+                name="public_origin",
+                config_path="auth.public_origin",
+                label="Public HTTPS Origin (for Passkeys & invites)",
+                kind="text",
+            ),
         ],
     ),
     SettingSection(

@@ -3,7 +3,7 @@
 from collections.abc import Callable, Coroutine
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 from pydantic import BaseModel
 
@@ -20,9 +20,12 @@ from rss_distill.domain import (
     ArticlesView,
     AuthInvite,
     AuthMfaChallenge,
+    AuthPasskey,
     AuthRecoveryCode,
     AuthSession,
     AuthUser,
+    AuthWebAuthnChallenge,
+    AutoMarkReadMode,
     CachedIcon,
     CompressionContext,
     CompressionResult,
@@ -39,6 +42,7 @@ from rss_distill.domain import (
     LLMRequest,
     LLMResponse,
     LLMTask,
+    MobileAfterMarkRead,
     ModelTokenUsage,
     NewArticle,
     ParsedFeed,
@@ -48,9 +52,12 @@ from rss_distill.domain import (
     RunTrigger,
     SettingSection,
     Story,
+    UserPreferences,
     UserRole,
+    VerifiedPasskeyAuthentication,
+    VerifiedPasskeyRegistration,
 )
-from rss_distill.ports import HttpError, LLMOutputError, LLMProvider
+from rss_distill.ports import HttpError, LLMOutputError, LLMProvider, PasskeyError
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -219,6 +226,10 @@ class FakeRepository:
         self._auth_mfa_challenges: dict[str, AuthMfaChallenge] = {}
         self._auth_recovery_codes: dict[int, AuthRecoveryCode] = {}
         self._auth_invites: dict[int, AuthInvite] = {}
+        self._auth_passkeys: dict[int, AuthPasskey] = {}
+        self._auth_webauthn_challenges: dict[str, AuthWebAuthnChallenge] = {}
+        self._user_preferences: dict[int, UserPreferences] = {}
+        self._llm_daily_usage: dict[str, tuple[int, int, datetime]] = {}
         self._next_id = 2
 
     def _alloc_id(self) -> int:
@@ -1270,7 +1281,7 @@ class FakeRepository:
         return removed
 
     def prune_expired_auth_records(self, now: datetime) -> int:
-        """Remove expired sessions and MFA challenges."""
+        """Remove expired sessions, challenges, and expired/used invites."""
         removed = 0
         for sid, sess in list(self._auth_sessions.items()):
             if sess.expires_at <= now:
@@ -1279,6 +1290,14 @@ class FakeRepository:
         for tok, ch in list(self._auth_mfa_challenges.items()):
             if ch.expires_at <= now:
                 del self._auth_mfa_challenges[tok]
+                removed += 1
+        for tok, wch in list(self._auth_webauthn_challenges.items()):
+            if wch.expires_at <= now:
+                del self._auth_webauthn_challenges[tok]
+                removed += 1
+        for iid, inv in list(self._auth_invites.items()):
+            if inv.expires_at <= now or inv.used_at is not None:
+                del self._auth_invites[iid]
                 removed += 1
         return removed
 
@@ -1400,6 +1419,295 @@ class FakeRepository:
                 migrated += 1
         return migrated
 
+    def create_passkey(
+        self,
+        *,
+        user_id: int,
+        credential_id: str,
+        public_key: bytes,
+        sign_count: int,
+        transports: list[str],
+        aaguid: str,
+        label: str,
+        created_at: datetime,
+    ) -> AuthPasskey:
+        """Store a newly registered WebAuthn passkey for a user."""
+        pid = self._alloc_id()
+        pk = AuthPasskey(
+            id=pid,
+            user_id=user_id,
+            credential_id=credential_id,
+            public_key=public_key,
+            sign_count=sign_count,
+            transports=list(transports),
+            aaguid=aaguid,
+            label=label,
+            created_at=created_at,
+        )
+        self._auth_passkeys[pid] = pk
+        return pk
+
+    def list_passkeys(self, user_id: int) -> list[AuthPasskey]:
+        """List all registered passkeys for a user."""
+        rows = [pk for pk in self._auth_passkeys.values() if pk.user_id == user_id]
+        rows.sort(key=lambda p: (p.created_at, p.id), reverse=True)
+        return rows
+
+    def count_passkeys(self, user_id: int) -> int:
+        """Return the number of registered passkeys for a user."""
+        return sum(1 for pk in self._auth_passkeys.values() if pk.user_id == user_id)
+
+    def get_passkey_by_credential_id(self, credential_id: str) -> AuthPasskey | None:
+        """Look up a passkey by its base64url credential_id."""
+        for pk in self._auth_passkeys.values():
+            if pk.credential_id == credential_id:
+                return pk
+        return None
+
+    def update_passkey_usage(
+        self,
+        passkey_id: int,
+        *,
+        sign_count: int,
+        last_used_at: datetime,
+    ) -> None:
+        """Update sign_count and last_used_at after a successful passkey assertion."""
+        pk = self._auth_passkeys.get(passkey_id)
+        if pk is not None:
+            self._auth_passkeys[passkey_id] = pk.model_copy(
+                update={"sign_count": sign_count, "last_used_at": last_used_at}
+            )
+
+    def delete_passkey(self, passkey_id: int, user_id: int) -> bool:
+        """Delete a passkey owned by user_id; returns True if deleted."""
+        pk = self._auth_passkeys.get(passkey_id)
+        if pk is None or pk.user_id != user_id:
+            return False
+        del self._auth_passkeys[passkey_id]
+        return True
+
+    def delete_all_passkeys(self, user_id: int) -> int:
+        """Delete all passkeys for a user; returns count deleted."""
+        removed = 0
+        for pid, pk in list(self._auth_passkeys.items()):
+            if pk.user_id == user_id:
+                del self._auth_passkeys[pid]
+                removed += 1
+        return removed
+
+    def create_webauthn_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int | None,
+        purpose: str,
+        challenge_b64: str,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthWebAuthnChallenge:
+        """Store a short-lived WebAuthn registration or authentication challenge."""
+        ch = AuthWebAuthnChallenge(
+            token_hash=token_hash,
+            user_id=user_id,
+            purpose=cast(Literal["register", "authenticate"], purpose),
+            challenge_b64=challenge_b64,
+            remember_me=remember_me,
+            expires_at=expires_at,
+        )
+        self._auth_webauthn_challenges[token_hash] = ch
+        return ch
+
+    def pop_webauthn_challenge(
+        self,
+        token_hash: str,
+        *,
+        purpose: str,
+        now: datetime,
+    ) -> AuthWebAuthnChallenge | None:
+        """Atomically look up and delete a single-use WebAuthn challenge."""
+        ch = self._auth_webauthn_challenges.get(token_hash)
+        if ch is None or ch.purpose != purpose:
+            return None
+        del self._auth_webauthn_challenges[token_hash]
+        if ch.expires_at <= now:
+            return None
+        return ch
+
+    def increment_mfa_challenge_attempts(self, token_hash: str) -> int:
+        """Increment and return the failed verification attempt count for an MFA challenge."""
+        ch = self._auth_mfa_challenges.get(token_hash)
+        if ch is None:
+            return 0
+        updated = ch.model_copy(update={"attempts": ch.attempts + 1})
+        self._auth_mfa_challenges[token_hash] = updated
+        return updated.attempts
+
+    def get_user_preferences(self, user_id: int) -> UserPreferences | None:
+        """Return stored per-user reader preferences, or None if not yet set."""
+        return self._user_preferences.get(user_id)
+
+    def upsert_user_preferences(
+        self,
+        user_id: int,
+        *,
+        show_article_preview: bool | None,
+        auto_mark_read_mode: str | None,
+        auto_mark_read_delay_seconds: int | None,
+        mobile_after_mark_read: str | None,
+        updated_at: datetime,
+    ) -> UserPreferences:
+        """Create or update per-user reader preferences."""
+        mode: AutoMarkReadMode | None = auto_mark_read_mode  # type: ignore[assignment]
+        mobile: MobileAfterMarkRead | None = mobile_after_mark_read  # type: ignore[assignment]
+        prefs = UserPreferences(
+            user_id=user_id,
+            show_article_preview=show_article_preview,
+            auto_mark_read_mode=mode,
+            auto_mark_read_delay_seconds=auto_mark_read_delay_seconds,
+            mobile_after_mark_read=mobile,
+            updated_at=updated_at,
+        )
+        self._user_preferences[user_id] = prefs
+        return prefs
+
+    def get_daily_input_tokens(self, usage_date: str) -> int:
+        """Return total LLM input tokens recorded for usage_date (YYYY-MM-DD)."""
+        entry = self._llm_daily_usage.get(usage_date)
+        return entry[0] if entry is not None else 0
+
+    def add_daily_token_usage(
+        self,
+        usage_date: str,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        updated_at: datetime,
+    ) -> int:
+        """Add token usage for usage_date and return the updated daily input_tokens total."""
+        prev_in, prev_out, _ = self._llm_daily_usage.get(usage_date, (0, 0, updated_at))
+        new_in = prev_in + max(0, input_tokens)
+        new_out = prev_out + max(0, output_tokens)
+        self._llm_daily_usage[usage_date] = (new_in, new_out, updated_at)
+        return new_in
+
+
+class FakePasskeyVerifier:
+    """Deterministic PasskeyVerifier test double."""
+
+    def __init__(self) -> None:
+        self._counter = 0
+
+    def generate_registration_options(
+        self,
+        *,
+        rp_id: str,
+        rp_name: str,
+        user_id: int,
+        user_email: str,
+        user_display_name: str,
+        existing_credential_ids: list[str],
+    ) -> tuple[str, str]:
+        """Return deterministic registration options JSON and challenge."""
+        import json
+
+        self._counter += 1
+        challenge = f"fake-reg-challenge-{self._counter}"
+        options = {
+            "rp": {"id": rp_id, "name": rp_name},
+            "user": {
+                "id": str(user_id),
+                "name": user_email,
+                "displayName": user_display_name or user_email,
+            },
+            "challenge": challenge,
+            "excludeCredentials": [
+                {"id": cid, "type": "public-key"} for cid in existing_credential_ids
+            ],
+        }
+        return json.dumps(options), challenge
+
+    def verify_registration(
+        self,
+        *,
+        credential_json: str,
+        expected_challenge_b64: str,
+        expected_rp_id: str,
+        expected_origin: str,
+    ) -> VerifiedPasskeyRegistration:
+        """Validate fake registration JSON payload."""
+        import json
+
+        del expected_rp_id, expected_origin
+        try:
+            payload = json.loads(credential_json)
+        except ValueError as exc:
+            raise PasskeyError(f"Invalid credential JSON: {exc}") from exc
+        if not isinstance(payload, dict) or not payload.get("id"):
+            raise PasskeyError("Missing credential id")
+        if "challenge" in payload and payload["challenge"] != expected_challenge_b64:
+            raise PasskeyError("Challenge mismatch")
+        response = payload.get("response")
+        transports: list[str] = []
+        if isinstance(response, dict) and isinstance(response.get("transports"), list):
+            transports = [str(t) for t in response["transports"] if isinstance(t, str)]
+        return VerifiedPasskeyRegistration(
+            credential_id=str(payload["id"]),
+            public_key=b"fake-public-key",
+            sign_count=int(payload.get("sign_count", 0)),
+            transports=transports,
+            aaguid=str(payload.get("aaguid", "")),
+        )
+
+    def generate_authentication_options(
+        self,
+        *,
+        rp_id: str,
+        allowed_credential_ids: list[str] | None = None,
+    ) -> tuple[str, str]:
+        """Return deterministic authentication options JSON and challenge."""
+        import json
+
+        self._counter += 1
+        challenge = f"fake-auth-challenge-{self._counter}"
+        options = {
+            "rpId": rp_id,
+            "challenge": challenge,
+            "allowCredentials": [
+                {"id": cid, "type": "public-key"} for cid in (allowed_credential_ids or [])
+            ],
+        }
+        return json.dumps(options), challenge
+
+    def verify_authentication(
+        self,
+        *,
+        credential_json: str,
+        expected_challenge_b64: str,
+        expected_rp_id: str,
+        expected_origin: str,
+        credential_public_key: bytes,
+        credential_current_sign_count: int,
+    ) -> VerifiedPasskeyAuthentication:
+        """Validate fake authentication assertion JSON payload."""
+        import json
+
+        del expected_rp_id, expected_origin, credential_public_key
+        try:
+            payload = json.loads(credential_json)
+        except ValueError as exc:
+            raise PasskeyError(f"Invalid credential JSON: {exc}") from exc
+        if not isinstance(payload, dict) or not payload.get("id"):
+            raise PasskeyError("Missing credential id")
+        if "challenge" in payload and payload["challenge"] != expected_challenge_b64:
+            raise PasskeyError("Challenge mismatch")
+        new_sign_count = int(payload.get("sign_count", credential_current_sign_count + 1))
+        if credential_current_sign_count > 0 and new_sign_count <= credential_current_sign_count:
+            raise PasskeyError("Sign count did not advance")
+        return VerifiedPasskeyAuthentication(
+            credential_id=str(payload["id"]),
+            new_sign_count=new_sign_count,
+        )
+
 
 class FakePasswordHasher:
     """Fast deterministic PasswordHasher test double."""
@@ -1458,9 +1766,11 @@ class FakeRenderer:
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render an IssueView."""
-        _ = (max_issues_retained, header_status, current_user)
+        _ = (max_issues_retained, header_status, current_user, csrf_token, csp_nonce)
         if view is None:
             return f"<html><body>No issues ({len(issues or [])})</body></html>"
         return f"<html><body>Issue {view.issue.id} ({len(view.stories)} stories)</body></html>"
@@ -1475,9 +1785,11 @@ class FakeRenderer:
         *,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render Articles."""
-        _ = (header_status, current_user)
+        _ = (header_status, current_user, csrf_token, csp_nonce)
         return f"<html><body>Articles ({len(view.feed_summaries)} feeds)</body></html>"
 
     def render_settings(
@@ -1496,6 +1808,8 @@ class FakeRenderer:
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render Settings."""
         _ = (
@@ -1510,6 +1824,8 @@ class FakeRenderer:
             current_user,
             security_ctx,
             users_ctx,
+            csrf_token,
+            csp_nonce,
         )
         return f"<html><body>Settings ({section}, {len(config.feeds)} feeds)</body></html>"
 
@@ -1521,9 +1837,11 @@ class FakeRenderer:
         query: str = "",
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render Diagnostics."""
-        _ = (level_filter, query, header_status, current_user)
+        _ = (level_filter, query, header_status, current_user, csrf_token, csp_nonce)
         return f"<html><body>Diagnostics ({len(view.logs)} logs)</body></html>"
 
     def render_login(
@@ -1532,9 +1850,11 @@ class FakeRenderer:
         error: str | None = None,
         email: str = "",
         csrf_token: str = "",
+        csp_nonce: str = "",
+        passkey_available: bool = False,
     ) -> str:
         """Render Login."""
-        _ = (error, email, csrf_token)
+        _ = (error, email, csrf_token, csp_nonce, passkey_available)
         return "<html><body>Login</body></html>"
 
     def render_login_totp(
@@ -1542,9 +1862,10 @@ class FakeRenderer:
         *,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render 2FA TOTP."""
-        _ = (error, csrf_token)
+        _ = (error, csrf_token, csp_nonce)
         return "<html><body>Login TOTP</body></html>"
 
     def render_invite_accept(
@@ -1555,9 +1876,10 @@ class FakeRenderer:
         token: str,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str:
         """Render Invite Accept."""
-        _ = (email, role, token, error, csrf_token)
+        _ = (email, role, token, error, csrf_token, csp_nonce)
         return "<html><body>Accept Invite</body></html>"
 
 

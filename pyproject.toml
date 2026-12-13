@@ -26,6 +26,7 @@ dependencies = [
     "grpcio>=1.66",
     "grpcio-health-checking>=1.66",
     "protobuf>=5.27",
+    "webauthn>=2.5",
 ]
 
 [project.optional-dependencies]
@@ -128,4 +129,5 @@ forbidden_modules = [
     "argon2",
     "cryptography",
     "segno",
+    "webauthn",
 ]

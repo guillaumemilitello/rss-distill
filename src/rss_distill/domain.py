@@ -594,6 +594,7 @@ class AuthMfaChallenge(DomainModel):
     user_id: int
     remember_me: bool = True
     expires_at: datetime
+    attempts: int = 0
 
 
 class AuthRecoveryCode(DomainModel):
@@ -616,3 +617,57 @@ class AuthInvite(DomainModel):
     created_at: datetime
     expires_at: datetime
     used_at: datetime | None = None
+
+
+class AuthPasskey(DomainModel):
+    """Registered WebAuthn/FIDO2 passkey credential for passwordless MFA login."""
+
+    id: int
+    user_id: int
+    credential_id: str
+    public_key: bytes
+    sign_count: int = 0
+    transports: list[str] = Field(default_factory=list)
+    aaguid: str = ""
+    label: str = ""
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+
+class AuthWebAuthnChallenge(DomainModel):
+    """Short-lived WebAuthn registration or authentication challenge."""
+
+    token_hash: str
+    user_id: int | None = None
+    purpose: Literal["register", "authenticate"]
+    challenge_b64: str
+    remember_me: bool = True
+    expires_at: datetime
+
+
+class UserPreferences(DomainModel):
+    """Per-user reader display preferences stored in SQLite."""
+
+    user_id: int
+    show_article_preview: bool | None = None
+    auto_mark_read_mode: AutoMarkReadMode | None = None
+    auto_mark_read_delay_seconds: int | None = None
+    mobile_after_mark_read: MobileAfterMarkRead | None = None
+    updated_at: datetime
+
+
+class VerifiedPasskeyRegistration(DomainModel):
+    """Verified WebAuthn registration output returned by PasskeyVerifier."""
+
+    credential_id: str
+    public_key: bytes
+    sign_count: int
+    transports: list[str] = Field(default_factory=list)
+    aaguid: str = ""
+
+
+class VerifiedPasskeyAuthentication(DomainModel):
+    """Verified WebAuthn assertion output returned by PasskeyVerifier."""
+
+    credential_id: str
+    new_sign_count: int

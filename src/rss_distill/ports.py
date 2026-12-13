@@ -19,9 +19,11 @@ from rss_distill.domain import (
     ArticlesView,
     AuthInvite,
     AuthMfaChallenge,
+    AuthPasskey,
     AuthRecoveryCode,
     AuthSession,
     AuthUser,
+    AuthWebAuthnChallenge,
     CachedIcon,
     CompressionContext,
     CompressionResult,
@@ -48,7 +50,10 @@ from rss_distill.domain import (
     RunTrigger,
     SettingSection,
     Story,
+    UserPreferences,
     UserRole,
+    VerifiedPasskeyAuthentication,
+    VerifiedPasskeyRegistration,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -100,6 +105,10 @@ class LLMRequestError(LLMError):
 
 class LLMBudgetExceeded(LLMError):
     """Raised when the daily input token budget is exhausted."""
+
+
+class PasskeyError(PortError):
+    """Raised when WebAuthn passkey registration or verification fails."""
 
 
 class Clock(Protocol):
@@ -529,6 +538,82 @@ class Repository(Protocol):
 
     def migrate_legacy_article_states_to_user(self, user_id: int) -> int: ...
 
+    def create_passkey(
+        self,
+        *,
+        user_id: int,
+        credential_id: str,
+        public_key: bytes,
+        sign_count: int,
+        transports: list[str],
+        aaguid: str,
+        label: str,
+        created_at: datetime,
+    ) -> AuthPasskey: ...
+
+    def list_passkeys(self, user_id: int) -> list[AuthPasskey]: ...
+
+    def count_passkeys(self, user_id: int) -> int: ...
+
+    def get_passkey_by_credential_id(self, credential_id: str) -> AuthPasskey | None: ...
+
+    def update_passkey_usage(
+        self,
+        passkey_id: int,
+        *,
+        sign_count: int,
+        last_used_at: datetime,
+    ) -> None: ...
+
+    def delete_passkey(self, passkey_id: int, user_id: int) -> bool: ...
+
+    def delete_all_passkeys(self, user_id: int) -> int: ...
+
+    def create_webauthn_challenge(
+        self,
+        *,
+        token_hash: str,
+        user_id: int | None,
+        purpose: str,
+        challenge_b64: str,
+        remember_me: bool,
+        expires_at: datetime,
+    ) -> AuthWebAuthnChallenge: ...
+
+    def pop_webauthn_challenge(
+        self,
+        token_hash: str,
+        *,
+        purpose: str,
+        now: datetime,
+    ) -> AuthWebAuthnChallenge | None: ...
+
+    def increment_mfa_challenge_attempts(self, token_hash: str) -> int: ...
+
+    def get_user_preferences(self, user_id: int) -> UserPreferences | None: ...
+
+    def upsert_user_preferences(
+        self,
+        user_id: int,
+        *,
+        show_article_preview: bool | None,
+        auto_mark_read_mode: str | None,
+        auto_mark_read_delay_seconds: int | None,
+        mobile_after_mark_read: str | None,
+        updated_at: datetime,
+    ) -> UserPreferences: ...
+
+    def get_daily_input_tokens(self, usage_date: str) -> int: ...
+
+    def add_daily_token_usage(
+        self,
+        usage_date: str,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        updated_at: datetime,
+    ) -> int: ...
+
     def close(self) -> None: ...
 
 
@@ -543,6 +628,8 @@ class Renderer(Protocol):
         max_issues_retained: int = 10,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
     def render_archive(self, view: ArchiveView) -> str: ...
@@ -553,6 +640,8 @@ class Renderer(Protocol):
         *,
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
     def render_settings(
@@ -571,6 +660,8 @@ class Renderer(Protocol):
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
     def render_diagnostics(
@@ -581,6 +672,8 @@ class Renderer(Protocol):
         query: str = "",
         header_status: HeaderStatus | None = None,
         current_user: AuthUser | None = None,
+        csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
     def render_login(
@@ -589,6 +682,8 @@ class Renderer(Protocol):
         error: str | None = None,
         email: str = "",
         csrf_token: str = "",
+        csp_nonce: str = "",
+        passkey_available: bool = False,
     ) -> str: ...
 
     def render_login_totp(
@@ -596,6 +691,7 @@ class Renderer(Protocol):
         *,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
     def render_invite_accept(
@@ -606,6 +702,7 @@ class Renderer(Protocol):
         token: str,
         error: str | None = None,
         csrf_token: str = "",
+        csp_nonce: str = "",
     ) -> str: ...
 
 
@@ -650,7 +747,7 @@ class ImageProcessor(Protocol):
         content_type: str,
         *,
         max_dimension: int | None = None,
-    ) -> tuple[str, bytes]: ...
+    ) -> tuple[str, bytes] | None: ...
 
     def process_article_image(
         self,
@@ -660,3 +757,45 @@ class ImageProcessor(Protocol):
         max_dimension: int | None = None,
         min_dimension: int = 80,
     ) -> ProcessedImage | None: ...
+
+
+class PasskeyVerifier(Protocol):
+    """WebAuthn/FIDO2 passkey registration and authentication verifier."""
+
+    def generate_registration_options(
+        self,
+        *,
+        rp_id: str,
+        rp_name: str,
+        user_id: int,
+        user_email: str,
+        user_display_name: str,
+        existing_credential_ids: list[str],
+    ) -> tuple[str, str]: ...
+
+    def verify_registration(
+        self,
+        *,
+        credential_json: str,
+        expected_challenge_b64: str,
+        expected_rp_id: str,
+        expected_origin: str,
+    ) -> VerifiedPasskeyRegistration: ...
+
+    def generate_authentication_options(
+        self,
+        *,
+        rp_id: str,
+        allowed_credential_ids: list[str] | None = None,
+    ) -> tuple[str, str]: ...
+
+    def verify_authentication(
+        self,
+        *,
+        credential_json: str,
+        expected_challenge_b64: str,
+        expected_rp_id: str,
+        expected_origin: str,
+        credential_public_key: bytes,
+        credential_current_sign_count: int,
+    ) -> VerifiedPasskeyAuthentication: ...

@@ -1033,6 +1033,176 @@ class RepositoryContract:
         assert repo.set_article_saved(art.id, None, user_id=u1.id) is not None
         assert repo.count_unread_articles(user_id=u2.id) == 1
 
+    def test_passkeys_webauthn_challenges_and_mfa_attempts(self, repo: Repository) -> None:
+        now = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+        with repo.transaction():
+            u1 = repo.create_auth_user(
+                email="pk1@example.com",
+                password_hash="h1",  # noqa: S106
+                role="admin",
+                created_at=now,
+            )
+            u2 = repo.create_auth_user(
+                email="pk2@example.com",
+                password_hash="h2",  # noqa: S106
+                role="user",
+                created_at=now,
+            )
+            pk1 = repo.create_passkey(
+                user_id=u1.id,
+                credential_id="cred-a",
+                public_key=b"\x01\x02\x03",
+                sign_count=1,
+                transports=["internal", "hybrid"],
+                aaguid="0000-1111",
+                label="MacBook",
+                created_at=now,
+            )
+            pk2 = repo.create_passkey(
+                user_id=u1.id,
+                credential_id="cred-b",
+                public_key=b"\x04\x05",
+                sign_count=0,
+                transports=[],
+                aaguid="",
+                label="YubiKey",
+                created_at=now + timedelta(minutes=1),
+            )
+        assert repo.count_passkeys(u1.id) == 2
+        assert repo.count_passkeys(u2.id) == 0
+        assert [p.credential_id for p in repo.list_passkeys(u1.id)] == ["cred-b", "cred-a"]
+        found = repo.get_passkey_by_credential_id("cred-a")
+        assert found is not None and found.public_key == b"\x01\x02\x03"
+        assert found.transports == ["internal", "hybrid"]
+        assert repo.get_passkey_by_credential_id("missing") is None
+
+        with repo.transaction():
+            repo.update_passkey_usage(pk1.id, sign_count=5, last_used_at=now + timedelta(hours=1))
+        updated = repo.get_passkey_by_credential_id("cred-a")
+        assert updated is not None
+        assert updated.sign_count == 5
+        assert updated.last_used_at == now + timedelta(hours=1)
+
+        with repo.transaction():
+            assert repo.delete_passkey(pk1.id, u2.id) is False
+            assert repo.delete_passkey(pk1.id, u1.id) is True
+            assert repo.count_passkeys(u1.id) == 1
+            assert repo.delete_all_passkeys(u1.id) == 1
+            assert repo.count_passkeys(u1.id) == 0
+            assert repo.delete_passkey(pk2.id, u1.id) is False
+
+        with repo.transaction():
+            repo.create_webauthn_challenge(
+                token_hash="wch1",  # noqa: S106
+                user_id=u1.id,
+                purpose="register",
+                challenge_b64="Y2hhbGxlbmdl",
+                remember_me=True,
+                expires_at=now + timedelta(minutes=5),
+            )
+            assert repo.pop_webauthn_challenge("wch1", purpose="authenticate", now=now) is None
+            popped = repo.pop_webauthn_challenge("wch1", purpose="register", now=now)
+            assert popped is not None and popped.challenge_b64 == "Y2hhbGxlbmdl"
+            assert repo.pop_webauthn_challenge("wch1", purpose="register", now=now) is None
+
+            repo.create_webauthn_challenge(
+                token_hash="wch_exp",  # noqa: S106
+                user_id=None,
+                purpose="authenticate",
+                challenge_b64="ZXhw",
+                remember_me=False,
+                expires_at=now - timedelta(seconds=1),
+            )
+            assert repo.pop_webauthn_challenge("wch_exp", purpose="authenticate", now=now) is None
+
+            repo.create_mfa_challenge(
+                token_hash="mfa_att",  # noqa: S106
+                user_id=u1.id,
+                remember_me=True,
+                expires_at=now + timedelta(minutes=5),
+            )
+            assert repo.increment_mfa_challenge_attempts("mfa_att") == 1
+            assert repo.increment_mfa_challenge_attempts("mfa_att") == 2
+            assert repo.increment_mfa_challenge_attempts("missing_mfa") == 0
+            mfa = repo.consume_mfa_challenge("mfa_att", now)
+            assert mfa is not None and mfa.attempts == 2
+
+            repo.create_webauthn_challenge(
+                token_hash="wch_prune",  # noqa: S106
+                user_id=None,
+                purpose="authenticate",
+                challenge_b64="cHJ1bmU",
+                remember_me=False,
+                expires_at=now - timedelta(minutes=1),
+            )
+            inv_used = repo.create_invite(
+                token_hash="inv_used",  # noqa: S106
+                email="used@example.com",
+                role="user",
+                created_by_user_id=u1.id,
+                created_at=now,
+                expires_at=now + timedelta(hours=24),
+            )
+            repo.mark_invite_used(inv_used.id, now)
+            pruned = repo.prune_expired_auth_records(now)
+            assert pruned >= 2
+            assert repo.get_invite_by_token_hash("inv_used") is None
+
+    def test_user_preferences_and_llm_daily_usage(self, repo: Repository) -> None:
+        now = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+        with repo.transaction():
+            user = repo.create_auth_user(
+                email="prefs@example.com",
+                password_hash="h",  # noqa: S106
+                role="user",
+                created_at=now,
+            )
+        assert repo.get_user_preferences(user.id) is None
+
+        with repo.transaction():
+            prefs1 = repo.upsert_user_preferences(
+                user.id,
+                show_article_preview=True,
+                auto_mark_read_mode="timer",
+                auto_mark_read_delay_seconds=5,
+                mobile_after_mark_read="next_article",
+                updated_at=now,
+            )
+            assert prefs1.show_article_preview is True
+            assert prefs1.auto_mark_read_mode == "timer"
+            assert prefs1.auto_mark_read_delay_seconds == 5
+            assert prefs1.mobile_after_mark_read == "next_article"
+
+            prefs2 = repo.upsert_user_preferences(
+                user.id,
+                show_article_preview=False,
+                auto_mark_read_mode="off",
+                auto_mark_read_delay_seconds=10,
+                mobile_after_mark_read="back_to_list",
+                updated_at=now + timedelta(minutes=1),
+            )
+            assert prefs2.show_article_preview is False
+            assert prefs2.auto_mark_read_mode == "off"
+            loaded = repo.get_user_preferences(user.id)
+            assert loaded == prefs2
+
+        assert repo.get_daily_input_tokens("2026-03-01") == 0
+        with repo.transaction():
+            t1 = repo.add_daily_token_usage(
+                "2026-03-01", input_tokens=150, output_tokens=30, updated_at=now
+            )
+            t2 = repo.add_daily_token_usage(
+                "2026-03-01", input_tokens=50, output_tokens=10, updated_at=now
+            )
+            t3 = repo.add_daily_token_usage(
+                "2026-03-01", input_tokens=-25, output_tokens=-5, updated_at=now
+            )
+        assert t1 == 150
+        assert t2 == 200
+        assert t3 == 200
+        assert repo.get_daily_input_tokens("2026-03-01") == 200
+        assert repo.get_daily_input_tokens("2026-03-02") == 0
+
 
 class TestFakeRepository(RepositoryContract):
     @pytest.fixture

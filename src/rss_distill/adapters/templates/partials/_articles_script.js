@@ -45,6 +45,8 @@
     mobileAfterMarkRead: appEl ? appEl.dataset.mobileAfterMarkRead || "back_to_list" : "back_to_list",
     activeArticleId: null,
     activeTab: "tldr",
+    listHasMore: false,
+    listNextOffset: 0,
   };
 
   let loadedArticles = [];
@@ -56,6 +58,7 @@
 
   let loadSeq = 0;
   let readerSeq = 0;
+  let markAllInFlight = false;
   let toastTimer = null;
   let autoReadTimer = null;
   let autoReadTargetId = null;
@@ -720,8 +723,8 @@
 
     if (markBtn) {
       markBtn.style.display = isSaved ? "none" : "";
-      markBtn.disabled = activeCount === 0;
-      const markLabel = state.view === "feed" ? "Mark feed as read" : state.view === "group" ? `Mark ${state.category} as read` : "Mark all as read";
+      markBtn.disabled = markAllInFlight || activeCount === 0;
+      const markLabel = getMarkAllReadLabel();
       markBtn.title = markLabel;
       markBtn.setAttribute("aria-label", markLabel);
     }
@@ -730,6 +733,55 @@
     if (filterCheckboxes) filterCheckboxes.style.display = isSaved ? "none" : "flex";
 
     renderActiveFilterChips();
+    renderListEndActions();
+  }
+
+  function getMarkAllReadLabel() {
+    if (state.view === "feed") return "Mark feed as read";
+    if (state.view === "group") return `Mark ${state.category} as read`;
+    return "Mark all as read";
+  }
+
+  function renderListEndActions() {
+    const list = document.getElementById("articles-list");
+    if (!list) return;
+    const existing = list.querySelector("#list-end-actions, .load-more-wrap");
+    if (existing) existing.remove();
+    if (list.querySelectorAll(".article-row").length === 0) return;
+
+    const activeCount = computeActiveViewCount();
+    const showLoadMore = Boolean(state.listHasMore);
+    const showMarkAll = state.view !== "saved" && activeCount > 0;
+    if (!showLoadMore && !showMarkAll) return;
+
+    const wrap = el("div", "list-end-actions");
+    wrap.id = "list-end-actions";
+
+    if (showLoadMore) {
+      const moreBtn = el("button", "load-more-btn", "Load more articles");
+      moreBtn.type = "button";
+      moreBtn.addEventListener("click", () => loadCurrentArticles(state.listNextOffset));
+      wrap.appendChild(moreBtn);
+    }
+
+    if (showMarkAll) {
+      const footerMarkBtn = el("button", "btn-mark-all-read list-end-mark-all-btn");
+      footerMarkBtn.type = "button";
+      footerMarkBtn.id = "list-end-mark-all-read-btn";
+      footerMarkBtn.disabled = markAllInFlight;
+      const labelText = `${getMarkAllReadLabel()} (${activeCount})`;
+      footerMarkBtn.setAttribute("aria-label", labelText);
+      footerMarkBtn.appendChild(createSvgIcon(["M18 6 7 17l-5-5", "m22 10-7.5 7.5L13 16"], false));
+      footerMarkBtn.appendChild(el("span", "", labelText));
+      footerMarkBtn.addEventListener("click", markAllVisibleAsRead);
+      wrap.appendChild(footerMarkBtn);
+
+      if (!showLoadMore) {
+        wrap.appendChild(el("div", "list-end-caption", `End of list · ${activeCount} unread`));
+      }
+    }
+
+    list.appendChild(wrap);
   }
 
   function renderActiveFilterChips() {
@@ -1639,6 +1691,10 @@
   function ensureEmptyListCard() {
     const list = document.getElementById("articles-list");
     if (!list) return;
+    if (list.querySelectorAll(".article-row").length === 0) {
+      const existingEnd = list.querySelector("#list-end-actions, .load-more-wrap");
+      if (existingEnd) existingEnd.remove();
+    }
     if (list.querySelectorAll(".article-row").length === 0 && !list.querySelector(".empty-articles-card")) {
       const card = el("div", "card empty-articles-card");
       const msgText = state.view === "saved"
@@ -1946,6 +2002,8 @@
     const seq = ++loadSeq;
     if (offset === 0) {
       loadedArticles = [];
+      state.listHasMore = false;
+      state.listNextOffset = 0;
       list.textContent = "";
       const p = el("p", "meta", state.view === "saved" ? "Loading saved articles…" : "Loading articles…");
       p.style.padding = "1.25rem 1rem";
@@ -1975,11 +2033,13 @@
       const data = await resp.json();
       if (seq !== loadSeq) return;
       if (offset === 0) list.textContent = "";
-      const existingWrap = list.querySelector(".load-more-wrap");
+      const existingWrap = list.querySelector("#list-end-actions, .load-more-wrap");
       if (existingWrap) existingWrap.remove();
 
       const items = data.articles || [];
       if (offset === 0 && items.length === 0) {
+        state.listHasMore = false;
+        state.listNextOffset = 0;
         ensureEmptyListCard();
         return;
       }
@@ -1987,14 +2047,9 @@
         loadedArticles.push(item);
         list.appendChild(buildArticleRow(item, showSourcePill));
       }
-      if (data.has_more) {
-        const wrap = el("div", "load-more-wrap");
-        const moreBtn = el("button", "load-more-btn", "Load more articles");
-        moreBtn.type = "button";
-        moreBtn.addEventListener("click", () => loadCurrentArticles(offset + PAGE_SIZE));
-        wrap.appendChild(moreBtn);
-        list.appendChild(wrap);
-      }
+      state.listHasMore = Boolean(data.has_more);
+      state.listNextOffset = offset + PAGE_SIZE;
+      renderListEndActions();
       if (state.activeArticleId) syncReaderActionBars(articleCache.get(Number(state.activeArticleId)));
     } catch (err) {
       if (seq !== loadSeq) return;
@@ -2142,48 +2197,60 @@
     selectView(v, cat, fid, false);
   });
 
-  // Mark all read button
+  // Mark all read buttons (header toolbar + end of article list)
+  async function markAllVisibleAsRead() {
+    if (markAllInFlight) return;
+    markAllInFlight = true;
+    const headerMarkBtn = document.getElementById("mark-all-read-btn");
+    const footerMarkBtn = document.getElementById("list-end-mark-all-read-btn");
+    if (headerMarkBtn) headerMarkBtn.disabled = true;
+    if (footerMarkBtn) footerMarkBtn.disabled = true;
+    const payload = {
+      from_ts: state.fromTs || null,
+      to_ts: state.toTs || null,
+      include_ignored: state.includeIgnored,
+    };
+    if (state.view === "feed" && state.feedId) payload.feed_id = state.feedId;
+    else if (state.view === "group" && state.category) payload.category = state.category;
+    try {
+      const resp = await fetch("/api/articles/mark-read", {
+        method: "POST",
+        headers: postHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (data.feed_unread_counts) {
+        for (const [fid, meta] of Object.entries(feedsMeta)) {
+          meta.unread_count = Number(data.feed_unread_counts[fid] || 0);
+        }
+      }
+      if (state.onlyUnread) {
+        loadedArticles = [];
+        state.listHasMore = false;
+        state.listNextOffset = 0;
+        document.querySelectorAll("#articles-list .article-row").forEach((c) => c.remove());
+        ensureEmptyListCard();
+        if (state.activeArticleId !== null) closeReader(false);
+      } else {
+        document.querySelectorAll("#articles-list .article-row").forEach((c) => {
+          c.dataset.isRead = "1";
+          c.classList.add("article-read");
+        });
+      }
+      updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
+      showToast("All visible articles marked as read");
+    } catch (_err) {
+      showToast("Failed to mark articles as read");
+    } finally {
+      markAllInFlight = false;
+      renderViewHeader();
+    }
+  }
+
   const markAllBtn = document.getElementById("mark-all-read-btn");
   if (markAllBtn) {
-    markAllBtn.addEventListener("click", async () => {
-      markAllBtn.disabled = true;
-      const payload = {
-        from_ts: state.fromTs || null,
-        to_ts: state.toTs || null,
-        include_ignored: state.includeIgnored,
-      };
-      if (state.view === "feed" && state.feedId) payload.feed_id = state.feedId;
-      else if (state.view === "group" && state.category) payload.category = state.category;
-      try {
-        const resp = await fetch("/api/articles/mark-read", {
-          method: "POST",
-          headers: postHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify(payload),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        if (data.feed_unread_counts) {
-          for (const [fid, meta] of Object.entries(feedsMeta)) {
-            meta.unread_count = Number(data.feed_unread_counts[fid] || 0);
-          }
-        }
-        updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-        if (state.onlyUnread) {
-          loadedArticles = [];
-          document.querySelectorAll("#articles-list .article-row").forEach((c) => c.remove());
-          ensureEmptyListCard();
-          if (state.activeArticleId !== null) closeReader(false);
-        } else {
-          document.querySelectorAll("#articles-list .article-row").forEach((c) => {
-            c.dataset.isRead = "1";
-            c.classList.add("article-read");
-          });
-        }
-        showToast("All visible articles marked as read");
-      } catch (_err) {
-        markAllBtn.disabled = false;
-      }
-    });
+    markAllBtn.addEventListener("click", markAllVisibleAsRead);
   }
 
   // Refresh button + background polling

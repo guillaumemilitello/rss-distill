@@ -621,6 +621,7 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         for action_id in (
             "reader-save-btn",
             "reader-orig-btn",
+            "reader-share-btn",
             "reader-read-btn",
         ):
             action_el = reader_topbar.find(id=action_id)
@@ -652,6 +653,10 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert ".reader-topbar-time-desktop" in articles_html
         assert "triggerAutoCompress" in articles_html
         assert "evaluateAutoMarkRead" in articles_html
+        assert "shareArticle" in articles_html
+        assert "copyTextToClipboard" in articles_html
+        assert "navigator.share" in articles_html
+        assert ".reader-pill-btn.is-copied" in articles_html
         assert "badge-read-state" not in articles_html
         assert "if (showSourcePill && item.feed_name)" in articles_html
         assert ".article-row.article-read .article-source-label" in articles_html
@@ -673,11 +678,13 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
             settings_panel.find("input", attrs={"name": "auto_mark_read_delay_seconds"}) is not None
         )
         assert settings_panel.find("select", attrs={"name": "mobile_after_mark_read"}) is not None
+        assert settings_panel.find("select", attrs={"name": "share_button_action"}) is not None
         assert settings_panel.find("input", attrs={"name": "show_article_preview"}) is not None
         assert "After TL;DR loads + delay" in settings_panel.text
         assert "Go back to article list" in settings_panel.text
+        assert "Native share (copy fallback)" in settings_panel.text
 
-        # Enabling show_article_preview=True yields preview text on BOTH unread and read articles
+        # Enabling show_article_preview=True & share_button_action="copy" updates state
         enable_resp = client.post(
             "/api/reader/settings",
             json={
@@ -687,15 +694,22 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
                     container.config.reader.auto_mark_read_delay_seconds
                 ),
                 "mobile_after_mark_read": container.config.reader.mobile_after_mark_read,
+                "share_button_action": "copy",
             },
         )
         assert enable_resp.status_code == 200
         assert enable_resp.json()["show_article_preview"] is True
+        assert enable_resp.json()["share_button_action"] == "copy"
         bad_resp = client.post(
             "/api/reader/settings",
             json={"auto_mark_read_mode": "invalid"},
         )
         assert bad_resp.status_code == 400
+        bad_share_resp = client.post(
+            "/api/reader/settings",
+            json={"share_button_action": "invalid"},
+        )
+        assert bad_share_resp.status_code == 400
         preview_list = client.get("/api/articles", params={"only_unread": "false"}).json()[
             "articles"
         ]
@@ -710,6 +724,14 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         )
         assert enabled_app_div is not None
         assert enabled_app_div.get("data-show-article-preview") == "1"
+        assert enabled_app_div.get("data-share-button-action") == "copy"
+        copy_soup = BeautifulSoup(client.get("/articles").text, "html.parser")
+        copy_share_btn = copy_soup.find(id="reader-share-btn")
+        assert copy_share_btn is not None
+        copy_label = copy_share_btn.find(class_="btn-label")
+        assert copy_label is not None
+        assert copy_label.text == "Copy link"
+        assert copy_share_btn.find("rect") is not None
 
         settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
         settings_pills = settings_soup.find("nav", class_="settings-pills")

@@ -62,6 +62,7 @@ from rss_distill.domain import (
     MobileAfterMarkRead,
     ResolvedIcon,
     RunTrigger,
+    ShareButtonAction,
 )
 from rss_distill.logging_config import format_logs_text, set_log_level
 from rss_distill.pipeline import (
@@ -157,7 +158,7 @@ _BACKUP_NAME_RE = re.compile(r"config\.\d{8}T\d{6}Z\.yaml")
 
 def _effective_reader_prefs(
     cur: AppContainer, uid: int | None
-) -> tuple[bool, AutoMarkReadMode, int, MobileAfterMarkRead]:
+) -> tuple[bool, AutoMarkReadMode, int, MobileAfterMarkRead, ShareButtonAction]:
     prefs = cur.repository.get_user_preferences(uid) if uid is not None else None
     r = cur.config.reader
     if prefs is None:
@@ -166,6 +167,7 @@ def _effective_reader_prefs(
             r.auto_mark_read_mode,
             r.auto_mark_read_delay_seconds,
             r.mobile_after_mark_read,
+            r.share_button_action,
         )
     return (
         prefs.show_article_preview
@@ -180,6 +182,9 @@ def _effective_reader_prefs(
         prefs.mobile_after_mark_read
         if prefs.mobile_after_mark_read is not None
         else r.mobile_after_mark_read,
+        prefs.share_button_action
+        if prefs.share_button_action is not None
+        else r.share_button_action,
     )
 
 
@@ -678,7 +683,9 @@ def create_app(
         total_unread_count = sum(s.unread_count for s in summaries)
         saved_count = cur.repository.count_saved_articles(user_id=uid)
         saved_counts_by_feed = cur.repository.count_saved_articles_by_feed(user_id=uid)
-        show_preview, auto_mode, auto_delay, mobile_after = _effective_reader_prefs(cur, uid)
+        show_preview, auto_mode, auto_delay, mobile_after, share_action = _effective_reader_prefs(
+            cur, uid
+        )
         html = cur.renderer.render_articles(
             ArticlesView(
                 feed_summaries=summaries,
@@ -703,6 +710,7 @@ def create_app(
                 auto_mark_read_mode=auto_mode,
                 auto_mark_read_delay_seconds=auto_delay,
                 mobile_after_mark_read=mobile_after,
+                share_button_action=share_action,
                 config_read_only=(False if uid is not None else not is_config_writable(cfg_path)),
             ),
             header_status=build_header_status(cur, user_id=uid),
@@ -743,6 +751,7 @@ def create_app(
                     auto_mark_read_mode=updated.reader.auto_mark_read_mode,
                     auto_mark_read_delay_seconds=updated.reader.auto_mark_read_delay_seconds,
                     mobile_after_mark_read=updated.reader.mobile_after_mark_read,
+                    share_button_action=updated.reader.share_button_action,
                     updated_at=cur.clock.now(),
                 )
         else:
@@ -753,6 +762,7 @@ def create_app(
                 "auto_mark_read_mode": updated.reader.auto_mark_read_mode,
                 "auto_mark_read_delay_seconds": updated.reader.auto_mark_read_delay_seconds,
                 "mobile_after_mark_read": updated.reader.mobile_after_mark_read,
+                "share_button_action": updated.reader.share_button_action,
             }
         )
 
@@ -922,7 +932,7 @@ def create_app(
         has_more = len(rows) > safe_limit
         page_rows = rows[:safe_limit]
         image_counts = cur.repository.count_article_images_bulk([a.id for a in page_rows])
-        show_preview, _, _, _ = _effective_reader_prefs(cur, uid)
+        show_preview, _, _, _, _ = _effective_reader_prefs(cur, uid)
         items = [
             {
                 "id": a.id,

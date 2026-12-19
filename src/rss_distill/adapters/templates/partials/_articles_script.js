@@ -43,6 +43,7 @@
         ? Math.max(0, Number(appEl.dataset.autoMarkReadDelay || 0))
         : 3,
     mobileAfterMarkRead: appEl ? appEl.dataset.mobileAfterMarkRead || "back_to_list" : "back_to_list",
+    shareButtonAction: appEl ? appEl.dataset.shareButtonAction || "share" : "share",
     activeArticleId: null,
     activeTab: "tldr",
     listHasMore: false,
@@ -325,6 +326,186 @@
       svg.appendChild(path);
     }
     return svg;
+  }
+
+  function createShareOrCopySvg(mode) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (mode === "copied") {
+      const p = document.createElementNS(svgNS, "path");
+      p.setAttribute("d", "M20 6 9 17l-5-5");
+      svg.appendChild(p);
+      return svg;
+    }
+    if (mode === "copy") {
+      const rect = document.createElementNS(svgNS, "rect");
+      rect.setAttribute("x", "9");
+      rect.setAttribute("y", "9");
+      rect.setAttribute("width", "13");
+      rect.setAttribute("height", "13");
+      rect.setAttribute("rx", "2");
+      rect.setAttribute("ry", "2");
+      const p = document.createElementNS(svgNS, "path");
+      p.setAttribute("d", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1");
+      svg.appendChild(rect);
+      svg.appendChild(p);
+      return svg;
+    }
+    [
+      [18, 5],
+      [6, 12],
+      [18, 19],
+    ].forEach(([cx, cy]) => {
+      const c = document.createElementNS(svgNS, "circle");
+      c.setAttribute("cx", String(cx));
+      c.setAttribute("cy", String(cy));
+      c.setAttribute("r", "3");
+      svg.appendChild(c);
+    });
+    [
+      [8.59, 13.51, 15.42, 17.49],
+      [15.41, 6.51, 8.59, 10.49],
+    ].forEach(([x1, y1, x2, y2]) => {
+      const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("x1", String(x1));
+      line.setAttribute("y1", String(y1));
+      line.setAttribute("x2", String(x2));
+      line.setAttribute("y2", String(y2));
+      svg.appendChild(line);
+    });
+    return svg;
+  }
+
+  function getEffectiveShareMode() {
+    if (
+      state.shareButtonAction === "share" &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function"
+    ) {
+      return "share";
+    }
+    return "copy";
+  }
+
+  const copiedFeedbackTimers = new WeakMap();
+
+  function applyShareButtonAppearance(btn, mode) {
+    if (!btn) return;
+    const isCopied = mode === "copied";
+    const resolvedMode = isCopied ? "copied" : mode || getEffectiveShareMode();
+    const labelText = isCopied ? "Copied" : resolvedMode === "share" ? "Share" : "Copy link";
+    const titleText = isCopied
+      ? "Link copied"
+      : resolvedMode === "share"
+        ? "Share article"
+        : "Copy link";
+
+    btn.classList.toggle("is-copied", isCopied);
+    btn.title = titleText;
+    btn.setAttribute("aria-label", titleText);
+
+    const existingSvg = btn.querySelector("svg");
+    const nextSvg = createShareOrCopySvg(resolvedMode);
+    if (existingSvg) existingSvg.replaceWith(nextSvg);
+    else btn.prepend(nextSvg);
+
+    const labelEl = btn.querySelector(".btn-label");
+    if (labelEl) labelEl.textContent = labelText;
+  }
+
+  function clearCopiedFeedback(btn) {
+    if (!btn) return;
+    const prevTimer = copiedFeedbackTimers.get(btn);
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+      copiedFeedbackTimers.delete(btn);
+    }
+    applyShareButtonAppearance(btn, getEffectiveShareMode());
+  }
+
+  function flashCopiedState(btn) {
+    if (!btn) return;
+    const prevTimer = copiedFeedbackTimers.get(btn);
+    if (prevTimer) window.clearTimeout(prevTimer);
+    applyShareButtonAppearance(btn, "copied");
+    const timer = window.setTimeout(() => {
+      copiedFeedbackTimers.delete(btn);
+      applyShareButtonAppearance(btn, getEffectiveShareMode());
+    }, 1500);
+    copiedFeedbackTimers.set(btn, timer);
+  }
+
+  function syncAllShareButtons() {
+    const mode = getEffectiveShareMode();
+    const readerShareBtn = document.getElementById("reader-share-btn");
+    if (readerShareBtn && !readerShareBtn.classList.contains("is-copied")) {
+      applyShareButtonAppearance(readerShareBtn, mode);
+    }
+    document.querySelectorAll(".row-share-btn").forEach((btn) => {
+      if (!btn.classList.contains("is-copied")) {
+        applyShareButtonAppearance(btn, mode);
+      }
+    });
+  }
+
+  async function copyTextToClipboard(text) {
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (_err) {
+        // Fall through to legacy textarea copy (e.g. non-secure context or restricted permission)
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    try {
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      if (!ok) throw new Error("Copy command failed");
+    } finally {
+      ta.remove();
+    }
+  }
+
+  async function shareArticle(art, triggerBtn) {
+    const url = safeExternalUrl(art && art.canonical_url);
+    if (url === "#") return;
+    if (getEffectiveShareMode() === "share") {
+      try {
+        await navigator.share({
+          title: art && art.title ? String(art.title) : "",
+          url,
+        });
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    try {
+      await copyTextToClipboard(url);
+      flashCopiedState(triggerBtn);
+      showToast("Link copied");
+    } catch (_err) {
+      showToast("Could not copy link");
+    }
   }
 
   function createDefaultEntitySvg(fallbackKind) {
@@ -898,11 +1079,13 @@
       const modeEl = document.getElementById("reader-setting-auto-mark-mode");
       const delayEl = document.getElementById("reader-setting-auto-mark-delay");
       const mobileEl = document.getElementById("reader-setting-mobile-after-read");
+      const shareEl = document.getElementById("reader-setting-share-action");
       const previewEl = document.getElementById("reader-setting-show-preview");
       const payload = {
         auto_mark_read_mode: modeEl ? modeEl.value : state.autoMarkReadMode,
         auto_mark_read_delay_seconds: delayEl ? Number(delayEl.value || 0) : state.autoMarkReadDelaySec,
         mobile_after_mark_read: mobileEl ? mobileEl.value : state.mobileAfterMarkRead,
+        share_button_action: shareEl ? shareEl.value : state.shareButtonAction,
         show_article_preview: previewEl ? previewEl.checked : state.showArticlePreview,
       };
       if (saveBtn) saveBtn.disabled = true;
@@ -928,12 +1111,15 @@
         state.autoMarkReadMode = saved.auto_mark_read_mode;
         state.autoMarkReadDelaySec = Math.max(0, Number(saved.auto_mark_read_delay_seconds || 0));
         state.mobileAfterMarkRead = saved.mobile_after_mark_read;
+        state.shareButtonAction = saved.share_button_action || "share";
         if (appEl) {
           appEl.dataset.showArticlePreview = state.showArticlePreview ? "1" : "0";
           appEl.dataset.autoMarkReadMode = state.autoMarkReadMode;
           appEl.dataset.autoMarkReadDelay = String(state.autoMarkReadDelaySec);
           appEl.dataset.mobileAfterMarkRead = state.mobileAfterMarkRead;
+          appEl.dataset.shareButtonAction = state.shareButtonAction;
         }
+        syncAllShareButtons();
         setReaderSettingsOpen(false);
         if (previewChanged) {
           await loadArticles();
@@ -1461,11 +1647,18 @@
     }
 
     const origLink = document.getElementById("reader-orig-btn");
+    const safeUrl = safeExternalUrl(url);
     if (origLink) {
-      origLink.href = safeExternalUrl(url);
+      origLink.href = safeUrl;
       origLink.rel = "noopener noreferrer";
       origLink.style.pointerEvents = art ? "" : "none";
       origLink.style.opacity = art ? "" : "0.5";
+    }
+
+    const shareBtn = document.getElementById("reader-share-btn");
+    if (shareBtn) {
+      shareBtn.disabled = !art || safeUrl === "#";
+      clearCopiedFeedback(shareBtn);
     }
 
     const readBtn = document.getElementById("reader-read-btn");
@@ -1935,6 +2128,17 @@
     origBtn.addEventListener("click", (e) => e.stopPropagation());
     actions.appendChild(origBtn);
 
+    const rowShareBtn = el("button", "row-action-btn row-share-btn");
+    rowShareBtn.type = "button";
+    applyShareButtonAppearance(rowShareBtn, getEffectiveShareMode());
+    rowShareBtn.disabled = safeExternalUrl(item.canonical_url) === "#";
+    rowShareBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      shareArticle(item, rowShareBtn);
+    });
+    actions.appendChild(rowShareBtn);
+
     const saveBtn = el("button", "row-action-btn row-save-btn");
     saveBtn.type = "button";
     saveBtn.title = isSaved ? "Remove from Saved" : "Save for later";
@@ -2084,6 +2288,17 @@
   if (readerSaveBtn) {
     readerSaveBtn.addEventListener("click", () => {
       if (state.activeArticleId !== null) toggleArticleSave(state.activeArticleId);
+    });
+  }
+  const readerShareBtn = document.getElementById("reader-share-btn");
+  if (readerShareBtn) {
+    applyShareButtonAppearance(readerShareBtn, getEffectiveShareMode());
+    readerShareBtn.addEventListener("click", () => {
+      if (state.activeArticleId === null) return;
+      const id = Number(state.activeArticleId);
+      const art =
+        articleCache.get(id) || loadedArticles.find((a) => Number(a.id) === id);
+      if (art) shareArticle(art, readerShareBtn);
     });
   }
   const readerReadBtn = document.getElementById("reader-read-btn");

@@ -995,15 +995,21 @@ def test_require_mfa_policy_and_per_user_reader_prefs(
         pref_resp = client.post(
             "/api/reader/settings",
             headers=_csrf_headers(client),
-            json={"show_article_preview": True, "auto_mark_read_delay_seconds": 7},
+            json={
+                "show_article_preview": True,
+                "auto_mark_read_delay_seconds": 7,
+                "share_button_action": "copy",
+            },
         )
         assert pref_resp.status_code == 200
         assert pref_resp.json()["show_article_preview"] is True
+        assert pref_resp.json()["share_button_action"] == "copy"
         assert cfg_path.read_text(encoding="utf-8") == before_yaml
         prefs = container.repository.get_user_preferences(1)
         assert prefs is not None
         assert prefs.show_article_preview is True
         assert prefs.auto_mark_read_delay_seconds == 7
+        assert prefs.share_button_action == "copy"
 
 
 @pytest.mark.enable_socket

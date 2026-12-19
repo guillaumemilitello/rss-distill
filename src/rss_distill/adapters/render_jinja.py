@@ -158,6 +158,7 @@ class JinjaRenderer:
             auto_mark_read_mode=view.auto_mark_read_mode,
             auto_mark_read_delay_seconds=view.auto_mark_read_delay_seconds,
             mobile_after_mark_read=view.mobile_after_mark_read,
+            share_button_action=view.share_button_action,
             config_read_only=view.config_read_only,
             header_status=header_status,
             current_user=current_user,

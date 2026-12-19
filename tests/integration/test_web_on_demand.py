@@ -640,7 +640,14 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert ".reader-pill-btn svg" in articles_html
         assert ".reader-pill-btn .btn-label" in articles_html
         assert "--icon-btn-size: 38px;" in articles_html
-        assert ".reader-nav-group .icon-pill-btn" not in articles_html
+        assert articles_soup.find(class_="reader-nav-group") is None
+        assert articles_soup.find(id="reader-pos-label") is None
+        assert articles_soup.find(id="reader-prev-btn") is None
+        assert articles_soup.find(id="reader-next-btn") is None
+        assert ".reader-nav-group" not in articles_html
+        assert ".reader-pos-label" not in articles_html
+        assert "reader-prev-btn" not in articles_html
+        assert "reader-next-btn" not in articles_html
         assert ".reader-topbar-time-mobile" in articles_html
         assert ".reader-topbar-time-desktop" in articles_html
         assert "triggerAutoCompress" in articles_html

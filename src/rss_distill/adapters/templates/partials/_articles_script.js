@@ -1449,16 +1449,6 @@
       }
     }
 
-    const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
-    const posLabel = document.getElementById("reader-pos-label");
-    if (posLabel) {
-      posLabel.textContent = idx >= 0 ? `${idx + 1} / ${loadedArticles.length}` : "";
-    }
-    const prevBtn = document.getElementById("reader-prev-btn");
-    const nextBtn = document.getElementById("reader-next-btn");
-    if (prevBtn) prevBtn.disabled = idx <= 0;
-    if (nextBtn) nextBtn.disabled = idx < 0 || idx >= loadedArticles.length - 1;
-
     const saveBtn = document.getElementById("reader-save-btn");
     if (saveBtn) {
       saveBtn.disabled = !art;
@@ -2089,23 +2079,6 @@
   // Reader navigation & action button wiring
   const backBtn = document.getElementById("reader-back-btn");
   if (backBtn) backBtn.addEventListener("click", () => closeReader(false));
-
-  const prevBtn = document.getElementById("reader-prev-btn");
-  if (prevBtn) {
-    prevBtn.addEventListener("click", () => {
-      const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
-      if (idx > 0) openArticle(loadedArticles[idx - 1].id, { skipPushState: true });
-    });
-  }
-  const nextBtn = document.getElementById("reader-next-btn");
-  if (nextBtn) {
-    nextBtn.addEventListener("click", () => {
-      const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
-      if (idx >= 0 && idx < loadedArticles.length - 1) {
-        openArticle(loadedArticles[idx + 1].id, { skipPushState: true });
-      }
-    });
-  }
 
   const readerSaveBtn = document.getElementById("reader-save-btn");
   if (readerSaveBtn) {

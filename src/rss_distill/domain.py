@@ -10,6 +10,7 @@ ArticleSortOrder = Literal["newest", "oldest"]
 ArticlesViewMode = Literal["all", "group", "feed", "saved"]
 AutoMarkReadMode = Literal["off", "tldr_ready", "timer", "tldr_and_timer"]
 MobileAfterMarkRead = Literal["back_to_list", "next_article"]
+ShareButtonAction = Literal["share", "copy"]
 IgnoreReason = Literal["bootstrap", "too_old", "blocked", "repeat"]
 StoryKind = Literal["new", "followup", "passthrough", "other"]
 RunTrigger = Literal["schedule", "startup", "manual", "cli"]
@@ -429,6 +430,7 @@ class ArticlesView(DomainModel):
     auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
     auto_mark_read_delay_seconds: int = 3
     mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"
+    share_button_action: ShareButtonAction = "share"
     config_read_only: bool = False
 
 
@@ -655,6 +657,7 @@ class UserPreferences(DomainModel):
     auto_mark_read_mode: AutoMarkReadMode | None = None
     auto_mark_read_delay_seconds: int | None = None
     mobile_after_mark_read: MobileAfterMarkRead | None = None
+    share_button_action: ShareButtonAction | None = None
     updated_at: datetime
 
 

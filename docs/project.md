@@ -63,6 +63,7 @@ reader:
   auto_mark_read_mode: "tldr_and_timer"  # "tldr_and_timer" | "tldr_ready" | "timer" | "off"
   auto_mark_read_delay_seconds: 3        # 0–120 seconds delay before auto-marking read
   mobile_after_mark_read: "back_to_list" # "back_to_list" | "next_article"
+  share_button_action: "share"           # "share" | "copy" (native Web Share with copy fallback, or always copy URL)
 
 llm:
   enabled: true                        # false → passthrough only

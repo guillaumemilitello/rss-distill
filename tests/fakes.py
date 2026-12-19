@@ -51,6 +51,7 @@ from rss_distill.domain import (
     RunStatus,
     RunTrigger,
     SettingSection,
+    ShareButtonAction,
     Story,
     UserPreferences,
     UserRole,
@@ -1554,17 +1555,20 @@ class FakeRepository:
         auto_mark_read_mode: str | None,
         auto_mark_read_delay_seconds: int | None,
         mobile_after_mark_read: str | None,
+        share_button_action: str | None = None,
         updated_at: datetime,
     ) -> UserPreferences:
         """Create or update per-user reader preferences."""
         mode: AutoMarkReadMode | None = auto_mark_read_mode  # type: ignore[assignment]
         mobile: MobileAfterMarkRead | None = mobile_after_mark_read  # type: ignore[assignment]
+        share_act: ShareButtonAction | None = share_button_action  # type: ignore[assignment]
         prefs = UserPreferences(
             user_id=user_id,
             show_article_preview=show_article_preview,
             auto_mark_read_mode=mode,
             auto_mark_read_delay_seconds=auto_mark_read_delay_seconds,
             mobile_after_mark_read=mobile,
+            share_button_action=share_act,
             updated_at=updated_at,
         )
         self._user_preferences[user_id] = prefs

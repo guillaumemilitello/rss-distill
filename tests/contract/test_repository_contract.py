@@ -1166,12 +1166,14 @@ class RepositoryContract:
                 auto_mark_read_mode="timer",
                 auto_mark_read_delay_seconds=5,
                 mobile_after_mark_read="next_article",
+                share_button_action="copy",
                 updated_at=now,
             )
             assert prefs1.show_article_preview is True
             assert prefs1.auto_mark_read_mode == "timer"
             assert prefs1.auto_mark_read_delay_seconds == 5
             assert prefs1.mobile_after_mark_read == "next_article"
+            assert prefs1.share_button_action == "copy"
 
             prefs2 = repo.upsert_user_preferences(
                 user.id,
@@ -1179,10 +1181,12 @@ class RepositoryContract:
                 auto_mark_read_mode="off",
                 auto_mark_read_delay_seconds=10,
                 mobile_after_mark_read="back_to_list",
+                share_button_action="share",
                 updated_at=now + timedelta(minutes=1),
             )
             assert prefs2.show_article_preview is False
             assert prefs2.auto_mark_read_mode == "off"
+            assert prefs2.share_button_action == "share"
             loaded = repo.get_user_preferences(user.id)
             assert loaded == prefs2
 

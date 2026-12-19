@@ -358,6 +358,7 @@ def apply_articles_settings_updates(
         "auto_mark_read_mode",
         "auto_mark_read_delay_seconds",
         "mobile_after_mark_read",
+        "share_button_action",
     ):
         if key in values:
             reader_dump[key] = values[key]

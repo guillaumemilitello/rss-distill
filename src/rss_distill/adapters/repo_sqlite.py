@@ -39,6 +39,7 @@ from rss_distill.domain import (
     Run,
     RunStatus,
     RunTrigger,
+    ShareButtonAction,
     Story,
     UserPreferences,
     UserRole,
@@ -205,6 +206,7 @@ def _row_to_user_preferences(row: sqlite3.Row) -> UserPreferences:
         auto_mark_read_mode=cast(AutoMarkReadMode | None, row["auto_mark_read_mode"]),
         auto_mark_read_delay_seconds=int(delay_raw) if delay_raw is not None else None,
         mobile_after_mark_read=cast(MobileAfterMarkRead | None, row["mobile_after_mark_read"]),
+        share_button_action=cast(ShareButtonAction | None, row["share_button_action"]),
         updated_at=datetime.fromisoformat(str(row["updated_at"])),
     )
 
@@ -2477,6 +2479,7 @@ class SqliteRepository:
         auto_mark_read_mode: str | None,
         auto_mark_read_delay_seconds: int | None,
         mobile_after_mark_read: str | None,
+        share_button_action: str | None = None,
         updated_at: datetime,
     ) -> UserPreferences:
         """Create or update per-user reader preferences."""
@@ -2486,14 +2489,16 @@ class SqliteRepository:
                 """
                 INSERT INTO user_preferences (
                     user_id, show_article_preview, auto_mark_read_mode,
-                    auto_mark_read_delay_seconds, mobile_after_mark_read, updated_at
+                    auto_mark_read_delay_seconds, mobile_after_mark_read,
+                    share_button_action, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     show_article_preview = excluded.show_article_preview,
                     auto_mark_read_mode = excluded.auto_mark_read_mode,
                     auto_mark_read_delay_seconds = excluded.auto_mark_read_delay_seconds,
                     mobile_after_mark_read = excluded.mobile_after_mark_read,
+                    share_button_action = excluded.share_button_action,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -2502,6 +2507,7 @@ class SqliteRepository:
                     auto_mark_read_mode,
                     auto_mark_read_delay_seconds,
                     mobile_after_mark_read,
+                    share_button_action,
                     updated_at.isoformat(),
                 ),
             )

@@ -60,12 +60,14 @@ def test_apply_form_updates_for_system_and_reader_sections() -> None:
             "auto_mark_read_mode": "timer",
             "auto_mark_read_delay_seconds": 5,
             "mobile_after_mark_read": "next_article",
+            "share_button_action": "copy",
         },
     )
     assert articles_updated.reader.show_article_preview is True
     assert articles_updated.reader.auto_mark_read_mode == "timer"
     assert articles_updated.reader.auto_mark_read_delay_seconds == 5
     assert articles_updated.reader.mobile_after_mark_read == "next_article"
+    assert articles_updated.reader.share_button_action == "copy"
 
     articles_disabled = apply_articles_settings_updates(
         articles_updated, {"show_article_preview": False}

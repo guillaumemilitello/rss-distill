@@ -172,3 +172,15 @@ def test_migration_0009_adds_saved_at_column(tmp_path: Path) -> None:
     cols = {str(r["name"]) for r in repo._conn.execute("PRAGMA table_info(articles);").fetchall()}
     assert "saved_at" in cols
     repo.close()
+
+
+def test_migration_0014_adds_share_button_action_column(tmp_path: Path) -> None:
+    repo = SqliteRepository(tmp_path / "app.db")
+    version = int(repo._conn.execute("PRAGMA user_version;").fetchone()[0])
+    assert version >= 14
+    cols = {
+        str(r["name"])
+        for r in repo._conn.execute("PRAGMA table_info(user_preferences);").fetchall()
+    }
+    assert "share_button_action" in cols
+    repo.close()

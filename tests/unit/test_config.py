@@ -146,6 +146,7 @@ def test_reader_ux_settings_defaults_and_bounds() -> None:
     assert cfg.reader.auto_mark_read_mode == "tldr_and_timer"
     assert cfg.reader.auto_mark_read_delay_seconds == 3
     assert cfg.reader.mobile_after_mark_read == "back_to_list"
+    assert cfg.reader.share_button_action == "share"
 
     enabled = AppConfig.model_validate({"reader": {"show_article_preview": True}})
     assert enabled.reader.show_article_preview is True
@@ -158,3 +159,5 @@ def test_reader_ux_settings_defaults_and_bounds() -> None:
         AppConfig.model_validate({"reader": {"auto_mark_read_delay_seconds": 121}})
     with pytest.raises(ValidationError):
         AppConfig.model_validate({"reader": {"mobile_after_mark_read": "invalid"}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"reader": {"share_button_action": "invalid"}})

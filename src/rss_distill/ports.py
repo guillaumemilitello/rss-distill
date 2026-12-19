@@ -600,6 +600,7 @@ class Repository(Protocol):
         auto_mark_read_mode: str | None,
         auto_mark_read_delay_seconds: int | None,
         mobile_after_mark_read: str | None,
+        share_button_action: str | None = None,
         updated_at: datetime,
     ) -> UserPreferences: ...
 

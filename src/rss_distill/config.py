@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
-from rss_distill.domain import AutoMarkReadMode, MobileAfterMarkRead
+from rss_distill.domain import AutoMarkReadMode, MobileAfterMarkRead, ShareButtonAction
 
 KNOWN_LLM_PROVIDERS = frozenset({"gemini", "fake"})
 KNOWN_EXTRACTION_STRATEGIES = frozenset({"rss_content", "trafilatura", "bs4", "rss_summary"})
@@ -127,6 +127,7 @@ class ReaderConfig(ConfigModel):
     auto_mark_read_mode: AutoMarkReadMode = "tldr_and_timer"
     auto_mark_read_delay_seconds: int = Field(default=3, ge=0, le=120)
     mobile_after_mark_read: MobileAfterMarkRead = "back_to_list"
+    share_button_action: ShareButtonAction = "share"
 
 
 class ModelProfileConfig(ConfigModel):

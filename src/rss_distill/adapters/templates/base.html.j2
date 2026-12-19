@@ -39,34 +39,85 @@
             <circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none" />
           </svg>
         </span>
-        <span>{{ site_title }}</span>
+        <span class="brand-text">{{ site_title }}</span>
       </a>
     </div>
 
     <div class="topbar-right">
       {% if not hide_nav %}
-      <nav class="nav-tabs" aria-label="Primary navigation">
-        <a href="/articles" class="nav-tab {% if active_tab == 'articles' %}active{% endif %}">
-          Articles
-          <span id="nav-unread-badge" class="nav-badge" {% if not header_status or header_status.unread_count == 0 %}style="display:none;"{% endif %}>{{ header_status.unread_count if header_status else 0 }}</span>
-        </a>
-        <a href="/settings" class="nav-tab {% if active_tab == 'settings' %}active{% endif %}">Settings</a>
-        {% if not current_user or current_user.role == 'admin' %}
-          <a href="/diagnostics" class="nav-tab {% if active_tab == 'diagnostics' %}active{% endif %}">Diagnostics</a>
-        {% endif %}
-      </nav>
-      {% endif %}
+      {% set top_unread = header_status.unread_count if header_status else 0 %}
+      <div class="top-nav-wrap" id="top-nav-wrap">
+        <nav class="nav-tabs" id="top-primary-nav" aria-label="Primary navigation">
+          <a href="/articles"
+             class="nav-tab {% if active_tab == 'articles' %}active{% endif %}"
+             data-top-nav="all"
+             title="Articles"
+             aria-label="Articles">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h10" />
+            </svg>
+            <span class="nav-label">Articles</span>
+            <span id="nav-unread-badge" class="nav-badge" {% if top_unread == 0 %}style="display:none;"{% endif %}>{{ top_unread }}</span>
+          </a>
+          <a href="/settings"
+             class="nav-tab {% if active_tab == 'settings' %}active{% endif %}"
+             data-top-nav="settings"
+             title="Settings"
+             aria-label="Settings">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span class="nav-label">Settings</span>
+          </a>
+        </nav>
 
-      <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
-        <svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-        </svg>
-        <svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="4" />
-          <path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
-          <path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
-        </svg>
-      </button>
+        <div class="nav-more-wrap" id="nav-more-wrap" hidden>
+          <button type="button"
+                  id="nav-more-btn"
+                  class="nav-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="nav-more-menu"
+                  title="More navigation"
+                  aria-label="More navigation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="5" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="12" cy="19" r="1.8" />
+            </svg>
+          </button>
+          <div id="nav-more-menu" class="nav-more-menu" role="menu" hidden>
+            <a href="/articles"
+               class="nav-more-item {% if active_tab == 'articles' %}active{% endif %}"
+               role="menuitem"
+               data-top-nav="all"
+               hidden>
+              <span class="nav-more-item-left">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h10" />
+                </svg>
+                <span>Articles</span>
+              </span>
+              <span id="nav-more-unread-badge" class="nav-badge" {% if top_unread == 0 %}style="display:none;"{% endif %}>{{ top_unread }}</span>
+            </a>
+            <a href="/settings"
+               class="nav-more-item {% if active_tab == 'settings' %}active{% endif %}"
+               role="menuitem"
+               data-top-nav="settings"
+               hidden>
+              <span class="nav-more-item-left">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+                <span>Settings</span>
+              </span>
+            </a>
+          </div>
+        </div>
+      </div>
+      {% endif %}
     </div>
   </header>
 
@@ -91,49 +142,6 @@
     </main>
   </div>
 
-  {% if not hide_bottom_nav and not hide_nav %}
-    <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
-      <a href="/articles" class="mobile-bnav-item {% if active_tab == 'articles' and view_mode != 'saved' %}active{% endif %}" data-bnav="all">
-        <span class="mobile-bnav-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h10" />
-          </svg>
-          <span id="mobile-nav-unread-badge" class="mobile-bnav-badge" {% if not header_status or header_status.unread_count == 0 %}style="display:none;"{% endif %}>{{ header_status.unread_count if header_status else 0 }}</span>
-        </span>
-        <span>Articles</span>
-      </a>
-      <a href="/articles?view=saved" class="mobile-bnav-item {% if active_tab == 'articles' and view_mode == 'saved' %}active{% endif %}" data-bnav="saved">
-        <span class="mobile-bnav-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-          </svg>
-          {% set bnav_saved = saved_count if saved_count is defined else (header_status.saved_count if header_status else 0) %}
-          <span id="mobile-nav-saved-badge" class="mobile-bnav-badge is-saved" {% if bnav_saved == 0 %}style="display:none;"{% endif %}>{{ bnav_saved }}</span>
-        </span>
-        <span>Saved</span>
-      </a>
-      <a href="/settings" class="mobile-bnav-item {% if active_tab == 'settings' %}active{% endif %}" data-bnav="settings">
-        <span class="mobile-bnav-icon-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </span>
-        <span>Settings</span>
-      </a>
-      {% if not current_user or current_user.role == 'admin' %}
-        <a href="/diagnostics" class="mobile-bnav-item {% if active_tab == 'diagnostics' %}active{% endif %}" data-bnav="diagnostics">
-          <span class="mobile-bnav-icon-wrap">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-            </svg>
-          </span>
-          <span>Diagnostics</span>
-        </a>
-      {% endif %}
-    </nav>
-  {% endif %}
-
   <div id="app-toast" class="app-toast" role="status" aria-live="polite">
     <span id="app-toast-msg"></span>
     <button type="button" id="app-toast-action" class="app-toast-btn" style="display:none;"></button>
@@ -147,18 +155,94 @@
           if (target.parentElement) target.parentElement.classList.add("is-fallback");
         }
       }, true);
-      var btn = document.getElementById("theme-toggle-btn");
-      if (!btn) return;
-      function resolvedTheme() {
-        var explicit = document.documentElement.getAttribute("data-theme");
-        if (explicit === "light" || explicit === "dark") return explicit;
-        return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+
+      var topbar = document.querySelector(".topbar");
+      var topbarLeft = document.querySelector(".topbar-left");
+      var navWrap = document.getElementById("top-nav-wrap");
+      var primaryNav = document.getElementById("top-primary-nav");
+      var moreWrap = document.getElementById("nav-more-wrap");
+      var moreBtn = document.getElementById("nav-more-btn");
+      var moreMenu = document.getElementById("nav-more-menu");
+
+      function closeMoreMenu() {
+        if (!moreMenu || !moreBtn) return;
+        moreMenu.hidden = true;
+        moreBtn.setAttribute("aria-expanded", "false");
       }
-      btn.addEventListener("click", function () {
-        var next = resolvedTheme() === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", next);
-        try { localStorage.setItem("rss-distill-theme", next); } catch (_e) {}
-      });
+
+      function syncOverflowActiveState() {
+        if (!moreBtn || !moreMenu) return;
+        var hasActive = false;
+        moreMenu.querySelectorAll(".nav-more-item").forEach(function (item) {
+          if (!item.hidden && item.classList.contains("active")) hasActive = true;
+        });
+        moreBtn.classList.toggle("has-active", hasActive);
+      }
+
+      function layoutTopNav() {
+        if (!topbar || !navWrap || !primaryNav || !moreWrap || !moreMenu) return;
+        var tabs = Array.prototype.slice.call(primaryNav.querySelectorAll(".nav-tab"));
+        var menuItems = Array.prototype.slice.call(moreMenu.querySelectorAll(".nav-more-item"));
+        tabs.forEach(function (tab) { tab.hidden = false; });
+        menuItems.forEach(function (item) { item.hidden = true; });
+        moreWrap.hidden = true;
+
+        var cs = window.getComputedStyle(topbar);
+        var padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+        var gap = parseFloat(cs.columnGap || cs.gap) || 0;
+        var leftW = topbarLeft ? topbarLeft.getBoundingClientRect().width : 0;
+        var avail = Math.max(0, topbar.clientWidth - padX - leftW - gap);
+
+        if (navWrap.scrollWidth <= avail + 1) {
+          closeMoreMenu();
+          syncOverflowActiveState();
+          return;
+        }
+
+        moreWrap.hidden = false;
+        for (var i = tabs.length - 1; i >= 0; i--) {
+          if (navWrap.scrollWidth <= avail + 1) break;
+          var key = tabs[i].getAttribute("data-top-nav");
+          tabs[i].hidden = true;
+          menuItems.forEach(function (item) {
+            if (item.getAttribute("data-top-nav") === key) item.hidden = false;
+          });
+        }
+        syncOverflowActiveState();
+      }
+
+      window.__rssDistillLayoutTopNav = layoutTopNav;
+      window.__rssDistillCloseMoreMenu = closeMoreMenu;
+
+      if (moreBtn && moreMenu) {
+        moreBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var nextOpen = moreMenu.hidden;
+          moreMenu.hidden = !nextOpen;
+          moreBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+        });
+        document.addEventListener("click", function (ev) {
+          if (!moreMenu.hidden && !moreWrap.contains(ev.target)) {
+            closeMoreMenu();
+          }
+        });
+        document.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape" && !moreMenu.hidden) {
+            closeMoreMenu();
+            moreBtn.focus();
+          }
+        });
+      }
+
+      layoutTopNav();
+      window.addEventListener("resize", layoutTopNav);
+      if (typeof ResizeObserver === "function" && topbar) {
+        var ro = new ResizeObserver(layoutTopNav);
+        ro.observe(topbar);
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(layoutTopNav).catch(function () {});
+      }
     })();
   </script>
 </body>

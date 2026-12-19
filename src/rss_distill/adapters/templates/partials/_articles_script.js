@@ -470,22 +470,24 @@
     return Number(state.totalUnread || 0);
   }
 
-  function syncMobileBottomNav(totalUnread) {
-    const unreadBadge = document.getElementById("mobile-nav-unread-badge");
-    if (unreadBadge && totalUnread !== undefined && totalUnread !== null) {
-      unreadBadge.textContent = String(totalUnread);
-      unreadBadge.style.display = totalUnread > 0 ? "inline-block" : "none";
+  function syncTopPrimaryNav(totalUnread) {
+    const unreadIds = ["nav-unread-badge", "nav-more-unread-badge"];
+    if (totalUnread !== undefined && totalUnread !== null) {
+      unreadIds.forEach((id) => {
+        const badge = document.getElementById(id);
+        if (!badge) return;
+        badge.textContent = String(totalUnread);
+        badge.style.display = totalUnread > 0 ? "inline-flex" : "none";
+      });
     }
-    const savedBadge = document.getElementById("mobile-nav-saved-badge");
-    if (savedBadge) {
-      savedBadge.textContent = String(state.savedCount);
-      savedBadge.style.display = state.savedCount > 0 ? "inline-block" : "none";
+    document
+      .querySelectorAll("#top-primary-nav .nav-tab, #nav-more-menu .nav-more-item")
+      .forEach((item) => {
+        if (item.dataset.topNav === "all") item.classList.add("active");
+      });
+    if (typeof window.__rssDistillLayoutTopNav === "function") {
+      window.__rssDistillLayoutTopNav();
     }
-    document.querySelectorAll("#mobile-bottom-nav .mobile-bnav-item").forEach((item) => {
-      const key = item.dataset.bnav;
-      if (key === "all") item.classList.toggle("active", state.view !== "saved");
-      else if (key === "saved") item.classList.toggle("active", state.view === "saved");
-    });
   }
 
   function syncSidebarActiveClass() {
@@ -602,12 +604,7 @@
     if (filteredUnread !== undefined && filteredUnread !== null) {
       state.totalUnread = Number(filteredUnread);
     }
-    const navBadge = document.getElementById("nav-unread-badge");
-    if (navBadge && totalUnread !== undefined && totalUnread !== null) {
-      navBadge.textContent = String(totalUnread);
-      navBadge.style.display = totalUnread > 0 ? "inline-flex" : "none";
-    }
-    syncMobileBottomNav(totalUnread);
+    syncTopPrimaryNav(totalUnread);
     syncSidebarCounts();
     renderViewHeader();
   }
@@ -1825,7 +1822,7 @@
       state.savedCount = Number(data.saved_count ?? 0);
       rebuildSavedFeedsSidebar(data.saved_counts_by_feed);
       syncSidebarCounts();
-      syncMobileBottomNav(null);
+      syncTopPrimaryNav(null);
       renderViewHeader();
 
       if (state.view === "saved" && !nextSaved) {
@@ -2083,7 +2080,7 @@
       renderReaderView(null, false);
     }
     syncSidebarActiveClass();
-    syncMobileBottomNav(null);
+    syncTopPrimaryNav(null);
     renderViewHeader();
     closeMobileDrawer();
     loadCurrentArticles(0);
@@ -2171,16 +2168,19 @@
     });
   }
 
-  // Mobile Bottom Nav seamless view switching when already on /articles
-  const mobileBottomNav = document.getElementById("mobile-bottom-nav");
-  if (mobileBottomNav) {
-    mobileBottomNav.addEventListener("click", (e) => {
-      const link = e.target.closest("a.mobile-bnav-item");
+  // Top-right navigation seamless view switching when already on /articles
+  const topNavWrap = document.getElementById("top-nav-wrap");
+  if (topNavWrap) {
+    topNavWrap.addEventListener("click", (e) => {
+      const link = e.target.closest("a[data-top-nav]");
       if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-      const target = link.dataset.bnav;
-      if (target === "all" || target === "saved") {
+      const target = link.dataset.topNav;
+      if (target === "all") {
         e.preventDefault();
-        selectView(target, "", null, true);
+        if (typeof window.__rssDistillCloseMoreMenu === "function") {
+          window.__rssDistillCloseMoreMenu();
+        }
+        selectView("all", "", null, true);
       }
     });
   }
@@ -2529,7 +2529,7 @@
   // Initial render & load
   syncSidebarActiveClass();
   syncSidebarCounts();
-  syncMobileBottomNav(null);
+  syncTopPrimaryNav(null);
   renderViewHeader();
   loadCurrentArticles(0);
   triggerRefreshAllFeeds();

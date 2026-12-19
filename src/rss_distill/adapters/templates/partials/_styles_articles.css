@@ -15,7 +15,7 @@
   min-width: 0;
   flex: 1;
   background: var(--surface);
-  padding-bottom: calc(var(--bottomnav-h) + env(safe-area-inset-bottom) + 1rem);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 1rem);
 }
 
 @media (min-width: 768px) {
@@ -373,9 +373,9 @@
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  min-height: var(--icon-btn-size);
   padding: 0;
   border-radius: 999px;
   font-size: 0.82rem;
@@ -396,7 +396,12 @@
   color: var(--accent);
   border-color: var(--accent-border);
 }
-.icon-pill-btn svg { width: 17px; height: 17px; display: block; }
+.icon-pill-btn svg {
+  width: var(--icon-btn-svg);
+  height: var(--icon-btn-svg);
+  display: block;
+  flex-shrink: 0;
+}
 .icon-pill-btn .btn-label { display: none; }
 
 .feed-refresh-btn { color: var(--accent); }
@@ -526,9 +531,9 @@
   font-weight: 700;
 }
 .filters-close-btn {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  min-height: var(--icon-btn-size);
   padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -857,14 +862,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  min-height: var(--icon-btn-size);
   padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--fg);
+  flex-shrink: 0;
+}
+.reader-back-btn svg {
+  width: var(--icon-btn-svg);
+  height: var(--icon-btn-svg);
+  display: block;
   flex-shrink: 0;
 }
 .reader-back-btn .btn-label { display: none; }
@@ -935,12 +946,7 @@
 .reader-nav-group {
   display: inline-flex;
   align-items: center;
-  gap: 0.2rem;
-}
-.reader-nav-group .icon-pill-btn {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  gap: 0.25rem;
 }
 .reader-pos-label {
   display: none;
@@ -954,11 +960,6 @@
 }
 @media (min-width: 1100px) {
   .reader-nav-group { gap: 0.3rem; }
-  .reader-nav-group .icon-pill-btn {
-    width: 38px;
-    height: 38px;
-    min-height: 38px;
-  }
 }
 
 .reader-scroll-body {
@@ -1114,9 +1115,9 @@
 }
 
 .image-lightbox-close {
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  min-height: var(--icon-btn-size);
   padding: 0;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
@@ -1367,9 +1368,9 @@
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  min-height: var(--icon-btn-size);
   padding: 0;
   border-radius: 999px;
   font-size: 0.84rem;
@@ -1384,7 +1385,7 @@
   .reader-pill-btn {
     width: auto;
     height: auto;
-    min-height: 36px;
+    min-height: var(--icon-btn-size);
     padding: 0.35rem 0.8rem;
   }
   .reader-pill-btn .btn-label {
@@ -1392,8 +1393,8 @@
   }
 }
 .reader-pill-btn svg {
-  width: 16px;
-  height: 16px;
+  width: var(--icon-btn-svg);
+  height: var(--icon-btn-svg);
   display: block;
   flex-shrink: 0;
 }

@@ -597,8 +597,22 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert app_div.get("data-auto-mark-read-delay") == "3"
         assert app_div.get("data-mobile-after-mark-read") == "back_to_list"
         assert articles_soup.find(id="article-reader") is not None
-        assert articles_soup.find(id="mobile-bottom-nav") is not None
-        assert articles_soup.find(id="theme-toggle-btn") is not None
+        assert articles_soup.find(id="mobile-bottom-nav") is None
+        assert articles_soup.find(id="theme-toggle-btn") is None
+        top_nav = articles_soup.find(id="top-primary-nav")
+        assert top_nav is not None
+        for nav_key in ("all", "settings"):
+            nav_link = top_nav.find("a", attrs={"data-top-nav": nav_key})
+            assert nav_link is not None
+            assert nav_link.find(class_="nav-icon") is not None
+            assert nav_link.find(class_="nav-label") is not None
+        for removed_key in ("saved", "diagnostics"):
+            assert top_nav.find("a", attrs={"data-top-nav": removed_key}) is None
+        assert articles_soup.find(id="nav-more-btn") is not None
+        more_menu = articles_soup.find(id="nav-more-menu")
+        assert more_menu is not None
+        for removed_key in ("saved", "diagnostics"):
+            assert more_menu.find("a", attrs={"data-top-nav": removed_key}) is None
         assert articles_soup.find(id="reader-back-btn") is not None
         assert articles_soup.find(id="reader-topbar-meta") is not None
         assert articles_soup.find(class_="reader-mobile-bar") is None
@@ -625,6 +639,8 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert read_circle.get("r") == "9"
         assert ".reader-pill-btn svg" in articles_html
         assert ".reader-pill-btn .btn-label" in articles_html
+        assert "--icon-btn-size: 38px;" in articles_html
+        assert ".reader-nav-group .icon-pill-btn" not in articles_html
         assert ".reader-topbar-time-mobile" in articles_html
         assert ".reader-topbar-time-desktop" in articles_html
         assert "triggerAutoCompress" in articles_html
@@ -689,8 +705,19 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert enabled_app_div.get("data-show-article-preview") == "1"
 
         settings_soup = BeautifulSoup(client.get("/settings").text, "html.parser")
-        assert settings_soup.find("nav", class_="settings-pills") is not None
-        assert settings_soup.find(id="mobile-bottom-nav") is not None
+        settings_pills = settings_soup.find("nav", class_="settings-pills")
+        assert settings_pills is not None
+        assert settings_pills.find("a", href="/settings?section=diagnostics") is not None
+        assert settings_soup.find(id="mobile-bottom-nav") is None
+        assert settings_soup.find(id="top-primary-nav") is not None
+
+        appearance_soup = BeautifulSoup(
+            client.get("/settings", params={"section": "appearance"}).text, "html.parser"
+        )
+        picker = appearance_soup.find(id="appearance-theme-picker")
+        assert picker is not None
+        for choice in ("system", "light", "dark"):
+            assert picker.find("button", attrs={"data-theme-choice": choice}) is not None
 
         reader_settings_soup = BeautifulSoup(
             client.get("/settings", params={"section": "reader"}).text, "html.parser"
@@ -703,11 +730,28 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert reader_settings_soup.find("select", attrs={"name": "mobile_after_mark_read"}) is None
         assert reader_settings_soup.find("input", attrs={"name": "show_article_preview"}) is None
 
+        diag_settings_soup = BeautifulSoup(
+            client.get("/settings", params={"section": "diagnostics"}).text, "html.parser"
+        )
+        assert diag_settings_soup.find("table", class_="data-table") is not None
+        assert diag_settings_soup.find("td", attrs={"data-label": "Feed"}) is not None
+        diag_filter_form = diag_settings_soup.find("form", attrs={"action": "/settings"})
+        assert diag_filter_form is not None
+        assert (
+            diag_filter_form.find("input", attrs={"name": "section", "value": "diagnostics"})
+            is not None
+        )
+
         diag_soup = BeautifulSoup(client.get("/diagnostics").text, "html.parser")
         assert diag_soup.find("table", class_="data-table") is not None
         assert diag_soup.find("td", attrs={"data-label": "Feed"}) is not None
+        assert diag_soup.find(id="mobile-bottom-nav") is None
+        assert diag_soup.find(id="top-primary-nav") is not None
+        assert diag_soup.find("nav", class_="settings-pills") is not None
 
         login_soup = BeautifulSoup(client.get("/login").text, "html.parser")
         assert login_soup.find(id="mobile-bottom-nav") is None
+        assert login_soup.find(id="top-primary-nav") is None
+        assert login_soup.find(id="theme-toggle-btn") is None
     finally:
         container.repository.close()

@@ -632,6 +632,12 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "badge-read-state" not in articles_html
         assert "if (showSourcePill && item.feed_name)" in articles_html
         assert ".article-row.article-read .article-source-label" in articles_html
+        assert ".list-end-actions" in articles_html
+        assert ".list-end-mark-all-btn" in articles_html
+        assert ".list-end-caption" in articles_html
+        assert "list-end-mark-all-read-btn" in articles_html
+        assert "renderListEndActions" in articles_html
+        assert "markAllVisibleAsRead" in articles_html
         assert "font-size: 0.96rem;" in articles_html
         assert "font-size: 1.12rem;" in articles_html
 

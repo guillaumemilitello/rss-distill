@@ -742,12 +742,51 @@
   text-align: center;
   padding: 2rem 1.25rem;
 }
+.list-end-actions,
 .load-more-wrap {
-  padding: 1rem;
+  padding: 1.15rem 1rem 1.5rem;
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
+  gap: 0.65rem;
 }
-.load-more-btn { width: 100%; max-width: 280px; }
+.load-more-btn {
+  width: 100%;
+  max-width: 280px;
+  min-height: 40px;
+  border-radius: 999px;
+}
+.list-end-mark-all-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: 100%;
+  max-width: 280px;
+  min-height: 44px;
+  padding: 0.55rem 1.1rem;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 650;
+  border: 1px solid color-mix(in srgb, var(--ok-fg) 22%, transparent);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+.list-end-mark-all-btn:hover:not(:disabled) {
+  border-color: var(--ok-fg);
+}
+.list-end-mark-all-btn svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: block;
+}
+.list-end-caption {
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 
 /* Dedicated Reader Pane (Full-Screen Sheet < 1100px, Right Split >= 1100px) */
 .article-reader-pane {

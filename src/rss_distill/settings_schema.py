@@ -165,6 +165,12 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
         ],
     ),
     SettingSection(
+        id="appearance",
+        title="Appearance",
+        nav_label="Appearance",
+        kind="appearance",
+    ),
+    SettingSection(
         id="system",
         title="Retention & Logging",
         nav_label="Retention & Logging",
@@ -248,6 +254,12 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
         kind="backups",
     ),
     SettingSection(
+        id="diagnostics",
+        title="Diagnostics",
+        nav_label="Diagnostics",
+        kind="diagnostics",
+    ),
+    SettingSection(
         id="security",
         title="Account & Security",
         nav_label="Account & Security",
@@ -267,7 +279,7 @@ _SECTIONS_BY_ID: dict[str, SettingSection] = {sec.id: sec for sec in SETTINGS_SE
 def sections_for_role(role: UserRole | None) -> list[SettingSection]:
     """Return Settings sections visible to the given role."""
     if role == "user":
-        return [sec for sec in SETTINGS_SECTIONS if sec.id == "security"]
+        return [sec for sec in SETTINGS_SECTIONS if sec.id in {"appearance", "security"}]
     return list(SETTINGS_SECTIONS)
 
 

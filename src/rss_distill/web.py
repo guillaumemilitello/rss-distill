@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
@@ -1246,20 +1246,13 @@ def create_app(
         return HTMLResponse(content=html)
 
     @app.get("/diagnostics", response_class=HTMLResponse)
-    def get_diagnostics(request: Request, level: str = "ALL", q: str = "") -> HTMLResponse:
-        cur = state["container"]
-        uid = current_user_id(request)
-        view = build_diagnostics_view(cur, level=level, query=q)
-        html = cur.renderer.render_diagnostics(
-            view,
-            level_filter=level.upper(),
-            query=q,
-            header_status=build_header_status(cur, user_id=uid),
-            current_user=current_user(request),
-            csrf_token=current_csrf_token(request),
-            csp_nonce=current_csp_nonce(request),
-        )
-        return HTMLResponse(content=html)
+    def get_diagnostics(level: str = "ALL", q: str = "") -> RedirectResponse:
+        query_params: dict[str, str] = {"section": "diagnostics"}
+        if level and level.upper() != "ALL":
+            query_params["level"] = level
+        if q:
+            query_params["q"] = q
+        return RedirectResponse(url=f"/settings?{urlencode(query_params)}", status_code=303)
 
     @app.get("/diagnostics/logs.txt", response_class=PlainTextResponse)
     def download_logs(level: str = "ALL", q: str = "") -> PlainTextResponse:
@@ -1275,12 +1268,17 @@ def create_app(
         message: str | None = None,
         error: str | None = None,
         status_code: int = 200,
+        diag_level: str = "ALL",
+        diag_query: str = "",
         request: Request | None = None,
     ) -> HTMLResponse:
         user = current_user(request) if request is not None else None
         sess = current_session(request) if request is not None else None
         uid = user.id if user is not None else None
-        effective_section = "security" if (user is not None and user.role == "user") else section
+        if user is not None and user.role == "user":
+            effective_section = section if section in {"appearance", "security"} else "appearance"
+        else:
+            effective_section = section
         sec = get_section(effective_section)
         _, feed_icons_by_url, group_icons = _resolve_icon_maps(cur)
         sec_ctx = (
@@ -1291,6 +1289,15 @@ def create_app(
         usr_ctx = (
             build_users_context(cur)
             if sec.id == "users" and (user is None or user.role == "admin")
+            else {}
+        )
+        diag_ctx = (
+            {
+                "view": build_diagnostics_view(cur, level=diag_level, query=diag_query),
+                "level_filter": diag_level.upper(),
+                "query": diag_query,
+            }
+            if sec.id == "diagnostics" and (user is None or user.role == "admin")
             else {}
         )
         html = cur.renderer.render_settings(
@@ -1307,6 +1314,7 @@ def create_app(
             current_user=user,
             security_ctx=sec_ctx,
             users_ctx=usr_ctx,
+            diagnostics_ctx=diag_ctx,
             csrf_token=current_csrf_token(request) if request is not None else "",
             csp_nonce=current_csp_nonce(request) if request is not None else "",
         )
@@ -1318,9 +1326,17 @@ def create_app(
         section: str = "feeds",
         msg: str | None = None,
         err: str | None = None,
+        level: str = "ALL",
+        q: str = "",
     ) -> HTMLResponse:
         return _render_settings_page(
-            state["container"], section=section, message=msg, error=err, request=request
+            state["container"],
+            section=section,
+            message=msg,
+            error=err,
+            diag_level=level,
+            diag_query=q,
+            request=request,
         )
 
     @app.post("/settings/feeds/add", response_model=None)

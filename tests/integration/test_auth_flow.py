@@ -453,11 +453,14 @@ def test_multi_user_invite_rbac_and_isolated_read_saved_state(
         assert status_json["total_unread_count"] == 1
         assert status_json["saved_count"] == 0
 
-        # Regular user can access /settings?section=security
+        # Regular user can access /settings, appearance, and security sections
+        assert user_client.get("/settings").status_code == 200
+        assert user_client.get("/settings?section=appearance").status_code == 200
         assert user_client.get("/settings?section=security").status_code == 200
 
         # Regular user gets 403 on Admin-only routes
         assert user_client.get("/diagnostics").status_code == 403
+        assert user_client.get("/settings?section=diagnostics").status_code == 403
         assert user_client.get("/settings?section=feeds").status_code == 403
         assert (
             user_client.post(

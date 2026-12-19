@@ -181,6 +181,7 @@ class JinjaRenderer:
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        diagnostics_ctx: dict[str, Any] | None = None,
         csrf_token: str = "",
         csp_nonce: str = "",
     ) -> str:
@@ -217,6 +218,7 @@ class JinjaRenderer:
             current_user=current_user,
             security_ctx=security_ctx or {},
             users_ctx=users_ctx or {},
+            diagnostics_ctx=diagnostics_ctx or {},
             csrf_token=csrf_token,
             csp_nonce=csp_nonce,
         )

@@ -660,6 +660,7 @@ class Renderer(Protocol):
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        diagnostics_ctx: dict[str, Any] | None = None,
         csrf_token: str = "",
         csp_nonce: str = "",
     ) -> str: ...

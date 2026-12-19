@@ -547,7 +547,9 @@ class SettingSection(DomainModel):
     id: str
     title: str
     nav_label: str
-    kind: Literal["fields", "feeds", "backups", "security", "users"] = "fields"
+    kind: Literal[
+        "fields", "feeds", "backups", "appearance", "diagnostics", "security", "users"
+    ] = "fields"
     fields: list[SettingField] = Field(default_factory=list)
 
 

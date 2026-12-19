@@ -9,6 +9,7 @@ from rss_distill.settings_schema import (
     apply_form_updates,
     get_config_value,
     get_section,
+    sections_for_role,
 )
 
 
@@ -30,6 +31,9 @@ def test_apply_form_updates_for_system_and_reader_sections() -> None:
     assert updated.retention.prune_text_after_days == 14
     assert get_config_value(updated, "retention.max_runs_retained") == 50
     assert get_section("unknown_xyz").id == "feeds"
+    assert get_section("appearance").kind == "appearance"
+    assert get_section("diagnostics").kind == "diagnostics"
+    assert [sec.id for sec in sections_for_role("user")] == ["appearance", "security"]
 
     reader_updated = apply_form_updates(
         cfg,

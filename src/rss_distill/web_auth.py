@@ -129,7 +129,7 @@ def _is_admin_only_request(request: Request) -> bool:
         return True
     if path == "/settings":
         sec = request.query_params.get("section", "")
-        return sec != "security"
+        return sec not in {"", "appearance", "security"}
     return False
 
 

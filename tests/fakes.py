@@ -1808,6 +1808,7 @@ class FakeRenderer:
         current_user: AuthUser | None = None,
         security_ctx: dict[str, Any] | None = None,
         users_ctx: dict[str, Any] | None = None,
+        diagnostics_ctx: dict[str, Any] | None = None,
         csrf_token: str = "",
         csp_nonce: str = "",
     ) -> str:
@@ -1824,6 +1825,7 @@ class FakeRenderer:
             current_user,
             security_ctx,
             users_ctx,
+            diagnostics_ctx,
             csrf_token,
             csp_nonce,
         )

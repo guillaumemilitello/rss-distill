@@ -56,7 +56,7 @@ reader:
   max_age_hours: 48
   max_articles_per_batch: 25
   max_batches_per_run: 2
-  max_chars_per_article: 6000
+  max_chars_per_article: 12000
   min_words: 120
   on_demand_processing: true           # true = scheduled/refresh runs fetch only; extract & compress on demand
   show_article_preview: false          # true = show 2-line preview text on both unread and read rows in article list

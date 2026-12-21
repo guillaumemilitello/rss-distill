@@ -727,6 +727,8 @@ def compress_articles_stage(
             system_prompt=prompt,
             output_language=config.reader.output_language,
             max_chars_per_article=config.llm.prompt_max_chars_per_article,
+            source_name=feed.name if feed else None,
+            category=feed.category if feed else None,
         )
         now = clock.now()
         repo.update_article_compression(
@@ -1405,9 +1407,10 @@ def _compress_loaded_article(
     clock: Clock,
     repo: Repository,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
+    force: bool = False,
 ) -> Article:
-    """Compress a single article if not already compressed and persist it."""
-    if art.compressed_text is not None:
+    """Compress a single article if not already compressed (or forced) and persist it."""
+    if art.compressed_text is not None and not force:
         return art
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
     feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
@@ -1432,6 +1435,8 @@ def _compress_loaded_article(
         system_prompt=prompt,
         output_language=config.reader.output_language,
         max_chars_per_article=config.llm.prompt_max_chars_per_article,
+        source_name=feed.name if feed else None,
+        category=feed.category if feed else None,
     )
     now = clock.now()
     repo.update_article_compression(
@@ -1504,13 +1509,15 @@ def _extract_and_compress_locked(
     repo: Repository,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
+    force: bool = False,
 ) -> Article:
     """Extract, cache images, and compress an article while holding its lock."""
     updated, candidates = _extract_article_text(
         art, config=config, http=http, extractor=extractor, repo=repo
     )
     should_fetch_images = bool(
-        config.extraction.fetch_images
+        not force
+        and config.extraction.fetch_images
         and candidates
         and (not updated.has_image or len(candidates) > 1 or art.extracted_text is None)
     )
@@ -1531,6 +1538,7 @@ def _extract_and_compress_locked(
                 clock=clock,
                 repo=repo,
                 provider_resolver=provider_resolver,
+                force=force,
             )
             if img_future.result() > 0:
                 updated = updated.model_copy(update={"has_image": True})
@@ -1541,6 +1549,7 @@ def _extract_and_compress_locked(
             clock=clock,
             repo=repo,
             provider_resolver=provider_resolver,
+            force=force,
         )
     return repo.get_article(updated.id) or updated
 
@@ -1555,6 +1564,7 @@ def extract_and_compress_article(
     repo: Repository,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
+    force: bool = False,
 ) -> Article | None:
     """Extract, compress, and cache lead image in parallel for one article on demand."""
     with _get_article_lock(article_id):
@@ -1570,6 +1580,7 @@ def extract_and_compress_article(
             repo=repo,
             provider_resolver=provider_resolver,
             image_processor=image_processor,
+            force=force,
         )
 
 

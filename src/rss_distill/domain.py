@@ -221,7 +221,7 @@ class ArticleCompressionOutput(DomainModel):
     """Structured output from single-article LLM compression."""
 
     tldr: str
-    key_points: list[str]
+    body: str = ""
 
 
 class StoryCluster(DomainModel):

@@ -376,7 +376,9 @@ def compress_single_article(
     provider: LLMProvider | None,
     system_prompt: str | None = None,
     output_language: str = "en",
-    max_chars_per_article: int = 3000,
+    max_chars_per_article: int = 12000,
+    source_name: str | None = None,
+    category: str | None = None,
 ) -> tuple[str, str, str, int, int]:
     """Compress one article with optional LLM provider, falling back to passthrough text.
 
@@ -394,18 +396,20 @@ def compress_single_article(
             article,
             output_language=output_language,
             max_chars_per_article=max_chars_per_article,
+            source_name=source_name,
+            category=category,
         ),
         output_schema=ArticleCompressionOutput,
     )
     try:
         resp = provider.generate(req)
         tldr = resp.output.tldr.strip()
-        key_points = [kp.strip() for kp in resp.output.key_points if kp.strip()][:5]
-        if not tldr and not key_points:
+        body = resp.output.body.strip()
+        if not tldr and not body:
             text = fallback
         else:
             text = json.dumps(
-                {"tldr": tldr or fallback, "key_points": key_points},
+                {"tldr": tldr or fallback, "body": body},
                 ensure_ascii=False,
             )
         return text, resp.provider, resp.model, resp.input_tokens, resp.output_tokens

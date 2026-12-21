@@ -95,7 +95,7 @@ def test_extract_and_compress_respect_time_range_and_per_feed_overrides(tmp_path
         [
             ArticleCompressionOutput(
                 tldr="Compressed custom output",
-                key_points=["Point 1", "Point 2", "Point 3"],
+                body="1. **Point 1** — first detail\n2. **Point 2** — second detail",
             )
         ],
         model="custom-model",

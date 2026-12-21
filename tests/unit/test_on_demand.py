@@ -111,7 +111,16 @@ def test_extract_and_compress_article_runs_image_in_parallel_and_caches(tmp_path
     )
     extractor = FakeExtractor(method="trafilatura")
     llm = FakeLLMProvider(
-        [ArticleCompressionOutput(tldr="One sentence.", key_points=["Point 1", "Point 2"])]
+        [
+            ArticleCompressionOutput(
+                tldr="One sentence.",
+                body="1. **Point 1** — detail\n2. **Point 2** — detail",
+            ),
+            ArticleCompressionOutput(
+                tldr="Regenerated sentence.",
+                body="- Fresh formatted brief",
+            ),
+        ]
     )
     container = build_app(
         _make_config(tmp_path),
@@ -154,6 +163,23 @@ def test_extract_and_compress_article_runs_image_in_parallel_and_caches(tmp_path
         assert second is not None
         assert second.compressed_text == first.compressed_text
         assert len(llm.calls) == 1
+
+        forced = extract_and_compress_article(
+            art_id,
+            config=container.config,
+            clock=container.clock,
+            http=container.http,
+            extractor=container.extractor,
+            repo=container.repository,
+            provider_resolver=container.compress_provider_resolver,
+            image_processor=None,
+            force=True,
+        )
+        assert forced is not None
+        assert forced.compressed_text is not None
+        assert "Regenerated sentence." in forced.compressed_text
+        assert "Fresh formatted brief" in forced.compressed_text
+        assert len(llm.calls) == 2
     finally:
         container.repository.close()
 
@@ -218,7 +244,7 @@ def test_extract_and_compress_preserves_concurrent_read_state(tmp_path: Path) ->
             with container.repository.transaction():
                 container.repository.set_article_read(target_id, clock.now())
             out = req.output_schema.model_validate(
-                {"tldr": "Fresh TLDR.", "key_points": ["Point A", "Point B"]}
+                {"tldr": "Fresh TLDR.", "body": "- Point A\n- Point B"}
             )
             return LLMResponse(
                 output=out,

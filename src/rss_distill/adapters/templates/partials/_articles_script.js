@@ -585,7 +585,12 @@
     if (trimmed.startsWith("{")) {
       try {
         const obj = JSON.parse(trimmed);
-        if (obj && (typeof obj.tldr === "string" || Array.isArray(obj.key_points))) {
+        if (
+          obj &&
+          (typeof obj.tldr === "string" ||
+            typeof obj.body === "string" ||
+            Array.isArray(obj.key_points))
+        ) {
           return obj;
         }
       } catch (_e) {
@@ -593,6 +598,134 @@
       }
     }
     return null;
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const src = String(text || "");
+    const tokenRe = /`([^`\n]+)`|\*\*([^*\n](?:.*?[^*\n])?)\*\*|\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = tokenRe.exec(src)) !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(src.slice(lastIndex, match.index)));
+      }
+      if (match[1] !== undefined) {
+        parent.appendChild(el("code", "md-code", match[1]));
+      } else if (match[2] !== undefined) {
+        const strong = document.createElement("strong");
+        appendInlineMarkdown(strong, match[2]);
+        parent.appendChild(strong);
+      } else if (match[3] !== undefined) {
+        const em = document.createElement("em");
+        appendInlineMarkdown(em, match[3]);
+        parent.appendChild(em);
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    if (lastIndex < src.length) {
+      parent.appendChild(document.createTextNode(src.slice(lastIndex)));
+    }
+  }
+
+  function renderSafeMarkdown(raw) {
+    const root = el("div", "tldr-body-md");
+    const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
+    const isHeading = (l) => /^#{1,6}\s+/.test(l);
+    const isHr = (l) => /^(?:---+|\*\*\*+)\s*$/.test(l);
+    const isQuote = (l) => /^>\s?/.test(l);
+    const isUl = (l) => /^[-*•]\s+/.test(l);
+    const isOl = (l) => /^\d+[.)]\s+/.test(l);
+    const isBlockStart = (l) => !l.trim() || isHeading(l) || isHr(l) || isQuote(l) || isUl(l) || isOl(l);
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+      const hMatch = trimmed.match(/^#{1,6}\s+(.*)$/);
+      if (hMatch) {
+        const h = document.createElement("h4");
+        h.className = "md-heading";
+        appendInlineMarkdown(h, hMatch[1].trim());
+        root.appendChild(h);
+        i += 1;
+        continue;
+      }
+      if (isHr(trimmed)) {
+        root.appendChild(el("hr", "md-hr"));
+        i += 1;
+        continue;
+      }
+      if (isQuote(trimmed)) {
+        const qLines = [];
+        while (i < lines.length && isQuote(lines[i].trim())) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+          i += 1;
+        }
+        const bq = el("blockquote", "md-blockquote");
+        qLines.forEach((ql, idx) => {
+          if (idx > 0) bq.appendChild(document.createElement("br"));
+          appendInlineMarkdown(bq, ql);
+        });
+        root.appendChild(bq);
+        continue;
+      }
+      if (isUl(trimmed)) {
+        const ul = el("ul", "md-list");
+        while (i < lines.length) {
+          const cur = lines[i];
+          const curTrim = cur.trim();
+          const m = curTrim.match(/^[-*•]\s+(.*)$/);
+          if (!m) break;
+          let itemText = m[1].trim();
+          i += 1;
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !isBlockStart(lines[i].trim())) {
+            itemText += ` ${lines[i].trim()}`;
+            i += 1;
+          }
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, itemText);
+          ul.appendChild(li);
+        }
+        root.appendChild(ul);
+        continue;
+      }
+      if (isOl(trimmed)) {
+        const firstMatch = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
+        const ol = el("ol", "md-list md-list-ordered");
+        const startNum = firstMatch ? Number(firstMatch[1]) : 1;
+        if (startNum > 1) ol.start = startNum;
+        while (i < lines.length) {
+          const cur = lines[i];
+          const curTrim = cur.trim();
+          const m = curTrim.match(/^\d+[.)]\s+(.*)$/);
+          if (!m) break;
+          let itemText = m[1].trim();
+          i += 1;
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !isBlockStart(lines[i].trim())) {
+            itemText += ` ${lines[i].trim()}`;
+            i += 1;
+          }
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, itemText);
+          ol.appendChild(li);
+        }
+        root.appendChild(ol);
+        continue;
+      }
+      const pLines = [];
+      while (i < lines.length && !isBlockStart(lines[i].trim())) {
+        pLines.push(lines[i].trim());
+        i += 1;
+      }
+      const p = el("p", "md-p");
+      appendInlineMarkdown(p, pLines.join(" "));
+      root.appendChild(p);
+    }
+    return root;
   }
 
   function buildPageUrl(overrides = {}) {
@@ -1170,12 +1303,17 @@
   }
 
   // On-demand extract / compress with deduplicated in-flight promises
-  async function runArticleAction(articleId, action) {
+  async function runArticleAction(articleId, action, options = {}) {
     const id = Number(articleId);
+    const force = Boolean(options.force);
     const map = action === "compress" ? inFlightCompress : inFlightExtract;
-    if (map.has(id)) return map.get(id);
+    if (map.has(id) && !force) return map.get(id);
+    if (map.has(id) && force) {
+      await map.get(id).catch(() => {});
+    }
+    const qs = force && action === "compress" ? "?force=1" : "";
     const promise = (async () => {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/${action}`, {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/${action}${qs}`, {
         method: "POST",
         headers: postHeaders(),
       });
@@ -1487,7 +1625,7 @@
     const images = getArticleImages(art);
 
     if (state.activeTab === "tldr") {
-      if (art.compressed_text) {
+      if (art.compressed_text && !inFlightCompress.has(id)) {
         const parsedComp = parseCompressedPayload(art.compressed_text);
         if (parsedComp) {
           if (parsedComp.tldr) {
@@ -1496,23 +1634,47 @@
             callout.appendChild(el("p", "tldr-callout-text", parsedComp.tldr));
             container.appendChild(callout);
           }
-          const kps = parsedComp.key_points || [];
-          if (kps.length > 0) {
-            container.appendChild(el("div", "takeaways-heading", "Key Takeaways"));
-            const ul = el("ul", "takeaways-list");
-            kps.forEach((pt) => ul.appendChild(el("li", null, String(pt))));
-            container.appendChild(ul);
+          if (typeof parsedComp.body === "string" && parsedComp.body.trim()) {
+            container.appendChild(renderSafeMarkdown(parsedComp.body));
+          } else {
+            const kps = parsedComp.key_points || [];
+            if (kps.length > 0) {
+              container.appendChild(el("div", "takeaways-heading", "Key Takeaways"));
+              const ul = el("ul", "takeaways-list");
+              kps.forEach((pt) => {
+                const li = document.createElement("li");
+                appendInlineMarkdown(li, String(pt));
+                ul.appendChild(li);
+              });
+              container.appendChild(ul);
+            }
           }
         } else {
           container.appendChild(el("div", "article-reading-prose", art.compressed_text));
         }
+        if (compressErrors.has(id)) {
+          const notice = el("div", "reader-notice");
+          notice.appendChild(
+            el("span", null, `Could not regenerate TL;DR (${compressErrors.get(id)}).`)
+          );
+          container.appendChild(notice);
+        }
+        const actions = el("div", "tldr-actions");
+        const regenBtn = el("button", "btn btn-sm tldr-regenerate-btn", "Regenerate TL;DR");
+        regenBtn.type = "button";
+        regenBtn.addEventListener("click", () => triggerForceCompress(id));
+        actions.appendChild(regenBtn);
+        container.appendChild(actions);
         const gallery = renderArticleGallery(images, art.title);
         if (gallery) container.appendChild(gallery);
         return;
       }
 
       if (inFlightCompress.has(id)) {
-        container.appendChild(buildSkeletonBlock("Generating AI TL;DR automatically…"));
+        const msg = art.compressed_text
+          ? "Regenerating AI TL;DR…"
+          : "Generating AI TL;DR automatically…";
+        container.appendChild(buildSkeletonBlock(msg));
       } else if (compressErrors.has(id)) {
         const notice = el("div", "reader-notice");
         notice.appendChild(el("span", null, `Could not generate TL;DR (${compressErrors.get(id)}).`));
@@ -1755,6 +1917,27 @@
       if (Number(state.activeArticleId) === id) {
         renderReaderView(fallbackArt, false);
         evaluateAutoMarkRead(fallbackArt, { compressFailed: true });
+      }
+    }
+  }
+
+  async function triggerForceCompress(articleId) {
+    const id = Number(articleId);
+    const cached = articleCache.get(id);
+    compressErrors.delete(id);
+    const actionPromise = runArticleAction(id, "compress", { force: true });
+    if (Number(state.activeArticleId) === id && cached) {
+      renderReaderView(cached, false);
+    }
+    try {
+      const updated = await actionPromise;
+      if (Number(state.activeArticleId) === id) {
+        renderReaderView(updated, false);
+      }
+    } catch (_err) {
+      const fallbackArt = articleCache.get(id) || cached;
+      if (Number(state.activeArticleId) === id && fallbackArt) {
+        renderReaderView(fallbackArt, false);
       }
     }
   }

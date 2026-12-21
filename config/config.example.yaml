@@ -19,7 +19,7 @@ reader:
   max_age_hours: 48
   max_articles_per_batch: 40
   max_batches_per_run: 2
-  max_chars_per_article: 6000
+  max_chars_per_article: 12000
   min_words: 120
   show_article_preview: false
   auto_mark_read_mode: "tldr_and_timer" # "tldr_and_timer" | "tldr_ready" | "timer" | "off"
@@ -56,7 +56,7 @@ llm:
   retry_attempts: 2
   compress_chunk_size: 10
   triage_lead_chars: 250
-  prompt_max_chars_per_article: 2500
+  prompt_max_chars_per_article: 12000
   daily_input_token_budget: 500000
   pricing_per_million:
     "gemini-3.8-flash": { input: 0.0, output: 0.0 }

@@ -136,8 +136,11 @@ def _build_article_excerpt(
                 parsed = json.loads(comp)
             except ValueError:
                 parsed = None
-            if isinstance(parsed, dict) and isinstance(parsed.get("tldr"), str):
-                candidate = parsed["tldr"]
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("tldr"), str) and parsed["tldr"].strip():
+                    candidate = parsed["tldr"]
+                elif isinstance(parsed.get("body"), str) and parsed["body"].strip():
+                    candidate = parsed["body"]
         if not candidate:
             candidate = comp
     if not candidate:
@@ -1107,8 +1110,22 @@ def create_app(
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
 
     @app.post("/api/articles/{article_id}/compress", response_model=None)
-    async def api_compress_article(article_id: int) -> JSONResponse:
+    async def api_compress_article(
+        article_id: int,
+        request: Request,
+        force: bool = False,
+    ) -> JSONResponse:
         cur = state["container"]
+        should_force = bool(force)
+        if not should_force:
+            raw = await request.body()
+            if raw.strip():
+                try:
+                    parsed = await request.json()
+                except (ValueError, UnicodeEncodeError) as exc:
+                    raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+                if isinstance(parsed, dict):
+                    should_force = bool(parsed.get("force", False))
         art = await asyncio.to_thread(
             extract_and_compress_article,
             article_id,
@@ -1119,6 +1136,7 @@ def create_app(
             repo=cur.repository,
             provider_resolver=cur.compress_provider_resolver,
             image_processor=cur.image_processor,
+            force=should_force,
         )
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")

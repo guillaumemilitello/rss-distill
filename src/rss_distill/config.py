@@ -119,7 +119,7 @@ class ReaderConfig(ConfigModel):
     max_age_hours: int = Field(default=48, ge=1)
     max_articles_per_batch: int = Field(default=25, ge=1)
     max_batches_per_run: int = Field(default=2, ge=1)
-    max_chars_per_article: int = Field(default=6000, ge=100)
+    max_chars_per_article: int = Field(default=12000, ge=100)
     min_words: int = Field(default=120, ge=0)
     max_issues_retained: int = Field(default=10, ge=1, le=200)
     on_demand_processing: bool = True
@@ -176,7 +176,7 @@ class LLMConfig(ConfigModel):
     retry_attempts: int = Field(default=2, ge=1)
     compress_chunk_size: int = Field(default=10, ge=1)
     triage_lead_chars: int = Field(default=200, ge=50)
-    prompt_max_chars_per_article: int = Field(default=3000, ge=200)
+    prompt_max_chars_per_article: int = Field(default=12000, ge=200)
     triage_system_prompt: str | None = None
     compress_system_prompt: str | None = None
     daily_input_token_budget: int = Field(default=500000, ge=0)

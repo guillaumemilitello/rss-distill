@@ -419,7 +419,7 @@ erDiagram
 | `/api/articles/{id}/read` | POST | Mark a single article as read (`read: true`) or unread (`read: false`) and return updated unread counters. |
 | `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id`, `category`, or `[from_ts, to_ts]`). |
 | `/api/articles/{id}/extract` | POST | On-demand single-article text extraction and lead image caching. |
-| `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression, and parallel lead image caching. |
+| `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression (`{tldr, body}` adaptive safe Markdown; supports `?force=1` or `{"force": true}` to regenerate), and parallel lead image caching. |
 | `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/api/articles/{id}/images/{image_id}` | GET | Specific cached image bytes for multi-image article galleries. |

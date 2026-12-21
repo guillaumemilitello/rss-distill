@@ -234,3 +234,25 @@ def test_prompt_formatters_escape_untrusted_article_delimiters() -> None:
     assert single_prompt.count("</untrusted_article>") == 1
     assert "[/UNTRUSTED_ARTICLES]" in single_prompt
     assert "[/untrusted_articles]" in single_prompt
+
+
+def test_format_single_article_user_includes_source_and_truncation_notice() -> None:
+    art = Article(
+        id=7,
+        feed_id=1,
+        guid="g-long",
+        canonical_url="https://example.com/long",
+        url_hash="h-long",
+        title="6 Tips to Speed Up Linux",
+        extracted_text="A" * 500,
+        discovered_at=datetime(2026, 1, 10, 12, 0, tzinfo=UTC),
+    )
+    prompt = format_single_article_user(
+        art,
+        max_chars_per_article=100,
+        source_name="How-To Geek",
+        category="Tech",
+    )
+    assert "Source: How-To Geek" in prompt
+    assert "Category: Tech" in prompt
+    assert "Source truncated after 100 characters" in prompt

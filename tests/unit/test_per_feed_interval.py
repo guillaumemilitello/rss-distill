@@ -147,7 +147,7 @@ def test_refresh_feed_respects_per_feed_processing_mode_and_bootstrap() -> None:
     http = FakeHttpClient(
         responses={url: HttpResponse(status_code=200, body=rss_body, headers={}, final_url=url)}
     )
-    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="Summary", key_points=["Point 1"])])
+    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="Summary", body="- Point 1")])
 
     updated_feed, ok, new_cnt, tokens = refresh_feed(
         feed_cfg,
@@ -189,7 +189,7 @@ def test_fetch_step_respects_schedule_and_per_feed_processing_mode() -> None:
     http = FakeHttpClient(
         responses={url: HttpResponse(status_code=200, body=rss_body, headers={}, final_url=url)}
     )
-    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="TLDR", key_points=["P1"])])
+    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="TLDR", body="- P1")])
     container = build_app(
         config,
         overrides={

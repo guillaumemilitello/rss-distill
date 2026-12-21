@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from rss_distill.config import AppConfig
-from rss_distill.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYSTEM
+from rss_distill.core.compression_validation import ARTICLE_COMPRESS_SYSTEM, TRIAGE_SYSTEM
 from rss_distill.domain import SettingField, SettingSection, UserRole
 
 SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
@@ -80,8 +80,8 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 config_path="llm.compress_system_prompt",
                 label="Compress System Prompt",
                 kind="textarea",
-                rows=4,
-                default_placeholder=COMPRESS_SYSTEM,
+                rows=8,
+                default_placeholder=ARTICLE_COMPRESS_SYSTEM,
             ),
         ],
     ),

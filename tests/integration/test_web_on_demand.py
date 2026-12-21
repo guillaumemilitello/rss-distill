@@ -36,7 +36,11 @@ def _make_client(
     )
     extractor = FakeExtractor(method="trafilatura")
     llm = FakeLLMProvider(
-        [ArticleCompressionOutput(tldr="Concise TLDR.", key_points=["Takeaway 1"])]
+        [
+            ArticleCompressionOutput(tldr="Concise TLDR.", body="- **Takeaway 1:** detail"),
+            ArticleCompressionOutput(tldr="Refreshed TLDR.", body="1. Item one\n2. Item two"),
+            ArticleCompressionOutput(tldr="", body="Body-only summary for excerpt."),
+        ]
     )
     cfg = AppConfig(
         server=ServerConfig(db_path=str(tmp_path / "web.db")),
@@ -134,6 +138,35 @@ def test_on_demand_extract_and_compress_endpoints(tmp_path: Path) -> None:
         comp_resp_2 = client.post(f"/api/articles/{art_id}/compress")
         assert comp_resp_2.status_code == 200
         assert len(llm.calls) == 1
+
+        # force=1 regenerates via LLM and updates cached compressed_text
+        comp_resp_force = client.post(f"/api/articles/{art_id}/compress?force=1")
+        assert comp_resp_force.status_code == 200
+        assert "Refreshed TLDR." in comp_resp_force.json()["compressed_text"]
+        assert "1. Item one" in comp_resp_force.json()["compressed_text"]
+        assert len(llm.calls) == 2
+
+        # JSON body {"force": true} also regenerates; invalid JSON returns 400
+        bad_json = client.post(
+            f"/api/articles/{art_id}/compress",
+            content=b"{not-json",
+            headers={"content-type": "application/json"},
+        )
+        assert bad_json.status_code == 400
+        comp_resp_json = client.post(
+            f"/api/articles/{art_id}/compress",
+            json={"force": True},
+        )
+        assert comp_resp_json.status_code == 200
+        assert "Body-only summary for excerpt." in comp_resp_json.json()["compressed_text"]
+        assert len(llm.calls) == 3
+
+        # Safe Markdown renderer and Regenerate UI hooks are shipped in /articles
+        articles_html = client.get("/articles").text
+        assert "renderSafeMarkdown" in articles_html
+        assert "appendInlineMarkdown" in articles_html
+        assert "triggerForceCompress" in articles_html
+        assert "tldr-regenerate-btn" in articles_html
     finally:
         container.repository.close()
 

@@ -166,3 +166,50 @@ def test_tiered_extractor_respects_order_min_words_and_max_chars() -> None:
     res = extractor.extract(entry, http)
     assert res.method == "bs4"
     assert len(res.text) <= 50
+
+
+def test_extraction_preserves_headings_and_lists() -> None:
+    listicle_html = b"""
+    <html><body><article>
+      <h1>Top 3 Tips</h1>
+      <p>Here is a quick intro paragraph with enough content to extract properly.</p>
+      <h2>1. First Tip</h2>
+      <ul><li>Alpha</li><li>Beta</li></ul>
+      <ol><li>Step one</li><li>Step two</li></ol>
+      <blockquote>A memorable quote.</blockquote>
+    </article></body></html>
+    """
+    entry = FeedEntry(
+        guid="list-1",
+        url="https://example.com/list",
+        title="Top 3 Tips",
+        content=listicle_html.decode("utf-8"),
+    )
+    rss_res = RssContentStrategy().try_extract(entry, FakeHttpClient())
+    assert rss_res is not None
+    assert "# Top 3 Tips" in rss_res.text
+    assert "## 1. First Tip" in rss_res.text
+    assert "- Alpha\n- Beta" in rss_res.text
+    assert "1. Step one\n2. Step two" in rss_res.text
+    assert "> A memorable quote." in rss_res.text
+
+    http = FakeHttpClient(
+        {
+            "https://example.com/list": HttpResponse(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                body=listicle_html,
+                final_url="https://example.com/list",
+            )
+        }
+    )
+    bs4_res = Bs4Strategy().try_extract(entry, http)
+    assert bs4_res is not None
+    assert "## 1. First Tip" in bs4_res.text
+    assert "- Alpha" in bs4_res.text
+    assert "1. Step one" in bs4_res.text
+
+    traf_res = TrafilaturaStrategy().try_extract(entry, http)
+    assert traf_res is not None
+    assert "## 1. First Tip" in traf_res.text
+    assert "- Alpha" in traf_res.text

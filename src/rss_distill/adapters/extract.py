@@ -1,14 +1,21 @@
 """Tiered content extractor and extraction strategies."""
 
+import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import trafilatura
 from bs4 import BeautifulSoup
+from bs4.element import NavigableString, Tag
 
 from rss_distill.core.images import dedupe_image_candidates
 from rss_distill.domain import Extraction, FeedEntry, ImageCandidate
 from rss_distill.ports import ExtractionStrategy, HttpClient, HttpError
+
+_HSPACE_RE = re.compile(r"[ \t\f\v]+")
+_BLANK_LINES_RE = re.compile(r"\n{3,}")
+_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_BLOCK_TAGS = frozenset({"p", "div", "section", "article", "tr", "pre", "figure"})
 
 
 def _normalize_image_url(candidate: str | None, base_url: str) -> str | None:
@@ -85,11 +92,54 @@ def _extract_html_images(html: str, base_url: str) -> list[ImageCandidate]:
     return dedupe_image_candidates(candidates, max_count=20)
 
 
+def _render_html_node(node: Any) -> str:
+    if isinstance(node, NavigableString):
+        return _HSPACE_RE.sub(" ", str(node).replace("\r", "").replace("\n", " "))
+    if not isinstance(node, Tag):
+        return ""
+    tag = (node.name or "").lower()
+    if tag == "br":
+        return "\n"
+    if tag in _HEADING_TAGS:
+        level = int(tag[1])
+        text = " ".join("".join(_render_html_node(c) for c in node.children).split())
+        return f"\n\n{'#' * level} {text}\n\n" if text else ""
+    if tag in {"ul", "ol"}:
+        items: list[str] = []
+        idx = 1
+        for child in node.children:
+            if isinstance(child, Tag) and (child.name or "").lower() == "li":
+                item_text = " ".join("".join(_render_html_node(c) for c in child.children).split())
+                if item_text:
+                    prefix = f"{idx}." if tag == "ol" else "-"
+                    items.append(f"{prefix} {item_text}")
+                    idx += 1
+        return f"\n\n{'\n'.join(items)}\n\n" if items else ""
+    if tag == "blockquote":
+        inner = _normalize_block_text("".join(_render_html_node(c) for c in node.children))
+        if not inner:
+            return ""
+        quoted = "\n".join(f"> {line}" if line else ">" for line in inner.splitlines())
+        return f"\n\n{quoted}\n\n"
+    if tag == "li":
+        item_text = " ".join("".join(_render_html_node(c) for c in node.children).split())
+        return f"\n- {item_text}\n" if item_text else ""
+    rendered = "".join(_render_html_node(c) for c in node.children)
+    if tag in _BLOCK_TAGS:
+        return f"\n\n{rendered}\n\n"
+    return rendered
+
+
+def _normalize_block_text(text: str) -> str:
+    lines = [_HSPACE_RE.sub(" ", line).strip() for line in text.splitlines()]
+    return _BLANK_LINES_RE.sub("\n\n", "\n".join(lines)).strip()
+
+
 def _clean_html_text(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "nav", "header", "footer"]):
         tag.decompose()
-    return " ".join(soup.get_text(" ", strip=True).split())
+    return _normalize_block_text(_render_html_node(soup))
 
 
 class RssContentStrategy:
@@ -129,7 +179,7 @@ class TrafilaturaStrategy:
         if resp.status_code >= 400:
             return None
         html = resp.body.decode("utf-8", errors="replace")
-        text = trafilatura.extract(html)
+        text = trafilatura.extract(html, output_format="markdown")
         if not text:
             return None
         image_urls = _extract_html_images(html, resp.final_url or entry.url)
@@ -162,7 +212,7 @@ class Bs4Strategy:
         for tag in soup(["script", "style", "nav", "header", "footer"]):
             tag.decompose()
         container = soup.find("article") or soup.find("main") or soup.body or soup
-        text = " ".join(container.get_text(" ", strip=True).split())
+        text = _normalize_block_text(_render_html_node(container))
         if not text:
             return None
         return Extraction(
@@ -199,7 +249,7 @@ class TieredExtractor:
         strategies: list[ExtractionStrategy],
         *,
         min_words: int = 120,
-        max_chars: int = 6000,
+        max_chars: int = 12000,
     ) -> None:
         self._strategies = strategies
         self._min_words = min_words

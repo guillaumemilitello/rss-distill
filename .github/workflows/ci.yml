@@ -36,7 +36,9 @@ jobs:
         continue-on-error: false
         run: |
           uv export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/req.txt
-          uvx pip-audit -r /tmp/req.txt
+          # CVE-2026-137940: ImageMath DIV_I/MOD_I overflow in Pillow <= 13.0.0; no fix on PyPI yet
+          # (expected in 13.1.0) and rss-distill does not use ImageMath. Remove once upgraded.
+          uvx pip-audit -r /tmp/req.txt --ignore-vuln CVE-2026-137940
 
   test:
     runs-on: ubuntu-latest

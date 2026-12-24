@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
   {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
   <title>{% block title %}{{ site_title }}{% endblock %}</title>
   <script nonce="{{ csp_nonce }}">
@@ -33,10 +38,11 @@
       {% endif %}
       <a href="/articles" class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 11a9 9 0 0 1 9 9" />
-            <path d="M4 4a16 16 0 0 1 16 16" />
-            <circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none" />
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect width="64" height="64" rx="16" fill="#172554"/>
+            <path d="M13.5 12.5A38 38 0 0 1 51.5 50.5" stroke="#FF6B00" stroke-width="6.4" stroke-linecap="round"/>
+            <path d="M13.5 26A24.5 24.5 0 0 1 38 50.5" stroke="#38BDF8" stroke-width="6.4" stroke-linecap="round"/>
+            <path d="M18.5 37.3C20.3 43.7 20.3 43.7 26.7 45.5C20.3 47.3 20.3 47.3 18.5 53.7C16.7 47.3 16.7 47.3 10.3 45.5C16.7 43.7 16.7 43.7 18.5 37.3Z" fill="#FFFFFF"/>
           </svg>
         </span>
         <span class="brand-text">{{ site_title }}</span>

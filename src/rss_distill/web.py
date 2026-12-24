@@ -109,6 +109,16 @@ logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
+_STATIC_DIR = Path(__file__).parent / "adapters" / "static"
+_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon-32x32.png": ("favicon-32x32.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/site.webmanifest": ("site.webmanifest", "application/manifest+json"),
+}
 
 
 def _strip_html_plain(raw: str) -> str:
@@ -443,6 +453,22 @@ def create_app(
             status_code=200 if health.db_ok else 503,
             content=payload,
         )
+
+    def _register_static_asset(route_path: str, filename: str, media_type: str) -> None:
+        asset_path = _STATIC_DIR / filename
+
+        @app.get(route_path, response_model=None)
+        def _serve_asset() -> Response:
+            if not asset_path.is_file():
+                raise HTTPException(status_code=404, detail="Asset not found")
+            return Response(
+                content=asset_path.read_bytes(),
+                media_type=media_type,
+                headers={"Cache-Control": "public, max-age=604800"},
+            )
+
+    for _route_path, (_filename, _media_type) in _STATIC_ASSETS.items():
+        _register_static_asset(_route_path, _filename, _media_type)
 
     def _run_feed_task(cur: AppContainer, feed_cfg: FeedConfig, *, force: bool) -> None:
         try:

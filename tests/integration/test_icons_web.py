@@ -7,8 +7,9 @@ import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from PIL import Image
-from tests.fakes import FakeHttpClient, FixedClock, ManualScheduler
+from tests.fakes import FakeHttpClient, FakePasswordHasher, FixedClock, ManualScheduler
 
+from rss_distill.adapters.crypto_aesgcm import AesGcmSecretCipher, generate_master_key
 from rss_distill.config import AppConfig, FeedConfig, ReaderConfig
 from rss_distill.container import build_app
 from rss_distill.domain import HttpResponse
@@ -254,3 +255,54 @@ def test_feed_and_group_icon_overrides_and_upload_in_settings(tmp_path: Path) ->
         assert settings_page.status_code == 200
         assert "Group Icons (1)" in settings_page.text
         assert "💻" in settings_page.text
+
+
+@pytest.mark.enable_socket  # FastAPI TestClient uses asyncio socketpair on Windows
+def test_site_favicon_and_brand_mark_assets_served_publicly(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        server={"db_path": str(tmp_path / "app.db")},
+        reader=ReaderConfig(refresh_interval_minutes=0, on_demand_processing=True),
+        feeds=[],
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "http": FakeHttpClient({}),
+            "clock": FixedClock(),
+            "scheduler": ManualScheduler(),
+            "password_hasher": FakePasswordHasher(),
+            "secret_cipher": AesGcmSecretCipher(master_key=generate_master_key()),
+        },
+    )
+    app = create_app(
+        container,
+        config_path=tmp_path / "config.yaml",
+        enable_scheduler=False,
+        require_auth=True,
+    )
+    expected_assets = {
+        "/favicon.svg": "image/svg+xml",
+        "/favicon.ico": "image/x-icon",
+        "/favicon-32x32.png": "image/png",
+        "/apple-touch-icon.png": "image/png",
+        "/icon-192.png": "image/png",
+        "/icon-512.png": "image/png",
+        "/site.webmanifest": "application/manifest+json",
+    }
+    with TestClient(app) as client:
+        for path, expected_ct in expected_assets.items():
+            resp = client.get(path, follow_redirects=False)
+            assert resp.status_code == 200, path
+            assert resp.headers["content-type"].startswith(expected_ct)
+            assert len(resp.content) > 0
+
+        login_resp = client.get("/login")
+        assert login_resp.status_code == 200
+        soup = BeautifulSoup(login_resp.text, "html.parser")
+        hrefs = {link.get("href") for link in soup.select("head link")}
+        assert "/favicon.svg" in hrefs
+        assert "/favicon-32x32.png" in hrefs
+        assert "/favicon.ico" in hrefs
+        assert "/apple-touch-icon.png" in hrefs
+        assert "/site.webmanifest" in hrefs
+        assert soup.select_one(".brand-mark svg rect[fill='#172554']") is not None

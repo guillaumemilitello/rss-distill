@@ -51,7 +51,7 @@ from rss_distill.web_security import (
 
 _T = TypeVar("_T")
 
-_PUBLIC_PATHS = frozenset(
+_STATIC_OR_PROBE_PATHS = frozenset(
     {
         "/healthz",
         "/favicon.svg",
@@ -60,7 +60,14 @@ _PUBLIC_PATHS = frozenset(
         "/apple-touch-icon.png",
         "/icon-192.png",
         "/icon-512.png",
+        "/icon-maskable-192.png",
+        "/icon-maskable-512.png",
         "/site.webmanifest",
+        "/sw.js",
+    }
+)
+_PUBLIC_PATHS = _STATIC_OR_PROBE_PATHS | frozenset(
+    {
         "/login",
         "/login/totp",
         "/login/passkey/options",
@@ -158,6 +165,8 @@ def _build_csp_header(csp_nonce: str) -> str:
         f"script-src 'self'{nonce_part}; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
+        "worker-src 'self'; "
+        "manifest-src 'self'; "
         "object-src 'none'; "
         "base-uri 'self'; "
         "frame-ancestors 'none'; "
@@ -217,16 +226,34 @@ def _issue_csrf_pair(cipher: SecretCipher) -> str:
     return cipher.sign_csrf(generate_opaque_token())
 
 
-def _set_csrf_cookie(resp: Response, token: str, *, secure: bool) -> None:
+_DEFAULT_CSRF_MAX_AGE = 30 * 86400
+
+
+def _set_csrf_cookie(
+    resp: Response,
+    token: str,
+    *,
+    secure: bool,
+    max_age: int = _DEFAULT_CSRF_MAX_AGE,
+) -> None:
     _, _, csrf_name = cookie_names(secure)
     resp.set_cookie(
         csrf_name,
         token,
-        max_age=3600,
+        max_age=max_age,
         httponly=True,
         samesite="lax",
         secure=secure,
         path="/",
+    )
+
+
+def _is_binary_asset_path(path: str) -> bool:
+    return (
+        path in _STATIC_OR_PROBE_PATHS
+        or path.startswith("/api/icons/")
+        or path.endswith("/image")
+        or "/images/" in path
     )
 
 
@@ -556,12 +583,14 @@ def register_auth(
             response: Response = await call_next(request)
             return _finish(response)
 
+        csrf_max_age = cur.config.auth.session_days * 86400
+        is_static_or_probe = path in _STATIC_OR_PROBE_PATHS
         need_set_csrf_cookie = False
         csrf_token = get_cookie_value(request, CSRF_COOKIE_NAME, HOST_CSRF_COOKIE_NAME)
-        if not csrf_token or not cipher.verify_csrf(csrf_token):
+        if not is_static_or_probe and (not csrf_token or not cipher.verify_csrf(csrf_token)):
             csrf_token = _issue_csrf_pair(cipher)
             need_set_csrf_cookie = True
-        request.state.csrf_token = csrf_token
+        request.state.csrf_token = csrf_token if not is_static_or_probe else ""
 
         if request.method not in _SAFE_METHODS and not verify_same_origin(
             request, trust_proxy_headers=trust_proxy, trusted_proxies=trusted_proxies
@@ -634,7 +663,9 @@ def register_auth(
                     )
                 return _finish(
                     JSONResponse(
-                        status_code=403, content={"detail": "Invalid or missing CSRF token"}
+                        status_code=403,
+                        content={"detail": "Invalid or missing CSRF token"},
+                        headers={"X-CSRF-Error": "1"},
                     )
                 )
 
@@ -683,16 +714,39 @@ def register_auth(
                 return _finish(JSONResponse(status_code=403, content={"detail": "Forbidden"}))
 
         response = await call_next(request)
-        if need_set_csrf_cookie and request.method in _SAFE_METHODS:
-            _, _, csrf_name = cookie_names(secure)
-            if csrf_name not in response.headers.get("set-cookie", ""):
-                _set_csrf_cookie(response, csrf_token, secure=secure)
+        if not is_static_or_probe and request.method in _SAFE_METHODS:
+            if need_set_csrf_cookie or renewed_cookie is not None:
+                _, _, csrf_name = cookie_names(secure)
+                if all(csrf_name not in hdr for hdr in response.headers.getlist("set-cookie")):
+                    _set_csrf_cookie(response, csrf_token, secure=secure, max_age=csrf_max_age)
+            if current_user(request) is not None and csrf_token and not _is_binary_asset_path(path):
+                response.headers["X-CSRF-Token"] = csrf_token
         if renewed_cookie is not None:
             tok, days = renewed_cookie
             _set_session_cookie(response, tok, remember_me=True, session_days=days, secure=secure)
         return _finish(response)
 
     app.add_middleware(MaxBodySizeMiddleware, state=state)
+
+    @app.get("/api/auth/csrf", response_model=None)
+    def get_csrf_token(request: Request) -> JSONResponse:
+        cur = state["container"]
+        tok = current_csrf_token(request)
+        if not tok:
+            tok = _issue_csrf_pair(cipher)
+            request.state.csrf_token = tok
+        resp = JSONResponse(
+            content={"csrf_token": tok},
+            headers={"Cache-Control": "no-store"},
+        )
+        if require_auth:
+            _set_csrf_cookie(
+                resp,
+                tok,
+                secure=_is_secure(request, cur),
+                max_age=cur.config.auth.session_days * 86400,
+            )
+        return resp
 
     @app.get("/login", response_class=HTMLResponse)
     def get_login(request: Request) -> HTMLResponse:

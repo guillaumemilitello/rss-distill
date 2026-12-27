@@ -1076,3 +1076,125 @@ def test_security_hardening_csrf_origin_body_limit_healthz_docs_csp(
         )
         assert too_big.status_code == 413
         assert too_big.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.enable_socket
+def test_csrf_sliding_lifetime_sync_endpoint_and_user_state_preserved_on_compress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime(2026, 8, 4, 8, 0, 0, tzinfo=UTC))
+    master_key = generate_master_key()
+    monkeypatch.setenv("RSS_DISTILL_MASTER_KEY", master_key)
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("RSS_DISTILL_ADMIN_PASSWORD", "admin-password-12345")
+    cfg = AppConfig(
+        server=ServerConfig(db_path=str(tmp_path / "csrf_sync.db")),
+        auth={"session_days": 30, "session_renewal_threshold_minutes": 60},
+        reader={"refresh_interval_minutes": 0, "on_demand_processing": True},
+        llm={"enabled": False},
+    )
+    container = build_app(
+        cfg,
+        overrides={
+            "clock": clock,
+            "scheduler": ManualScheduler(),
+            "password_hasher": FakePasswordHasher(),
+            "secret_cipher": AesGcmSecretCipher(master_key),
+        },
+    )
+    feed = container.repository.upsert_feed("https://example.com/rss", "Example", "Tech")
+    with container.repository.transaction():
+        arts = container.repository.insert_articles(
+            [
+                NewArticle(
+                    feed_id=feed.id,
+                    guid="c1",
+                    canonical_url="https://example.com/c1",
+                    url_hash="ch1",
+                    title="Long Tab Story",
+                    summary="Short summary text for passthrough.",
+                    rss_text="RSS text for passthrough.",
+                    published_at=clock.now(),
+                    discovered_at=clock.now(),
+                    status="pending",
+                )
+            ]
+        )
+    art_id = arts[0].id
+    app = create_app(container, config_path=tmp_path / "config.yaml", enable_scheduler=False)
+
+    with TestClient(app) as client:
+        # Unauthenticated /api/auth/csrf returns 401
+        assert client.get("/api/auth/csrf").status_code == 401
+
+        _login(client, "admin@example.com", "admin-password-12345")
+
+        # /api/auth/csrf returns fresh token with 30-day Max-Age and no-store
+        csrf_resp = client.get("/api/auth/csrf")
+        assert csrf_resp.status_code == 200
+        assert csrf_resp.headers["cache-control"] == "no-store"
+        set_cookie_headers = csrf_resp.headers.get_list("set-cookie")
+        assert any("Max-Age=2592000" in h for h in set_cookie_headers)
+        token = csrf_resp.json()["csrf_token"]
+        assert token == _get_csrf(client)
+
+        # Safe authenticated API response echoes X-CSRF-Token for client sync
+        status_resp = client.get("/api/feeds/status")
+        assert status_resp.status_code == 200
+        assert status_resp.headers.get("x-csrf-token") == token
+
+        # Advance 2 hours (past old 1h CSRF expiry) -> session & CSRF slide with same token
+        clock.advance(hours=2)
+        slide_resp = client.get("/api/feeds/status")
+        assert slide_resp.status_code == 200
+        slide_cookies = slide_resp.headers.get_list("set-cookie")
+        assert any("rss_distill_session=" in h and "Max-Age=2592000" in h for h in slide_cookies)
+        assert any("rss_distill_csrf=" in h and "Max-Age=2592000" in h for h in slide_cookies)
+        assert slide_resp.headers.get("x-csrf-token") == token
+
+        # Mark article read and saved as admin
+        assert (
+            client.post(
+                f"/api/articles/{art_id}/read",
+                json={"read": True},
+                headers={"X-CSRF-Token": token},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/api/articles/{art_id}/save",
+                json={"saved": True},
+                headers={"X-CSRF-Token": token},
+            ).status_code
+            == 200
+        )
+
+        # Stale CSRF token returns 403 with X-CSRF-Error: 1
+        stale = client.post(
+            f"/api/articles/{art_id}/compress",
+            headers={"X-CSRF-Token": "stale.token"},
+        )
+        assert stale.status_code == 403
+        assert stale.headers.get("x-csrf-error") == "1"
+
+        # After syncing from /api/auth/csrf, compress succeeds and preserves read_at & saved_at
+        refreshed_tok = client.get("/api/auth/csrf").json()["csrf_token"]
+        comp = client.post(
+            f"/api/articles/{art_id}/compress",
+            headers={"X-CSRF-Token": refreshed_tok},
+        )
+        assert comp.status_code == 200
+        comp_payload = comp.json()
+        assert comp_payload["read_at"] is not None
+        assert comp_payload["saved_at"] is not None
+
+        # Extract also preserves read_at & saved_at
+        ext = client.post(
+            f"/api/articles/{art_id}/extract",
+            headers={"X-CSRF-Token": refreshed_tok},
+        )
+        assert ext.status_code == 200
+        ext_payload = ext.json()
+        assert ext_payload["read_at"] is not None
+        assert ext_payload["saved_at"] is not None

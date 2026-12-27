@@ -774,10 +774,35 @@
               btn.addEventListener("click", async function () {
                 btn.disabled = true;
                 try {
-                  var csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
-                  var optResp = await fetch("/settings/security/passkeys/register/options", {
-                    method: "POST",
-                    headers: { "X-CSRF-Token": csrf }
+                  async function fetchPasskeyPost(url, opts) {
+                    var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+                    var csrf = csrfMeta ? (csrfMeta.getAttribute("content") || "") : "";
+                    var headers = Object.assign({}, opts.headers || {}, { "X-CSRF-Token": csrf });
+                    var resp = await fetch(url, Object.assign({}, opts, { headers: headers, credentials: "same-origin" }));
+                    if (resp.status === 401) {
+                      window.location.assign("/login");
+                      throw new Error("Session expired. Redirecting to sign in…");
+                    }
+                    if (resp.status === 403 && resp.headers.get("X-CSRF-Error") === "1") {
+                      var csrfResp = await fetch("/api/auth/csrf", { credentials: "same-origin", cache: "no-store" });
+                      if (csrfResp.status === 401) {
+                        window.location.assign("/login");
+                        throw new Error("Session expired. Redirecting to sign in…");
+                      }
+                      if (csrfResp.ok) {
+                        var csrfData = await csrfResp.json();
+                        if (csrfData && csrfData.csrf_token) {
+                          csrf = csrfData.csrf_token;
+                          if (csrfMeta) csrfMeta.setAttribute("content", csrf);
+                        }
+                        headers = Object.assign({}, opts.headers || {}, { "X-CSRF-Token": csrf });
+                        resp = await fetch(url, Object.assign({}, opts, { headers: headers, credentials: "same-origin" }));
+                      }
+                    }
+                    return resp;
+                  }
+                  var optResp = await fetchPasskeyPost("/settings/security/passkeys/register/options", {
+                    method: "POST"
                   });
                   if (!optResp.ok) throw new Error("Failed to start passkey registration.");
                   var optData = await optResp.json();
@@ -801,9 +826,9 @@
                       transports: cred.response.getTransports ? cred.response.getTransports() : []
                     }
                   };
-                  var verResp = await fetch("/settings/security/passkeys/register/verify", {
+                  var verResp = await fetchPasskeyPost("/settings/security/passkeys/register/verify", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       challenge_id: optData.challenge_id,
                       label: labelInp ? labelInp.value : "Passkey",

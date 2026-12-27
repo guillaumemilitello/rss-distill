@@ -11,6 +11,7 @@ This guide covers running `rss-distill` behind HTTPS on a home NAS or server—s
 - **CSRF & origin pinning**: Setting `auth.public_origin` (e.g., `https://rss.example.synology.me`) pins the canonical external origin for CSRF `Origin`/`Referer` checks, `Secure` cookies, and WebAuthn Passkeys.
 - **SSRF egress guard**: Outbound feed/article/image fetches validate resolved IPs and block private, loopback, link-local, and reserved address ranges (including across redirects).
 - **Rate limiting**: Login and MFA endpoints are rate-limited per client IP (`auth.login_rate_limit_per_minute`, default `10`).
+- **Standalone PWA (Android WebAPK)**: Installing `rss-distill` as a standalone app registers `/sw.js` at scope `/` and requires a valid **HTTPS** origin (same secure-context requirement as WebAuthn Passkeys). Plain `http://` LAN URLs cannot install as WebAPKs.
 
 ---
 

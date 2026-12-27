@@ -287,7 +287,10 @@ def test_site_favicon_and_brand_mark_assets_served_publicly(tmp_path: Path) -> N
         "/apple-touch-icon.png": "image/png",
         "/icon-192.png": "image/png",
         "/icon-512.png": "image/png",
+        "/icon-maskable-192.png": "image/png",
+        "/icon-maskable-512.png": "image/png",
         "/site.webmanifest": "application/manifest+json",
+        "/sw.js": "application/javascript",
     }
     with TestClient(app) as client:
         for path, expected_ct in expected_assets.items():
@@ -295,9 +298,37 @@ def test_site_favicon_and_brand_mark_assets_served_publicly(tmp_path: Path) -> N
             assert resp.status_code == 200, path
             assert resp.headers["content-type"].startswith(expected_ct)
             assert len(resp.content) > 0
+            assert "set-cookie" not in resp.headers, f"{path} should not set cookies"
+
+        # Public health probe should also not mint CSRF cookies
+        hz = client.get("/healthz")
+        assert hz.status_code == 200
+        assert "set-cookie" not in hz.headers
+
+        # Service worker headers allow root scope and bypass stale caching
+        sw_resp = client.get("/sw.js")
+        assert sw_resp.headers["cache-control"] == "no-cache"
+        assert sw_resp.headers["service-worker-allowed"] == "/"
+
+        # Manifest has required Android standalone WebAPK fields and maskable icons
+        manifest_resp = client.get("/site.webmanifest")
+        assert manifest_resp.headers["cache-control"] == "no-cache"
+        manifest = manifest_resp.json()
+        assert manifest["id"] == "/"
+        assert manifest["scope"] == "/"
+        assert manifest["start_url"] == "/articles"
+        assert manifest["display"] == "standalone"
+        icon_keys = {(ic["src"], ic["sizes"], ic.get("purpose")) for ic in manifest["icons"]}
+        assert ("/icon-192.png", "192x192", "any") in icon_keys
+        assert ("/icon-512.png", "512x512", "any") in icon_keys
+        assert ("/icon-maskable-192.png", "192x192", "maskable") in icon_keys
+        assert ("/icon-maskable-512.png", "512x512", "maskable") in icon_keys
 
         login_resp = client.get("/login")
         assert login_resp.status_code == 200
+        csp = login_resp.headers["content-security-policy"]
+        assert "worker-src 'self'" in csp
+        assert "manifest-src 'self'" in csp
         soup = BeautifulSoup(login_resp.text, "html.parser")
         hrefs = {link.get("href") for link in soup.select("head link")}
         assert "/favicon.svg" in hrefs
@@ -305,4 +336,11 @@ def test_site_favicon_and_brand_mark_assets_served_publicly(tmp_path: Path) -> N
         assert "/favicon.ico" in hrefs
         assert "/apple-touch-icon.png" in hrefs
         assert "/site.webmanifest" in hrefs
+        meta_names = {m.get("name"): m.get("content") for m in soup.select("head meta[name]")}
+        assert meta_names.get("mobile-web-app-capable") == "yes"
+        assert meta_names.get("apple-mobile-web-app-capable") == "yes"
+        assert meta_names.get("apple-mobile-web-app-title")
+        assert meta_names.get("apple-mobile-web-app-status-bar-style")
+        scripts = [s.get_text() for s in soup.select("script[nonce]")]
+        assert any('serviceWorker.register("/sw.js"' in txt for txt in scripts)
         assert soup.select_one(".brand-mark svg rect[fill='#172554']") is not None

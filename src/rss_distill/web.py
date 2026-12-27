@@ -110,14 +110,41 @@ logger = logging.getLogger(__name__)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _STATIC_DIR = Path(__file__).parent / "adapters" / "static"
-_STATIC_ASSETS: dict[str, tuple[str, str]] = {
-    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
-    "/favicon.ico": ("favicon.ico", "image/x-icon"),
-    "/favicon-32x32.png": ("favicon-32x32.png", "image/png"),
-    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
-    "/icon-192.png": ("icon-192.png", "image/png"),
-    "/icon-512.png": ("icon-512.png", "image/png"),
-    "/site.webmanifest": ("site.webmanifest", "application/manifest+json"),
+_STATIC_ASSETS: dict[str, tuple[str, str, dict[str, str]]] = {
+    "/favicon.svg": ("favicon.svg", "image/svg+xml", {"Cache-Control": "public, max-age=604800"}),
+    "/favicon.ico": ("favicon.ico", "image/x-icon", {"Cache-Control": "public, max-age=604800"}),
+    "/favicon-32x32.png": (
+        "favicon-32x32.png",
+        "image/png",
+        {"Cache-Control": "public, max-age=604800"},
+    ),
+    "/apple-touch-icon.png": (
+        "apple-touch-icon.png",
+        "image/png",
+        {"Cache-Control": "public, max-age=604800"},
+    ),
+    "/icon-192.png": ("icon-192.png", "image/png", {"Cache-Control": "public, max-age=604800"}),
+    "/icon-512.png": ("icon-512.png", "image/png", {"Cache-Control": "public, max-age=604800"}),
+    "/icon-maskable-192.png": (
+        "icon-maskable-192.png",
+        "image/png",
+        {"Cache-Control": "public, max-age=604800"},
+    ),
+    "/icon-maskable-512.png": (
+        "icon-maskable-512.png",
+        "image/png",
+        {"Cache-Control": "public, max-age=604800"},
+    ),
+    "/site.webmanifest": (
+        "site.webmanifest",
+        "application/manifest+json",
+        {"Cache-Control": "no-cache"},
+    ),
+    "/sw.js": (
+        "sw.js",
+        "application/javascript; charset=utf-8",
+        {"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    ),
 }
 
 
@@ -454,7 +481,9 @@ def create_app(
             content=payload,
         )
 
-    def _register_static_asset(route_path: str, filename: str, media_type: str) -> None:
+    def _register_static_asset(
+        route_path: str, filename: str, media_type: str, headers: dict[str, str]
+    ) -> None:
         asset_path = _STATIC_DIR / filename
 
         @app.get(route_path, response_model=None)
@@ -464,11 +493,11 @@ def create_app(
             return Response(
                 content=asset_path.read_bytes(),
                 media_type=media_type,
-                headers={"Cache-Control": "public, max-age=604800"},
+                headers=headers,
             )
 
-    for _route_path, (_filename, _media_type) in _STATIC_ASSETS.items():
-        _register_static_asset(_route_path, _filename, _media_type)
+    for _route_path, (_filename, _media_type, _headers) in _STATIC_ASSETS.items():
+        _register_static_asset(_route_path, _filename, _media_type, _headers)
 
     def _run_feed_task(cur: AppContainer, feed_cfg: FeedConfig, *, force: bool) -> None:
         try:
@@ -1120,8 +1149,9 @@ def create_app(
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
 
     @app.post("/api/articles/{article_id}/extract", response_model=None)
-    async def api_extract_article(article_id: int) -> JSONResponse:
+    async def api_extract_article(article_id: int, request: Request) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         art = await asyncio.to_thread(
             extract_single_article,
             article_id,
@@ -1133,6 +1163,8 @@ def create_app(
         )
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
+        if uid is not None:
+            art = cur.repository.get_article(art.id, user_id=uid) or art
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
 
     @app.post("/api/articles/{article_id}/compress", response_model=None)
@@ -1142,6 +1174,7 @@ def create_app(
         force: bool = False,
     ) -> JSONResponse:
         cur = state["container"]
+        uid = current_user_id(request)
         should_force = bool(force)
         if not should_force:
             raw = await request.body()
@@ -1166,6 +1199,8 @@ def create_app(
         )
         if art is None:
             raise HTTPException(status_code=404, detail="Article not found")
+        if uid is not None:
+            art = cur.repository.get_article(art.id, user_id=uid) or art
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
 
     @app.post("/api/articles/{article_id}/save", response_model=None)

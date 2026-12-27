@@ -699,6 +699,11 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "list-end-mark-all-read-btn" in articles_html
         assert "renderListEndActions" in articles_html
         assert "markAllVisibleAsRead" in articles_html
+        assert "load-more-btn" not in articles_html
+        assert "IntersectionObserver" in articles_html
+        assert "list-load-more-sentinel" in articles_html
+        assert "loadMoreArticles" in articles_html
+        assert "syncLoadMoreObserver" in articles_html
         assert "font-size: 0.96rem;" in articles_html
         assert "font-size: 1.12rem;" in articles_html
 

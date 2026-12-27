@@ -1,10 +1,171 @@
 (function () {
   const PAGE_SIZE = 50;
-  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  const LOAD_MORE_ROOT_MARGIN = "0px 0px 300px 0px";
+  const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+  const LONG_FETCH_TIMEOUT_MS = 90000;
+  const RESUME_COOLDOWN_MS = 3000;
+  const LONG_ABSENCE_REFRESH_MS = 5 * 60 * 1000;
+
+  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  let csrfRefreshPromise = null;
+  let redirectingToLogin = false;
+
+  function setCsrfToken(token) {
+    if (!token) return;
+    csrfToken = String(token);
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta) meta.setAttribute("content", csrfToken);
+  }
+
   function postHeaders(extra) {
     const h = { ...(extra || {}) };
     if (csrfToken) h["X-CSRF-Token"] = csrfToken;
     return h;
+  }
+
+  function redirectToLogin() {
+    if (redirectingToLogin) return;
+    redirectingToLogin = true;
+    showToast("Session expired — redirecting to sign in…");
+    window.setTimeout(() => {
+      window.location.assign("/login");
+    }, 300);
+  }
+
+  async function refreshCsrfToken() {
+    if (csrfRefreshPromise) return csrfRefreshPromise;
+    csrfRefreshPromise = (async () => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), DEFAULT_FETCH_TIMEOUT_MS);
+      try {
+        const resp = await fetch("/api/auth/csrf", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (resp.status === 401) {
+          redirectToLogin();
+          throw new Error("Session expired");
+        }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const headerTok = resp.headers.get("X-CSRF-Token");
+        if (headerTok) setCsrfToken(headerTok);
+        const data = await resp.json();
+        if (data && data.csrf_token) setCsrfToken(data.csrf_token);
+        return csrfToken;
+      } finally {
+        window.clearTimeout(timer);
+        csrfRefreshPromise = null;
+      }
+    })();
+    return csrfRefreshPromise;
+  }
+
+  function waitMs(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  async function apiFetch(url, options = {}) {
+    const method = String(options.method || "GET").toUpperCase();
+    const timeoutMs = Number(options.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS);
+    const externalSignal = options.signal || null;
+    const retryOnNetwork =
+      options.retryOnNetwork !== undefined
+        ? Boolean(options.retryOnNetwork)
+        : method === "GET" || method === "HEAD";
+    const includeCsrf = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+
+    async function performOnce(allowCsrfRetry, allowNetRetry) {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          window.clearTimeout(timer);
+          const err = new DOMException("Aborted", "AbortError");
+          err.isExternalAbort = true;
+          throw err;
+        }
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const headers = includeCsrf ? postHeaders(options.headers) : { ...(options.headers || {}) };
+      try {
+        const resp = await fetch(url, {
+          method,
+          headers,
+          body: options.body,
+          credentials: "same-origin",
+          cache: options.cache || (method === "GET" ? "no-cache" : undefined),
+          signal: controller.signal,
+        });
+        const nextCsrf = resp.headers.get("X-CSRF-Token");
+        if (nextCsrf) setCsrfToken(nextCsrf);
+
+        if (resp.status === 401) {
+          redirectToLogin();
+          const err = new Error("Session expired");
+          err.status = 401;
+          throw err;
+        }
+        if (
+          allowCsrfRetry &&
+          includeCsrf &&
+          resp.status === 403 &&
+          resp.headers.get("X-CSRF-Error") === "1"
+        ) {
+          await refreshCsrfToken();
+          return performOnce(false, allowNetRetry);
+        }
+        return resp;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          if (timedOut) {
+            const timeoutErr = new Error("Request timed out");
+            timeoutErr.isTimeout = true;
+            throw timeoutErr;
+          }
+          err.isExternalAbort = true;
+          throw err;
+        }
+        if (
+          allowNetRetry &&
+          retryOnNetwork &&
+          err instanceof TypeError &&
+          (typeof navigator === "undefined" || navigator.onLine !== false)
+        ) {
+          await waitMs(350);
+          return performOnce(allowCsrfRetry, false);
+        }
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          const offErr = new Error("You appear to be offline");
+          offErr.isOffline = true;
+          throw offErr;
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener("abort", onExternalAbort);
+        }
+      }
+    }
+
+    return performOnce(true, true);
+  }
+
+  async function extractErrorDetail(resp) {
+    try {
+      const data = await resp.json();
+      if (data && data.detail) return String(data.detail);
+    } catch (_e) {
+      // ignore non-JSON error body
+    }
+    return `HTTP ${resp.status}`;
   }
   function safeExternalUrl(raw) {
     if (!raw) return "#";
@@ -54,17 +215,25 @@
   const articleCache = new Map();
   const inFlightExtract = new Map();
   const inFlightCompress = new Map();
+  const inFlightControllers = new Map();
   const compressErrors = new Map();
   const extractErrors = new Map();
 
   let loadSeq = 0;
   let readerSeq = 0;
   let markAllInFlight = false;
+  let listLoadingMore = false;
+  let listLoadMoreError = null;
+  let loadMoreObserver = null;
+  let loadMoreObserverMode = null;
   let toastTimer = null;
   let autoReadTimer = null;
   let autoReadTargetId = null;
   let autoReadDeadlineMs = null;
   let manualUnreadForOpenId = null;
+  let lastHiddenAt = null;
+  let lastResumeAt = 0;
+  let resumeInFlight = null;
 
   function isMobileReaderLayout() {
     return window.innerWidth < 1100;
@@ -107,8 +276,105 @@
     }
   }
 
+  function abortStaleActionRequests() {
+    inFlightControllers.forEach((ctrl) => {
+      try {
+        ctrl.abort();
+      } catch (_e) {}
+    });
+    inFlightControllers.clear();
+    inFlightCompress.clear();
+    inFlightExtract.clear();
+    compressErrors.clear();
+    extractErrors.clear();
+  }
+
+  async function reconnectAndReload({ reason, awayMs = 0, force = false } = {}) {
+    flushDueAutoMarkRead();
+    const now = Date.now();
+    if (!force && resumeInFlight) return resumeInFlight;
+    if (!force && reason !== "online" && reason !== "pageshow" && now - lastResumeAt < RESUME_COOLDOWN_MS) {
+      return;
+    }
+    lastResumeAt = now;
+
+    resumeInFlight = (async () => {
+      abortStaleActionRequests();
+      articleCache.clear();
+      if (markAllInFlight) markAllInFlight = false;
+
+      const activeId = state.activeArticleId !== null ? Number(state.activeArticleId) : null;
+      const tasks = [
+        pollFeedStatuses({ skipAutoListReload: true }),
+        loadCurrentArticles(0, { silent: true }),
+      ];
+
+      if (activeId !== null) {
+        tasks.push(
+          (async () => {
+            const seq = readerSeq;
+            try {
+              const resp = await apiFetch(`/api/articles/${encodeURIComponent(activeId)}`);
+              if (!resp.ok) return;
+              const freshArt = await resp.json();
+              if (seq !== readerSeq || Number(state.activeArticleId) !== activeId) return;
+              articleCache.set(activeId, freshArt);
+              renderReaderView(freshArt, false);
+              if (state.activeTab === "tldr" && !freshArt.compressed_text) {
+                triggerAutoCompress(activeId);
+              }
+            } catch (_err) {
+              // Keep current reader view if transient error occurs on resume
+            }
+          })(),
+        );
+      }
+
+      await Promise.allSettled(tasks);
+      renderViewHeader();
+
+      if (awayMs >= LONG_ABSENCE_REFRESH_MS && state.view !== "saved") {
+        triggerRefreshAllFeeds({ silentError: true });
+      }
+    })().finally(() => {
+      resumeInFlight = null;
+    });
+
+    return resumeInFlight;
+  }
+
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) flushDueAutoMarkRead();
+    if (document.hidden) {
+      lastHiddenAt = Date.now();
+      return;
+    }
+    const awayMs = lastHiddenAt ? Date.now() - lastHiddenAt : 0;
+    lastHiddenAt = null;
+    flushDueAutoMarkRead();
+    if (awayMs >= RESUME_COOLDOWN_MS) {
+      reconnectAndReload({ reason: "visibilitychange", awayMs });
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    lastHiddenAt = Date.now();
+  });
+  document.addEventListener("freeze", () => {
+    lastHiddenAt = Date.now();
+  });
+  document.addEventListener("resume", () => {
+    const awayMs = lastHiddenAt ? Date.now() - lastHiddenAt : 0;
+    lastHiddenAt = null;
+    reconnectAndReload({ reason: "resume", awayMs });
+  });
+  window.addEventListener("pageshow", (ev) => {
+    if (ev && ev.persisted) {
+      const awayMs = lastHiddenAt ? Date.now() - lastHiddenAt : 0;
+      lastHiddenAt = null;
+      reconnectAndReload({ reason: "pageshow", awayMs, force: true });
+    }
+  });
+  window.addEventListener("online", () => {
+    reconnectAndReload({ reason: "online", awayMs: 0, force: true });
   });
   window.addEventListener("focus", flushDueAutoMarkRead);
 
@@ -1053,26 +1319,100 @@
     return "Mark all as read";
   }
 
+  function disconnectLoadMoreObserver() {
+    if (loadMoreObserver) {
+      loadMoreObserver.disconnect();
+      loadMoreObserver = null;
+    }
+    loadMoreObserverMode = null;
+  }
+
+  function loadMoreArticles() {
+    if (!state.listHasMore || listLoadingMore) return;
+    listLoadMoreError = null;
+    loadCurrentArticles(state.listNextOffset);
+  }
+
+  function syncLoadMoreObserver() {
+    const sentinel = document.getElementById("list-load-more-sentinel");
+    if (
+      !sentinel ||
+      !state.listHasMore ||
+      listLoadingMore ||
+      listLoadMoreError ||
+      typeof IntersectionObserver !== "function"
+    ) {
+      disconnectLoadMoreObserver();
+      return;
+    }
+    const mode = isMobileReaderLayout() ? "mobile" : "desktop";
+    const rootEl = mode === "mobile" ? null : document.getElementById("articles-list");
+    if (!loadMoreObserver || loadMoreObserverMode !== mode) {
+      disconnectLoadMoreObserver();
+      loadMoreObserverMode = mode;
+      loadMoreObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            disconnectLoadMoreObserver();
+            loadMoreArticles();
+          }
+        },
+        {
+          root: rootEl,
+          rootMargin: LOAD_MORE_ROOT_MARGIN,
+        },
+      );
+    }
+    loadMoreObserver.observe(sentinel);
+  }
+
   function renderListEndActions() {
     const list = document.getElementById("articles-list");
     if (!list) return;
     const existing = list.querySelector("#list-end-actions, .load-more-wrap");
     if (existing) existing.remove();
-    if (list.querySelectorAll(".article-row").length === 0) return;
+    if (list.querySelectorAll(".article-row").length === 0) {
+      disconnectLoadMoreObserver();
+      return;
+    }
 
     const activeCount = computeActiveViewCount();
     const showLoadMore = Boolean(state.listHasMore);
     const showMarkAll = state.view !== "saved" && activeCount > 0;
-    if (!showLoadMore && !showMarkAll) return;
+    if (!showLoadMore && !showMarkAll) {
+      disconnectLoadMoreObserver();
+      return;
+    }
 
     const wrap = el("div", "list-end-actions");
     wrap.id = "list-end-actions";
 
     if (showLoadMore) {
-      const moreBtn = el("button", "load-more-btn", "Load more articles");
-      moreBtn.type = "button";
-      moreBtn.addEventListener("click", () => loadCurrentArticles(state.listNextOffset));
-      wrap.appendChild(moreBtn);
+      const sentinel = el("div", "list-load-more-sentinel");
+      sentinel.id = "list-load-more-sentinel";
+      if (listLoadingMore) {
+        const status = el("div", "list-load-more-status", "Loading more articles…");
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        sentinel.appendChild(status);
+      } else if (listLoadMoreError) {
+        const errWrap = el("div", "list-load-more-error");
+        errWrap.appendChild(el("span", "", `Could not load more articles (${listLoadMoreError})`));
+        const retryBtn = el("button", "load-more-retry-btn", "Retry");
+        retryBtn.type = "button";
+        retryBtn.addEventListener("click", () => {
+          listLoadMoreError = null;
+          loadMoreArticles();
+        });
+        errWrap.appendChild(retryBtn);
+        sentinel.appendChild(errWrap);
+      } else if (typeof IntersectionObserver !== "function") {
+        const fallbackBtn = el("button", "load-more-retry-btn", "Load more articles");
+        fallbackBtn.type = "button";
+        fallbackBtn.addEventListener("click", loadMoreArticles);
+        sentinel.appendChild(fallbackBtn);
+      }
+      wrap.appendChild(sentinel);
     }
 
     if (showMarkAll) {
@@ -1093,6 +1433,7 @@
     }
 
     list.appendChild(wrap);
+    syncLoadMoreObserver();
   }
 
   function renderActiveFilterChips() {
@@ -1223,20 +1564,13 @@
       };
       if (saveBtn) saveBtn.disabled = true;
       try {
-        const resp = await fetch("/api/reader/settings", {
+        const resp = await apiFetch("/api/reader/settings", {
           method: "POST",
-          headers: postHeaders({ "Content-Type": "application/json" }),
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
         if (!resp.ok) {
-          let detail = `HTTP ${resp.status}`;
-          try {
-            const errJson = await resp.json();
-            if (errJson && errJson.detail) detail = errJson.detail;
-          } catch (_) {
-            // ignore non-JSON error body
-          }
-          throw new Error(detail);
+          throw new Error(await extractErrorDetail(resp));
         }
         const saved = await resp.json();
         const previewChanged = state.showArticlePreview !== Boolean(saved.show_article_preview);
@@ -1255,7 +1589,7 @@
         syncAllShareButtons();
         setReaderSettingsOpen(false);
         if (previewChanged) {
-          await loadArticles();
+          await loadCurrentArticles(0);
         }
         showToast("Reader settings saved");
       } catch (err) {
@@ -1307,17 +1641,22 @@
     const id = Number(articleId);
     const force = Boolean(options.force);
     const map = action === "compress" ? inFlightCompress : inFlightExtract;
+    const ctrlKey = `${action}:${id}`;
     if (map.has(id) && !force) return map.get(id);
     if (map.has(id) && force) {
       await map.get(id).catch(() => {});
     }
+    const controller = new AbortController();
+    inFlightControllers.set(ctrlKey, controller);
     const qs = force && action === "compress" ? "?force=1" : "";
     const promise = (async () => {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/${action}${qs}`, {
+      const resp = await apiFetch(`/api/articles/${encodeURIComponent(id)}/${action}${qs}`, {
         method: "POST",
-        headers: postHeaders(),
+        timeoutMs: LONG_FETCH_TIMEOUT_MS,
+        signal: controller.signal,
+        retryOnNetwork: true,
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const art = await resp.json();
       articleCache.set(id, art);
       if (action === "compress") compressErrors.delete(id);
@@ -1329,11 +1668,19 @@
     try {
       return await promise;
     } catch (err) {
+      if (err && err.isExternalAbort) {
+        throw err;
+      }
       if (action === "compress") compressErrors.set(id, err.message || "Compression failed");
       if (action === "extract") extractErrors.set(id, err.message || "Extraction failed");
       throw err;
     } finally {
-      map.delete(id);
+      if (inFlightControllers.get(ctrlKey) === controller) {
+        inFlightControllers.delete(ctrlKey);
+      }
+      if (map.get(id) === promise) {
+        map.delete(id);
+      }
     }
   }
 
@@ -1912,7 +2259,8 @@
         renderReaderView(updated, false);
         evaluateAutoMarkRead(updated);
       }
-    } catch (_err) {
+    } catch (err) {
+      if (err && err.isExternalAbort) return;
       const fallbackArt = articleCache.get(id) || cached;
       if (Number(state.activeArticleId) === id) {
         renderReaderView(fallbackArt, false);
@@ -1934,7 +2282,8 @@
       if (Number(state.activeArticleId) === id) {
         renderReaderView(updated, false);
       }
-    } catch (_err) {
+    } catch (err) {
+      if (err && err.isExternalAbort) return;
       const fallbackArt = articleCache.get(id) || cached;
       if (Number(state.activeArticleId) === id && fallbackArt) {
         renderReaderView(fallbackArt, false);
@@ -1955,7 +2304,8 @@
       if (Number(state.activeArticleId) === id) {
         renderReaderView(updated, false);
       }
-    } catch (_err) {
+    } catch (err) {
+      if (err && err.isExternalAbort) return;
       if (Number(state.activeArticleId) === id) {
         renderReaderView(articleCache.get(id) || cached, false);
       }
@@ -2027,8 +2377,8 @@
     }
 
     try {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await apiFetch(`/api/articles/${encodeURIComponent(id)}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const fullArt = await resp.json();
       if (previewItem && previewItem.feed_name && !fullArt.feed_name) {
         fullArt.feed_name = previewItem.feed_name;
@@ -2055,6 +2405,9 @@
     const list = document.getElementById("articles-list");
     if (!list) return;
     if (list.querySelectorAll(".article-row").length === 0) {
+      disconnectLoadMoreObserver();
+      listLoadingMore = false;
+      listLoadMoreError = null;
       const existingEnd = list.querySelector("#list-end-actions, .load-more-wrap");
       if (existingEnd) existingEnd.remove();
     }
@@ -2092,9 +2445,9 @@
     }
 
     try {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/read`, {
+      const resp = await apiFetch(`/api/articles/${encodeURIComponent(id)}/read`, {
         method: "POST",
-        headers: postHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           read: nextRead,
           from_ts: state.fromTs || null,
@@ -2102,7 +2455,7 @@
           include_ignored: state.includeIgnored,
         }),
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const data = await resp.json();
       const updated = data.article;
       articleCache.set(id, updated);
@@ -2125,8 +2478,13 @@
       if (state.view !== "saved" && state.onlyUnread && nextRead && !isAuto) {
         const idx = loadedArticles.findIndex((a) => Number(a.id) === id);
         loadedArticles = loadedArticles.filter((a) => Number(a.id) !== id);
+        if (state.listNextOffset > 0) state.listNextOffset -= 1;
         if (row) row.remove();
-        ensureEmptyListCard();
+        if (loadedArticles.length === 0 && state.listHasMore) {
+          loadCurrentArticles(0);
+        } else {
+          ensureEmptyListCard();
+        }
 
         showToast("Marked as read", "Undo", () => {
           toggleArticleRead(id, false).then(() => loadCurrentArticles(0));
@@ -2160,8 +2518,10 @@
           }
         }
       }
-    } catch (_err) {
-      // Keep current state on failure
+    } catch (err) {
+      if (!isAuto && !redirectingToLogin) {
+        showToast(`Failed to update read status (${err.message || "network error"})`);
+      }
     }
   }
 
@@ -2176,12 +2536,13 @@
     if (saveActionBtn && Number(state.activeArticleId) === id) saveActionBtn.disabled = true;
 
     try {
-      const resp = await fetch(`/api/articles/${encodeURIComponent(id)}/save`, {
+      const resp = await apiFetch(`/api/articles/${encodeURIComponent(id)}/save`, {
         method: "POST",
-        headers: postHeaders({ "Content-Type": "application/json" }),
+        timeoutMs: LONG_FETCH_TIMEOUT_MS,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ saved: nextSaved }),
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const data = await resp.json();
       const art = data.article;
       articleCache.set(id, art);
@@ -2194,8 +2555,13 @@
       if (state.view === "saved" && !nextSaved) {
         const idx = loadedArticles.findIndex((a) => Number(a.id) === id);
         loadedArticles = loadedArticles.filter((a) => Number(a.id) !== id);
+        if (state.listNextOffset > 0) state.listNextOffset -= 1;
         if (row) row.remove();
-        ensureEmptyListCard();
+        if (loadedArticles.length === 0 && state.listHasMore) {
+          loadCurrentArticles(0);
+        } else {
+          ensureEmptyListCard();
+        }
         if (Number(state.activeArticleId) === id) {
           const nextArt = loadedArticles[idx] || loadedArticles[idx - 1];
           if (nextArt) openArticle(nextArt.id, { skipPushState: true });
@@ -2208,9 +2574,12 @@
         }
       }
       showToast(data.warning ? data.warning : (nextSaved ? "Saved for later" : "Removed from Saved"));
-    } catch (_err) {
+    } catch (err) {
       if (Number(state.activeArticleId) === id) {
         syncReaderActionBars(articleCache.get(id) || cached);
+      }
+      if (!redirectingToLogin) {
+        showToast(`Failed to update saved state (${err.message || "network error"})`);
       }
     } finally {
       if (saveActionBtn) saveActionBtn.disabled = false;
@@ -2370,11 +2739,23 @@
     return row;
   }
 
-  async function loadCurrentArticles(offset) {
+  async function loadCurrentArticles(offset, options = {}) {
     const list = document.getElementById("articles-list");
     if (!list) return;
+    if (offset > 0) {
+      if (listLoadingMore || !state.listHasMore) return;
+      listLoadingMore = true;
+      listLoadMoreError = null;
+      disconnectLoadMoreObserver();
+      renderListEndActions();
+    } else {
+      listLoadingMore = false;
+      listLoadMoreError = null;
+      disconnectLoadMoreObserver();
+    }
+    const silent = Boolean(options.silent);
     const seq = ++loadSeq;
-    if (offset === 0) {
+    if (offset === 0 && !silent) {
       loadedArticles = [];
       state.listHasMore = false;
       state.listNextOffset = 0;
@@ -2402,11 +2783,14 @@
     }
     const showSourcePill = shouldShowSourcePill();
     try {
-      const resp = await fetch(`/api/articles?${params.toString()}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await apiFetch(`/api/articles?${params.toString()}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const data = await resp.json();
       if (seq !== loadSeq) return;
-      if (offset === 0) list.textContent = "";
+      if (offset === 0) {
+        loadedArticles = [];
+        list.textContent = "";
+      }
       const existingWrap = list.querySelector("#list-end-actions, .load-more-wrap");
       if (existingWrap) existingWrap.remove();
 
@@ -2414,24 +2798,45 @@
       if (offset === 0 && items.length === 0) {
         state.listHasMore = false;
         state.listNextOffset = 0;
+        listLoadingMore = false;
+        listLoadMoreError = null;
         ensureEmptyListCard();
         return;
       }
+      const existingIds = new Set(loadedArticles.map((a) => Number(a.id)));
       for (const item of items) {
+        const itemId = Number(item.id);
+        if (offset > 0 && existingIds.has(itemId)) continue;
+        existingIds.add(itemId);
         loadedArticles.push(item);
         list.appendChild(buildArticleRow(item, showSourcePill));
       }
       state.listHasMore = Boolean(data.has_more);
-      state.listNextOffset = offset + PAGE_SIZE;
+      state.listNextOffset = offset + items.length;
+      listLoadingMore = false;
+      listLoadMoreError = null;
       renderListEndActions();
       if (state.activeArticleId) syncReaderActionBars(articleCache.get(Number(state.activeArticleId)));
     } catch (err) {
       if (seq !== loadSeq) return;
-      if (offset === 0) {
+      if (offset > 0) {
+        listLoadingMore = false;
+        listLoadMoreError = err.message || "network error";
+        renderListEndActions();
+        if (!silent && !redirectingToLogin) {
+          showToast(`Could not load more articles (${listLoadMoreError})`);
+        }
+      } else if (!silent) {
         list.textContent = "";
         const p = el("p", "meta", `Failed to load articles: ${err.message}`);
         p.style.padding = "1.25rem 1rem";
         list.appendChild(p);
+      } else if (!redirectingToLogin) {
+        showToast(`Could not refresh articles (${err.message || "network error"})`);
+      }
+    } finally {
+      if (seq === loadSeq) {
+        listLoadingMore = false;
       }
     }
   }
@@ -2503,6 +2908,9 @@
       const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
       const nextIdx = idx < 0 ? 0 : Math.min(loadedArticles.length - 1, idx + 1);
       openArticle(loadedArticles[nextIdx].id, { skipPushState: true });
+      if (state.listHasMore && nextIdx >= loadedArticles.length - 3) {
+        loadMoreArticles();
+      }
     } else if (e.key === "k" && loadedArticles.length > 0) {
       const idx = loadedArticles.findIndex((a) => Number(a.id) === Number(state.activeArticleId));
       const prevIdx = idx <= 0 ? 0 : idx - 1;
@@ -2584,12 +2992,12 @@
     if (state.view === "feed" && state.feedId) payload.feed_id = state.feedId;
     else if (state.view === "group" && state.category) payload.category = state.category;
     try {
-      const resp = await fetch("/api/articles/mark-read", {
+      const resp = await apiFetch("/api/articles/mark-read", {
         method: "POST",
-        headers: postHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const data = await resp.json();
       if (data.feed_unread_counts) {
         for (const [fid, meta] of Object.entries(feedsMeta)) {
@@ -2600,6 +3008,9 @@
         loadedArticles = [];
         state.listHasMore = false;
         state.listNextOffset = 0;
+        listLoadingMore = false;
+        listLoadMoreError = null;
+        disconnectLoadMoreObserver();
         document.querySelectorAll("#articles-list .article-row").forEach((c) => c.remove());
         ensureEmptyListCard();
         if (state.activeArticleId !== null) closeReader(false);
@@ -2635,7 +3046,8 @@
     }, 1200);
   }
 
-  async function pollFeedStatuses() {
+  async function pollFeedStatuses(options = {}) {
+    const skipAutoListReload = Boolean(options.skipAutoListReload);
     const params = new URLSearchParams();
     if (state.fromTs) params.set("from_ts", state.fromTs);
     if (state.toTs) params.set("to_ts", state.toTs);
@@ -2643,7 +3055,7 @@
     if (state.includeIgnored) params.set("show_ignored", "true");
     if (state.readSince) params.set("read_since", state.readSince);
     try {
-      const resp = await fetch(`/api/feeds/status?${params.toString()}`);
+      const resp = await apiFetch(`/api/feeds/status?${params.toString()}`);
       if (!resp.ok) return;
       const data = await resp.json();
       const prevActiveCount = computeActiveViewCount();
@@ -2655,8 +3067,12 @@
       if (data.saved_count !== undefined) state.savedCount = Number(data.saved_count);
       if (data.saved_counts_by_feed) rebuildSavedFeedsSidebar(data.saved_counts_by_feed);
       updateGlobalUnreadBadges(data.filtered_unread_count, data.total_unread_count);
-      if (state.view !== "saved" && computeActiveViewCount() !== prevActiveCount) {
-        loadCurrentArticles(0);
+      if (
+        !skipAutoListReload &&
+        state.view !== "saved" &&
+        computeActiveViewCount() !== prevActiveCount
+      ) {
+        loadCurrentArticles(0, { silent: true });
       }
       if (data.any_refreshing) scheduleFeedStatusPoll();
     } catch (_err) {
@@ -2664,10 +3080,14 @@
     }
   }
 
-  async function triggerRefreshAllFeeds() {
+  async function triggerRefreshAllFeeds(options = {}) {
+    const silentError = Boolean(options.silentError);
     try {
-      const resp = await fetch("/api/feeds/refresh", { method: "POST", headers: postHeaders() });
-      if (!resp.ok) return;
+      const resp = await apiFetch("/api/feeds/refresh", { method: "POST" });
+      if (!resp.ok) {
+        if (!silentError) showToast(`Refresh failed (${await extractErrorDetail(resp)})`);
+        return;
+      }
       const data = await resp.json();
       for (const item of data.feeds || []) {
         const key = String(item.id);
@@ -2677,8 +3097,12 @@
       renderViewHeader();
       if (data.any_refreshing) scheduleFeedStatusPoll();
       else await pollFeedStatuses();
-    } catch (_err) {
-      // Ignore background refresh trigger errors
+    } catch (err) {
+      if (!silentError && !redirectingToLogin) {
+        showToast(`Refresh failed (${err.message || "network error"})`);
+      }
+    } finally {
+      renderViewHeader();
     }
   }
 
@@ -2689,28 +3113,36 @@
       viewRefreshBtn.classList.add("is-refreshing");
       try {
         if (state.view === "feed" && state.feedId) {
-          const resp = await fetch(`/api/feeds/${encodeURIComponent(state.feedId)}/refresh`, {
+          const resp = await apiFetch(`/api/feeds/${encodeURIComponent(state.feedId)}/refresh`, {
             method: "POST",
-            headers: postHeaders(),
           });
-          if (resp.ok) scheduleFeedStatusPoll();
+          if (!resp.ok) {
+            showToast(`Refresh failed (${await extractErrorDetail(resp)})`);
+          } else {
+            scheduleFeedStatusPoll();
+          }
         } else if (state.view === "group" && state.category) {
           const targets = Object.values(feedsMeta).filter((f) => f.category === state.category);
-          await Promise.all(
+          const results = await Promise.all(
             targets.map((f) =>
-              fetch(`/api/feeds/${encodeURIComponent(f.id)}/refresh`, {
+              apiFetch(`/api/feeds/${encodeURIComponent(f.id)}/refresh`, {
                 method: "POST",
-                headers: postHeaders(),
               }),
             ),
           );
+          if (results.some((r) => !r.ok)) {
+            showToast("Some feeds failed to start refreshing");
+          }
           scheduleFeedStatusPoll();
         } else {
           await triggerRefreshAllFeeds();
         }
-      } catch (_err) {
-        viewRefreshBtn.disabled = false;
-        viewRefreshBtn.classList.remove("is-refreshing");
+      } catch (err) {
+        if (!redirectingToLogin) {
+          showToast(`Refresh failed (${err.message || "network error"})`);
+        }
+      } finally {
+        renderViewHeader();
       }
     });
   }
@@ -2888,7 +3320,13 @@
     clampFn: clampListPaneWidth,
   });
 
-  window.addEventListener("resize", reclampAllColumns);
+  window.addEventListener("resize", () => {
+    reclampAllColumns();
+    const expectedMode = isMobileReaderLayout() ? "mobile" : "desktop";
+    if (loadMoreObserverMode && loadMoreObserverMode !== expectedMode) {
+      syncLoadMoreObserver();
+    }
+  });
 
   const drawerCheckbox = document.getElementById("drawer-toggle");
   if (drawerCheckbox) {

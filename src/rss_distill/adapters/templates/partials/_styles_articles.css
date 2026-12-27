@@ -761,11 +761,58 @@
   justify-content: center;
   gap: 0.65rem;
 }
-.load-more-btn {
+.list-load-more-sentinel {
   width: 100%;
-  max-width: 280px;
-  min-height: 40px;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.list-load-more-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.list-load-more-status::before {
+  content: "";
+  width: 13px;
+  height: 13px;
   border-radius: 999px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: list-load-more-spin 0.7s linear infinite;
+}
+@keyframes list-load-more-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.list-load-more-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: center;
+}
+.load-more-retry-btn {
+  width: 100%;
+  max-width: 220px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.load-more-retry-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--surface-alt);
 }
 .list-end-mark-all-btn {
   display: inline-flex;

@@ -67,3 +67,59 @@ docker compose up -d --build
    ```powershell
    docker compose logs --tail=50 rss-distill
    ```
+
+## Podman (rootless on Windows / WSL)
+
+When running on Podman instead of Docker Desktop:
+
+1. **Ensure the Podman machine is running:**
+
+   ```powershell
+   podman machine list
+   podman machine start   # if stopped
+   ```
+
+   Check container status with `podman ps -a`.
+
+2. **Build the image:**
+
+   ```powershell
+   $sha = git rev-parse --short HEAD
+   podman build --platform linux/amd64 --build-arg "GIT_SHA=$sha" -t "rss-distill:$sha" -t "rss-distill:latest" -f Dockerfile .
+   ```
+
+3. **Run / recreate the container** (matching `docker-compose.yml` hardening, limits, and mounts):
+
+   ```powershell
+   podman rm -f rss-distill
+   podman run -d --name rss-distill `
+     --userns=keep-id:uid=999,gid=999 `
+     --restart unless-stopped `
+     --security-opt no-new-privileges:true `
+     --cap-drop ALL `
+     --read-only `
+     --tmpfs /tmp:noexec,nosuid,size=64m `
+     --memory 1536m --cpus 2.0 --pids-limit 128 `
+     -e PYTHONDONTWRITEBYTECODE=1 `
+     -p 127.0.0.1:8080:8080 `
+     --env-file .env `
+     -v ./config:/app/config `
+     -v ./data:/app/data `
+     -v ./logs:/app/logs `
+     --health-cmd "curl -fsS http://127.0.0.1:8080/healthz" `
+     --health-interval 30s --health-timeout 5s --health-retries 3 --health-start-period 15s `
+     "localhost/rss-distill:$sha"
+   ```
+
+   - `--userns=keep-id:uid=999,gid=999` maps the host WSL user (`1000`) to `appuser` (`999`) inside the container so bind mounts are writable.
+   - If migrating from Docker Desktop and `supervisord` fails with `PermissionError` on `/app/logs/supervisord.log`, existing files on NTFS may carry stale WSL `$LXUID=999` extended attributes; rewrite them in place (e.g., `ReadAllBytes` / `WriteAllBytes`) to clear the stale metadata.
+   - If `podman` on Windows fails with a `knownhosts` base64 error, inspect `C:\Users\Guillaume\.ssh\known_hosts` for a malformed or concatenated line; as a fallback you can run commands inside the VM via `wsl -d podman-machine-default -u user -- podman ...`.
+
+4. **Verify health and runtime status:**
+
+   ```powershell
+   podman ps
+   podman exec rss-distill supervisorctl -c /app/docker/supervisord.conf status
+   podman exec rss-distill curl -fsS http://127.0.0.1:8080/healthz
+   podman exec rss-distill rss-distill status
+   ```

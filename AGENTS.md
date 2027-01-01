@@ -18,7 +18,14 @@ You are working on `rss-distill`, a single-user RSS → AI-compressed HTML newsl
 - Out of scope: email, auth systems, JS frameworks, new dependencies without a PLAN.md decision.
 - If the spec is ambiguous or contradictory, stop and ask rather than guessing. Update the doc as part of the fix.
 
-**Updating the running Docker container:**
-- Rebuild and restart with the latest code: `docker compose up -d --build` (run outside the sandbox).
-- Verify health: `docker compose ps`.
-- Trigger an immediate fetch in the running container: `docker compose exec -T rss-distill rss-distill run-once`.
+**Updating the running container (Docker or Podman):**
+- Docker Compose:
+  - Rebuild and restart: `docker compose up -d --build`
+  - Verify health: `docker compose ps`
+  - Trigger an immediate fetch: `docker compose exec -T rss-distill rss-distill run-once`
+- Podman (rootless on Windows/WSL):
+  - Start the VM if stopped: `podman machine start`
+  - Rebuild: `podman build --platform linux/amd64 --build-arg GIT_SHA=$(git rev-parse --short HEAD) -t rss-distill:latest -f Dockerfile .`
+  - Recreate with `--userns=keep-id:uid=999,gid=999` so host mounts (`./config`, `./data`, `./logs`) match `appuser` (999) inside the container (see [.agents/skills/local-docker-deploy/SKILL.md](.agents/skills/local-docker-deploy/SKILL.md)).
+  - Verify health: `podman ps` and `podman exec rss-distill supervisorctl -c /app/docker/supervisord.conf status`
+  - Trigger an immediate fetch: `podman exec rss-distill rss-distill run-once`

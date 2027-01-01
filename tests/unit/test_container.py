@@ -3,10 +3,10 @@
 import pytest
 
 from rss_distill.config import AppConfig
-from rss_distill.container import _build_compressor, build_app, load_symbol
-from rss_distill.core.compression import PassthroughCompressor
+from rss_distill.container import _build_distiller, build_app, load_symbol
+from rss_distill.core.distillation import PassthroughDistiller
 from tests.fakes import (
-    FakeCompressor,
+    FakeDistiller,
     FakeExtractor,
     FakeFeedParser,
     FakeHttpClient,
@@ -28,7 +28,7 @@ def test_build_app_with_all_fake_overrides() -> None:
             "feed_parser": FakeFeedParser(),
             "extractor": FakeExtractor(),
             "deduplicator": NoopDeduplicator(),
-            "compressor": FakeCompressor(),
+            "distiller": FakeDistiller(),
             "repository": FakeRepository(),
             "renderer": FakeRenderer(),
             "scheduler": ManualScheduler(),
@@ -47,8 +47,8 @@ def test_load_symbol_invalid_path() -> None:
         load_symbol("no_colon_here")
 
 
-def test_build_compressor_falls_back_to_passthrough_when_disabled_or_missing_key() -> None:
-    assert isinstance(_build_compressor(AppConfig(llm={"enabled": False})), PassthroughCompressor)
+def test_build_distiller_falls_back_to_passthrough_when_disabled_or_missing_key() -> None:
+    assert isinstance(_build_distiller(AppConfig(llm={"enabled": False})), PassthroughDistiller)
     cfg = AppConfig(
         llm={
             "enabled": True,
@@ -60,7 +60,7 @@ def test_build_compressor_falls_back_to_passthrough_when_disabled_or_missing_key
                     "api_key_env": "MISSING_TEST_KEY_XYZ",
                 }
             },
-            "routing": {"compress": ["fast"]},
+            "routing": {"distill": ["fast"]},
         }
     )
-    assert isinstance(_build_compressor(cfg), PassthroughCompressor)
+    assert isinstance(_build_distiller(cfg), PassthroughDistiller)

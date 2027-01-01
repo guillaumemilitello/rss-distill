@@ -51,10 +51,10 @@ llm:
 
   routing:
     triage: ["fast", "strong"]
-    compress: ["strong", "fast"]
+    distill: ["strong", "fast"]
 
   retry_attempts: 2
-  compress_chunk_size: 10
+  distill_chunk_size: 10
   triage_lead_chars: 250
   prompt_max_chars_per_article: 12000
   daily_input_token_budget: 500000
@@ -100,7 +100,7 @@ services:
   host: "127.0.0.1"
   fetch_port: 50051
   extract_port: 50052
-  compress_port: 50054
+  distill_port: 50054
   rpc_timeout_seconds: 300
   log_dir: "logs"
 

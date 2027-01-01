@@ -1,21 +1,22 @@
-"""Unit tests for LLM compression validation, SinglePassCompressor, and MultiStageCompressor."""
+"""Unit tests for LLM distillation validation, SinglePassDistiller, and MultiStageDistiller."""
 
 from datetime import UTC, datetime
 
-from rss_distill.core.compression import (
-    MultiStageCompressor,
-    SinglePassCompressor,
-    validate_compression_output,
+from rss_distill.core.distillation import (
+    MultiStageDistiller,
+    SinglePassDistiller,
+    validate_distillation_output,
 )
-from rss_distill.core.compression_validation import (
-    format_compress_user,
+from rss_distill.core.distillation_validation import (
+    ARTICLE_DISTILL_SYSTEM,
+    format_distill_user,
     format_single_article_user,
     format_triage_user,
 )
 from rss_distill.domain import (
     Article,
-    CompressionContext,
-    CompressionOutput,
+    DistillationContext,
+    DistillationOutput,
     Story,
     StoryCluster,
     TriageOutput,
@@ -38,9 +39,9 @@ def _art(aid: int, *, attempts: int = 0) -> Article:
     )
 
 
-def test_validate_compression_output_drops_unknown_dupes_and_adds_other() -> None:
+def test_validate_distillation_output_drops_unknown_dupes_and_adds_other() -> None:
     batch = [_art(1), _art(2), _art(3)]
-    out = CompressionOutput(
+    out = DistillationOutput(
         stories=[
             Story(
                 headline="S1",
@@ -62,7 +63,7 @@ def test_validate_compression_output_drops_unknown_dupes_and_adds_other() -> Non
             ),
         ]
     )
-    stories, uncovered, repeats = validate_compression_output(out, batch)
+    stories, uncovered, repeats = validate_distillation_output(out, batch)
     assert len(stories) == 2
     assert stories[0].covered_article_ids == [1]
     assert len(stories[0].key_points) == 5
@@ -71,9 +72,9 @@ def test_validate_compression_output_drops_unknown_dupes_and_adds_other() -> Non
     assert stories[1].category == "Other headlines"
 
 
-def test_single_pass_compressor_bisects_on_output_error() -> None:
+def test_single_pass_distiller_bisects_on_output_error() -> None:
     batch = [_art(i) for i in range(1, 11)]
-    left_out = CompressionOutput(
+    left_out = DistillationOutput(
         stories=[
             Story(
                 headline="Left",
@@ -86,7 +87,7 @@ def test_single_pass_compressor_bisects_on_output_error() -> None:
             )
         ]
     )
-    right_out = CompressionOutput(
+    right_out = DistillationOutput(
         stories=[
             Story(
                 headline="Right",
@@ -100,13 +101,13 @@ def test_single_pass_compressor_bisects_on_output_error() -> None:
         ]
     )
     provider = FakeLLMProvider([LLMOutputError("too big"), left_out, right_out])
-    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
-    res = comp.compress(batch, CompressionContext())
+    distiller = SinglePassDistiller(FakeModelRouter(provider), min_bisect_size=5)
+    res = distiller.distill(batch, DistillationContext())
     assert len(res.stories) == 2
     assert len(provider.calls) == 3
 
 
-def test_multi_stage_compressor_filters_repeats_and_clusters() -> None:
+def test_multi_stage_distiller_filters_repeats_and_clusters() -> None:
     batch = [_art(1), _art(2), _art(3)]
     triage = TriageOutput(
         clusters=[
@@ -124,7 +125,7 @@ def test_multi_stage_compressor_filters_repeats_and_clusters() -> None:
             ),
         ]
     )
-    compress = CompressionOutput(
+    distill = DistillationOutput(
         stories=[
             Story(
                 headline="Clustered Story",
@@ -137,9 +138,9 @@ def test_multi_stage_compressor_filters_repeats_and_clusters() -> None:
             )
         ]
     )
-    provider = FakeLLMProvider([triage, compress])
-    comp = MultiStageCompressor(FakeModelRouter(provider))
-    res = comp.compress(batch, CompressionContext(category="Tech", dedupe_groups=[[1, 2]]))
+    provider = FakeLLMProvider([triage, distill])
+    distiller = MultiStageDistiller(FakeModelRouter(provider))
+    res = distiller.distill(batch, DistillationContext(category="Tech", dedupe_groups=[[1, 2]]))
     assert res.repeat_ids == [3]
     assert len(res.stories) == 1
     assert res.stories[0].covered_article_ids == [1, 2]
@@ -149,9 +150,9 @@ def test_multi_stage_compressor_filters_repeats_and_clusters() -> None:
     assert "[3]" not in provider.calls[1].user
 
 
-def test_single_pass_compressor_chunks_large_batches() -> None:
+def test_single_pass_distiller_chunks_large_batches() -> None:
     batch = [_art(1), _art(2), _art(3)]
-    out1 = CompressionOutput(
+    out1 = DistillationOutput(
         stories=[
             Story(
                 headline="Chunk 1",
@@ -164,7 +165,7 @@ def test_single_pass_compressor_chunks_large_batches() -> None:
             )
         ]
     )
-    out2 = CompressionOutput(
+    out2 = DistillationOutput(
         stories=[
             Story(
                 headline="Chunk 2",
@@ -178,8 +179,8 @@ def test_single_pass_compressor_chunks_large_batches() -> None:
         ]
     )
     provider = FakeLLMProvider([out1, out2])
-    comp = SinglePassCompressor(FakeModelRouter(provider), chunk_size=2)
-    res = comp.compress(batch, CompressionContext(dedupe_groups=[[1, 2], [3]]))
+    distiller = SinglePassDistiller(FakeModelRouter(provider), chunk_size=2)
+    res = distiller.distill(batch, DistillationContext(dedupe_groups=[[1, 2], [3]]))
     assert len(res.stories) == 2
     assert len(provider.calls) == 2
 
@@ -187,8 +188,8 @@ def test_single_pass_compressor_chunks_large_batches() -> None:
 def test_single_pass_defers_under_3_attempts_and_passthroughs_at_3() -> None:
     batch = [_art(1, attempts=1), _art(2, attempts=3)]
     provider = FakeLLMProvider([LLMUnavailableError("503")])
-    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
-    res = comp.compress(batch, CompressionContext(category="Tech"))
+    distiller = SinglePassDistiller(FakeModelRouter(provider), min_bisect_size=5)
+    res = distiller.distill(batch, DistillationContext(category="Tech"))
     assert res.deferred_ids == [1]
     assert [s.primary_article_id for s in res.stories] == [2]
 
@@ -196,8 +197,8 @@ def test_single_pass_defers_under_3_attempts_and_passthroughs_at_3() -> None:
 def test_single_pass_budget_exceeded_falls_back_immediately() -> None:
     batch = [_art(1, attempts=0), _art(2, attempts=1)]
     provider = FakeLLMProvider([LLMBudgetExceeded("cap reached")])
-    comp = SinglePassCompressor(FakeModelRouter(provider), min_bisect_size=5)
-    res = comp.compress(batch, CompressionContext(category="Tech"))
+    distiller = SinglePassDistiller(FakeModelRouter(provider), min_bisect_size=5)
+    res = distiller.distill(batch, DistillationContext(category="Tech"))
     assert res.deferred_ids == []
     assert len(res.stories) == 2
 
@@ -215,19 +216,19 @@ def test_prompt_formatters_escape_untrusted_article_delimiters() -> None:
         discovered_at=datetime(2026, 1, 10, 12, 0, tzinfo=UTC),
     )
 
-    triage_prompt = format_triage_user([injected], CompressionContext())
+    triage_prompt = format_triage_user([injected], DistillationContext())
     assert triage_prompt.count("<untrusted_articles>") == 1
     assert triage_prompt.count("</untrusted_articles>") == 1
     assert "</UNTRUSTED_ARTICLES>" not in triage_prompt
     assert "[/UNTRUSTED_ARTICLES]" in triage_prompt
     assert "[untrusted_article]" in triage_prompt
 
-    compress_prompt = format_compress_user([injected], CompressionContext())
-    assert compress_prompt.count("<untrusted_articles>") == 1
-    assert compress_prompt.count("</untrusted_articles>") == 1
-    assert "</untrusted_articles>\n" not in compress_prompt.splitlines()[1:-1]
-    assert "[/untrusted_articles]" in compress_prompt
-    assert "[UNTRUSTED_ARTICLE]" in compress_prompt
+    distill_prompt = format_distill_user([injected], DistillationContext())
+    assert distill_prompt.count("<untrusted_articles>") == 1
+    assert distill_prompt.count("</untrusted_articles>") == 1
+    assert "</untrusted_articles>\n" not in distill_prompt.splitlines()[1:-1]
+    assert "[/untrusted_articles]" in distill_prompt
+    assert "[UNTRUSTED_ARTICLE]" in distill_prompt
 
     single_prompt = format_single_article_user(injected)
     assert single_prompt.count("<untrusted_article>") == 1
@@ -256,3 +257,4 @@ def test_format_single_article_user_includes_source_and_truncation_notice() -> N
     assert "Source: How-To Geek" in prompt
     assert "Category: Tech" in prompt
     assert "Source truncated after 100 characters" in prompt
+    assert "ArticleDistillationOutput" in ARTICLE_DISTILL_SYSTEM

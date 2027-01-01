@@ -1,6 +1,6 @@
 # AGENTS.md — Instructions for AI Coding Agents
 
-You are working on `rss-distill`, a single-user RSS → AI-compressed HTML newsletter app built with **ports & adapters**.
+You are working on `rss-distill`, a single-user RSS → AI-distilled HTML newsletter app built with **ports & adapters**.
 
 **Before any change, read in this order:**
 1. [docs/project.md](docs/project.md): scope, config, milestones. Find the current milestone.
@@ -13,7 +13,7 @@ You are working on `rss-distill`, a single-user RSS → AI-compressed HTML newsl
 - `core/` and `pipeline.py` never import adapters or SDKs. Only `container.py`, `cli.py`, and `web.py` wire concrete classes.
 - Every implementation passes its port's contract tests. No network in tests.
 - LLM provider and model come from config. Never hard-code model ids. v1's only LLM SDK is `google-genai`, in `adapters/llm_gemini.py`.
-- Never extract or compress an already-known article. Never trust LLM output (IDs only, validated).
+- Never extract or distill an already-known article. Never trust LLM output (IDs only, validated).
 - Time comes from the injected `Clock`. Schema changes need a new migration.
 - Out of scope: email, auth systems, JS frameworks, new dependencies without a PLAN.md decision.
 - If the spec is ambiguous or contradictory, stop and ask rather than guessing. Update the doc as part of the fix.

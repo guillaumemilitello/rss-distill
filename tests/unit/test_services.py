@@ -24,7 +24,7 @@ from rss_distill.services.runner import (
 from rss_distill.services.scheduler_svc import SchedulerService
 from rss_distill.services.stage_server import StageServicer
 from tests.fakes import (
-    FakeCompressor,
+    FakeDistiller,
     FakeHttpClient,
     FakeRenderer,
     FakeRepository,
@@ -70,7 +70,7 @@ def test_services_config_address_for_and_validation() -> None:
     cfg = ServicesConfig()
     assert cfg.address_for("fetch") == "127.0.0.1:50051"
     assert cfg.address_for("extract") == "127.0.0.1:50052"
-    assert cfg.address_for("compress") == "127.0.0.1:50054"
+    assert cfg.address_for("distill") == "127.0.0.1:50054"
     with pytest.raises(ValueError, match="Unknown gRPC stage"):
         cfg.address_for("unknown")
     with pytest.raises(ValueError, match="Unknown gRPC stage"):
@@ -92,7 +92,7 @@ def test_stage_servicer_run_stage_and_get_version(monkeypatch: pytest.MonkeyPatc
             overrides={
                 "clock": clock,
                 "http": FakeHttpClient(),
-                "compressor": FakeCompressor(),
+                "distiller": FakeDistiller(),
                 "repository": repo,
                 "renderer": FakeRenderer(),
                 "scheduler": ManualScheduler(),
@@ -140,7 +140,7 @@ def test_scheduler_service_ticks_due_jobs_and_stops_on_failure() -> None:
                     {
                         "name": "disabled",
                         "interval_minutes": 10,
-                        "stages": ["compress"],
+                        "stages": ["distill"],
                         "enabled": False,
                     },
                 ]
@@ -257,8 +257,8 @@ def test_service_entrypoints_dispatch(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(entrypoints, "serve_grpc", _fake_serve)
     assert entrypoints.run_fetch(["--config", str(cfg_file)]) == 0
     assert entrypoints.run_extract(["--config", str(cfg_file)]) == 0
-    assert entrypoints.run_compress(["--config", str(cfg_file)]) == 0
-    assert [s[0] for s in served] == ["fetch-svc", "extract-svc", "compress-svc"]
+    assert entrypoints.run_distill(["--config", str(cfg_file)]) == 0
+    assert [s[0] for s in served] == ["fetch-svc", "extract-svc", "distill-svc"]
 
     monkeypatch.setattr(entrypoints, "install_shutdown_signals", lambda ev: ev.set())
     assert entrypoints.run_scheduler(["--config", str(cfg_file)]) == 0

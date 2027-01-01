@@ -9,18 +9,18 @@ import pytest
 
 from rss_distill.adapters.llm_gemini import GeminiProvider
 from rss_distill.config import ModelProfileConfig, load_config
-from rss_distill.core.compression_validation import (
-    COMPRESS_SYSTEM,
+from rss_distill.core.distillation_validation import (
+    DISTILL_SYSTEM,
     TRIAGE_SYSTEM,
-    format_compress_user,
+    format_distill_user,
     format_triage_user,
-    validate_compression_output,
+    validate_distillation_output,
     validate_triage_output,
 )
 from rss_distill.domain import (
     Article,
-    CompressionContext,
-    CompressionOutput,
+    DistillationContext,
+    DistillationOutput,
     LLMRequest,
     TriageOutput,
 )
@@ -59,7 +59,7 @@ def _load_golden_articles() -> list[Article]:
 @pytest.mark.live
 @pytest.mark.enable_socket
 @pytest.mark.parametrize(("profile_name", "profile"), _load_profile_params())
-def test_live_triage_and_compress_golden_set(
+def test_live_triage_and_distill_golden_set(
     profile_name: str,
     profile: ModelProfileConfig,
 ) -> None:
@@ -76,7 +76,7 @@ def test_live_triage_and_compress_golden_set(
         thinking_budget=profile.thinking_budget,
     )
     articles = _load_golden_articles()
-    ctx = CompressionContext(
+    ctx = DistillationContext(
         output_language="en",
         category="Tech",
         recent_headlines=["Major cloud provider reports 2-hour DNS outage in US-East"],
@@ -99,17 +99,17 @@ def test_live_triage_and_compress_golden_set(
     covered_in_triage = {aid for c in clusters for aid in c.covered_article_ids} | set(repeat_ids)
     assert covered_in_triage == {a.id for a in articles}
 
-    compress_req: LLMRequest[CompressionOutput] = LLMRequest(
-        task="compress",
-        system=COMPRESS_SYSTEM,
-        user=format_compress_user(articles[:5], ctx),
-        output_schema=CompressionOutput,
+    distill_req: LLMRequest[DistillationOutput] = LLMRequest(
+        task="distill",
+        system=DISTILL_SYSTEM,
+        user=format_distill_user(articles[:5], ctx),
+        output_schema=DistillationOutput,
         temperature=profile.temperature,
         max_output_tokens=profile.max_output_tokens,
     )
-    compress_resp = provider.generate(compress_req)
-    stories, uncovered, _repeats = validate_compression_output(
-        compress_resp.output, articles[:5], forced_category="Tech"
+    distill_resp = provider.generate(distill_req)
+    stories, uncovered, _repeats = validate_distillation_output(
+        distill_resp.output, articles[:5], forced_category="Tech"
     )
     assert stories
     assert not uncovered

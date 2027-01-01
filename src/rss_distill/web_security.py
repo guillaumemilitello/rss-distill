@@ -337,15 +337,15 @@ def active_llm_label(config: AppConfig) -> str:
         return "passthrough"
     if config.llm.orchestration == "multi_stage":
         triage_name = config.llm.routing.triage[0] if config.llm.routing.triage else None
-        comp_name = config.llm.routing.compress[0] if config.llm.routing.compress else None
+        dist_name = config.llm.routing.distill[0] if config.llm.routing.distill else None
         triage_prof = config.llm.models.get(triage_name) if triage_name else None
-        comp_prof = config.llm.models.get(comp_name) if comp_name else None
-        if triage_prof and comp_prof:
-            return f"{triage_prof.provider}:{triage_prof.model} -> {comp_prof.model}"
-    comp_name = config.llm.routing.compress[0] if config.llm.routing.compress else None
-    comp_prof = config.llm.models.get(comp_name) if comp_name else None
-    if comp_prof:
-        return f"{comp_prof.provider}:{comp_prof.model}"
+        dist_prof = config.llm.models.get(dist_name) if dist_name else None
+        if triage_prof and dist_prof:
+            return f"{triage_prof.provider}:{triage_prof.model} -> {dist_prof.model}"
+    dist_name = config.llm.routing.distill[0] if config.llm.routing.distill else None
+    dist_prof = config.llm.models.get(dist_name) if dist_name else None
+    if dist_prof:
+        return f"{dist_prof.provider}:{dist_prof.model}"
     return config.llm.orchestration
 
 

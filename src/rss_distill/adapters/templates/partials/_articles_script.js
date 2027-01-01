@@ -214,9 +214,9 @@
   let loadedArticles = [];
   const articleCache = new Map();
   const inFlightExtract = new Map();
-  const inFlightCompress = new Map();
+  const inFlightDistill = new Map();
   const inFlightControllers = new Map();
-  const compressErrors = new Map();
+  const distillErrors = new Map();
   const extractErrors = new Map();
 
   let loadSeq = 0;
@@ -283,9 +283,9 @@
       } catch (_e) {}
     });
     inFlightControllers.clear();
-    inFlightCompress.clear();
+    inFlightDistill.clear();
     inFlightExtract.clear();
-    compressErrors.clear();
+    distillErrors.clear();
     extractErrors.clear();
   }
 
@@ -320,8 +320,8 @@
               if (seq !== readerSeq || Number(state.activeArticleId) !== activeId) return;
               articleCache.set(activeId, freshArt);
               renderReaderView(freshArt, false);
-              if (state.activeTab === "tldr" && !freshArt.compressed_text) {
-                triggerAutoCompress(activeId);
+              if (state.activeTab === "tldr" && !freshArt.distilled_text) {
+                triggerAutoDistill(activeId);
               }
             } catch (_err) {
               // Keep current reader view if transient error occurs on resume
@@ -387,7 +387,7 @@
 
     const mode = state.autoMarkReadMode;
     const delayMs = Math.max(0, Number(state.autoMarkReadDelaySec || 0)) * 1000;
-    const tldrReady = Boolean(art.compressed_text) || Boolean(options.compressFailed);
+    const tldrReady = Boolean(art.distilled_text) || Boolean(options.distillFailed);
 
     if (mode === "tldr_ready") {
       if (!tldrReady) return;
@@ -838,14 +838,14 @@
     ]);
   }
 
-  function createCompressedIconBadge() {
-    return createIconBadge("badge-done badge-compressed", "Compressed", [
+  function createDistilledIconBadge() {
+    return createIconBadge("badge-done badge-distilled", "AI Distilled (TL;DR ready)", [
       "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z",
       "M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z",
     ]);
   }
 
-  function parseCompressedPayload(raw) {
+  function parseDistilledPayload(raw) {
     if (!raw) return null;
     const trimmed = String(raw).trim();
     if (trimmed.startsWith("{")) {
@@ -1636,11 +1636,11 @@
     });
   }
 
-  // On-demand extract / compress with deduplicated in-flight promises
+  // On-demand extract / AI distill with deduplicated in-flight promises
   async function runArticleAction(articleId, action, options = {}) {
     const id = Number(articleId);
     const force = Boolean(options.force);
-    const map = action === "compress" ? inFlightCompress : inFlightExtract;
+    const map = action === "distill" ? inFlightDistill : inFlightExtract;
     const ctrlKey = `${action}:${id}`;
     if (map.has(id) && !force) return map.get(id);
     if (map.has(id) && force) {
@@ -1648,7 +1648,7 @@
     }
     const controller = new AbortController();
     inFlightControllers.set(ctrlKey, controller);
-    const qs = force && action === "compress" ? "?force=1" : "";
+    const qs = force && action === "distill" ? "?force=1" : "";
     const promise = (async () => {
       const resp = await apiFetch(`/api/articles/${encodeURIComponent(id)}/${action}${qs}`, {
         method: "POST",
@@ -1659,7 +1659,7 @@
       if (!resp.ok) throw new Error(await extractErrorDetail(resp));
       const art = await resp.json();
       articleCache.set(id, art);
-      if (action === "compress") compressErrors.delete(id);
+      if (action === "distill") distillErrors.delete(id);
       if (action === "extract") extractErrors.delete(id);
       syncListRowFromArticle(art);
       return art;
@@ -1671,7 +1671,7 @@
       if (err && err.isExternalAbort) {
         throw err;
       }
-      if (action === "compress") compressErrors.set(id, err.message || "Compression failed");
+      if (action === "distill") distillErrors.set(id, err.message || "AI distillation failed");
       if (action === "extract") extractErrors.set(id, err.message || "Extraction failed");
       throw err;
     } finally {
@@ -1698,15 +1698,15 @@
       const existingExcerpt = row.querySelector(".article-row-excerpt");
       if (existingExcerpt) existingExcerpt.remove();
     } else {
-      const parsedComp = parseCompressedPayload(art.compressed_text);
-      if (parsedComp && parsedComp.tldr) {
+      const parsedDist = parseDistilledPayload(art.distilled_text);
+      if (parsedDist && parsedDist.tldr) {
         let excerptEl = row.querySelector(".article-row-excerpt");
         if (!excerptEl) {
           excerptEl = el("p", "article-row-excerpt");
           const titleEl = row.querySelector(".article-row-title");
           if (titleEl) titleEl.after(excerptEl);
         }
-        excerptEl.textContent = parsedComp.tldr;
+        excerptEl.textContent = parsedDist.tldr;
       }
     }
 
@@ -1728,8 +1728,8 @@
       if (art.extracted_text && !badges.querySelector(".badge-extracted")) {
         badges.appendChild(createExtractedIconBadge());
       }
-      if (art.compressed_text && !badges.querySelector(".badge-compressed")) {
-        badges.appendChild(createCompressedIconBadge());
+      if (art.distilled_text && !badges.querySelector(".badge-distilled")) {
+        badges.appendChild(createDistilledIconBadge());
       }
     }
 
@@ -1972,8 +1972,8 @@
     const images = getArticleImages(art);
 
     if (state.activeTab === "tldr") {
-      if (art.compressed_text && !inFlightCompress.has(id)) {
-        const parsedComp = parseCompressedPayload(art.compressed_text);
+      if (art.distilled_text && !inFlightDistill.has(id)) {
+        const parsedComp = parseDistilledPayload(art.distilled_text);
         if (parsedComp) {
           if (parsedComp.tldr) {
             const callout = el("div", "tldr-callout");
@@ -1997,19 +1997,19 @@
             }
           }
         } else {
-          container.appendChild(el("div", "article-reading-prose", art.compressed_text));
+          container.appendChild(el("div", "article-reading-prose", art.distilled_text));
         }
-        if (compressErrors.has(id)) {
+        if (distillErrors.has(id)) {
           const notice = el("div", "reader-notice");
           notice.appendChild(
-            el("span", null, `Could not regenerate TL;DR (${compressErrors.get(id)}).`)
+            el("span", null, `Could not regenerate TL;DR (${distillErrors.get(id)}).`)
           );
           container.appendChild(notice);
         }
         const actions = el("div", "tldr-actions");
         const regenBtn = el("button", "btn btn-sm tldr-regenerate-btn", "Regenerate TL;DR");
         regenBtn.type = "button";
-        regenBtn.addEventListener("click", () => triggerForceCompress(id));
+        regenBtn.addEventListener("click", () => triggerForceDistill(id));
         actions.appendChild(regenBtn);
         container.appendChild(actions);
         const gallery = renderArticleGallery(images, art.title);
@@ -2017,17 +2017,17 @@
         return;
       }
 
-      if (inFlightCompress.has(id)) {
-        const msg = art.compressed_text
+      if (inFlightDistill.has(id)) {
+        const msg = art.distilled_text
           ? "Regenerating AI TL;DR…"
           : "Generating AI TL;DR automatically…";
         container.appendChild(buildSkeletonBlock(msg));
-      } else if (compressErrors.has(id)) {
+      } else if (distillErrors.has(id)) {
         const notice = el("div", "reader-notice");
-        notice.appendChild(el("span", null, `Could not generate TL;DR (${compressErrors.get(id)}).`));
+        notice.appendChild(el("span", null, `Could not generate TL;DR (${distillErrors.get(id)}).`));
         const retryBtn = el("button", "btn btn-sm", "Retry TL;DR");
         retryBtn.type = "button";
-        retryBtn.addEventListener("click", () => triggerAutoCompress(id));
+        retryBtn.addEventListener("click", () => triggerAutoDistill(id));
         notice.appendChild(retryBtn);
         container.appendChild(notice);
       } else {
@@ -2079,9 +2079,9 @@
     // Details tab
     const groups = el("div", "details-groups");
     const costLabel =
-      art.compression_cost_usd === null || art.compression_cost_usd === undefined
+      art.distill_cost_usd === null || art.distill_cost_usd === undefined
         ? "—"
-        : `$${Number(art.compression_cost_usd).toFixed(6)}`;
+        : `$${Number(art.distill_cost_usd).toFixed(6)}`;
     groups.appendChild(
       renderDetailsGroup("Identity & Links", [
         ["ID", art.id],
@@ -2100,7 +2100,7 @@
         ["Discovered At", formatLocalTs(art.discovered_at)],
         ["Read At", formatLocalTs(art.read_at)],
         ["Saved At", formatLocalTs(art.saved_at)],
-        ["Compressed At", formatLocalTs(art.compressed_at)],
+        ["AI Distilled At", formatLocalTs(art.distilled_at)],
       ]),
     );
     groups.appendChild(
@@ -2112,10 +2112,10 @@
       ]),
     );
     groups.appendChild(
-      renderDetailsGroup("Compression & Cost", [
-        ["Provider", art.compression_provider],
-        ["Model", art.compression_model],
-        ["Tokens (In / Out)", `${art.compression_input_tokens ?? 0} / ${art.compression_output_tokens ?? 0}`],
+      renderDetailsGroup("LLM & Cost", [
+        ["Provider", art.distill_provider],
+        ["Model", art.distill_model],
+        ["Tokens (In / Out)", `${art.distill_input_tokens ?? 0} / ${art.distill_output_tokens ?? 0}`],
         ["Estimated Cost", costLabel],
       ]),
     );
@@ -2245,16 +2245,16 @@
     bodyEl.appendChild(articleEl);
   }
 
-  async function triggerAutoCompress(articleId) {
+  async function triggerAutoDistill(articleId) {
     const id = Number(articleId);
     const cached = articleCache.get(id);
-    if (cached && cached.compressed_text) return;
-    compressErrors.delete(id);
+    if (cached && cached.distilled_text) return;
+    distillErrors.delete(id);
     if (Number(state.activeArticleId) === id && cached) {
       renderReaderView(cached, false);
     }
     try {
-      const updated = await runArticleAction(id, "compress");
+      const updated = await runArticleAction(id, "distill");
       if (Number(state.activeArticleId) === id) {
         renderReaderView(updated, false);
         evaluateAutoMarkRead(updated);
@@ -2264,16 +2264,16 @@
       const fallbackArt = articleCache.get(id) || cached;
       if (Number(state.activeArticleId) === id) {
         renderReaderView(fallbackArt, false);
-        evaluateAutoMarkRead(fallbackArt, { compressFailed: true });
+        evaluateAutoMarkRead(fallbackArt, { distillFailed: true });
       }
     }
   }
 
-  async function triggerForceCompress(articleId) {
+  async function triggerForceDistill(articleId) {
     const id = Number(articleId);
     const cached = articleCache.get(id);
-    compressErrors.delete(id);
-    const actionPromise = runArticleAction(id, "compress", { force: true });
+    distillErrors.delete(id);
+    const actionPromise = runArticleAction(id, "distill", { force: true });
     if (Number(state.activeArticleId) === id && cached) {
       renderReaderView(cached, false);
     }
@@ -2363,8 +2363,8 @@
     if (cached) {
       renderReaderView(cached, false);
       evaluateAutoMarkRead(cached);
-      if (!cached.compressed_text) {
-        triggerAutoCompress(id);
+      if (!cached.distilled_text) {
+        triggerAutoDistill(id);
       }
       return;
     }
@@ -2387,8 +2387,8 @@
       if (seq !== readerSeq || Number(state.activeArticleId) !== id) return;
       renderReaderView(fullArt, false);
       evaluateAutoMarkRead(fullArt);
-      if (!fullArt.compressed_text) {
-        triggerAutoCompress(id);
+      if (!fullArt.distilled_text) {
+        triggerAutoDistill(id);
       }
     } catch (err) {
       if (seq !== readerSeq) return;
@@ -2660,7 +2660,7 @@
       badges.appendChild(el("span", `badge ${isIgnored ? "badge-warning badge-ignored" : "badge-idle"}`, item.status));
     }
     if (item.has_extracted) badges.appendChild(createExtractedIconBadge());
-    if (item.has_compressed) badges.appendChild(createCompressedIconBadge());
+    if (item.has_distilled) badges.appendChild(createDistilledIconBadge());
     foot.appendChild(badges);
 
     const actions = el("div", "article-row-actions");

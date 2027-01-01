@@ -36,7 +36,7 @@ class LLMProviderContract:
 
     def test_returns_validated_schema_instance(self, provider: LLMProvider) -> None:
         req: LLMRequest[_SampleOutput] = LLMRequest(
-            task="compress",
+            task="distill",
             system="sys",
             user="usr",
             output_schema=_SampleOutput,
@@ -51,7 +51,7 @@ class LLMProviderContract:
         self, invalid_output_provider: LLMProvider
     ) -> None:
         req: LLMRequest[_SampleOutput] = LLMRequest(
-            task="compress",
+            task="distill",
             system="sys",
             user="usr",
             output_schema=_SampleOutput,
@@ -63,7 +63,7 @@ class LLMProviderContract:
         self, rate_limited_provider: LLMProvider
     ) -> None:
         req: LLMRequest[_SampleOutput] = LLMRequest(
-            task="compress",
+            task="distill",
             system="sys",
             user="usr",
             output_schema=_SampleOutput,

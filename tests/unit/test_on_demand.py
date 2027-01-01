@@ -1,17 +1,17 @@
-"""Unit tests for on-demand single-article extraction, compression, and fetch-only runs."""
+"""Unit tests for on-demand single-article extraction, AI distillation, and fetch-only runs."""
 
 from pathlib import Path
 
 from rss_distill.config import AppConfig, FeedConfig, LLMConfig, ReaderConfig, ServerConfig
 from rss_distill.container import AppContainer, build_app
 from rss_distill.domain import (
-    ArticleCompressionOutput,
+    ArticleDistillationOutput,
     Extraction,
     HttpResponse,
     NewArticle,
 )
 from rss_distill.pipeline import (
-    extract_and_compress_article,
+    extract_and_distill_article,
     extract_single_article,
     run_once,
 )
@@ -97,7 +97,7 @@ def test_extract_single_article_is_idempotent_and_caches_image(tmp_path: Path) -
         container.repository.close()
 
 
-def test_extract_and_compress_article_runs_image_in_parallel_and_caches(tmp_path: Path) -> None:
+def test_extract_and_distill_article_runs_image_in_parallel_and_caches(tmp_path: Path) -> None:
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
     http = FakeHttpClient(
         {
@@ -112,11 +112,11 @@ def test_extract_and_compress_article_runs_image_in_parallel_and_caches(tmp_path
     extractor = FakeExtractor(method="trafilatura")
     llm = FakeLLMProvider(
         [
-            ArticleCompressionOutput(
+            ArticleDistillationOutput(
                 tldr="One sentence.",
                 body="1. **Point 1** — detail\n2. **Point 2** — detail",
             ),
-            ArticleCompressionOutput(
+            ArticleDistillationOutput(
                 tldr="Regenerated sentence.",
                 body="- Fresh formatted brief",
             ),
@@ -128,63 +128,63 @@ def test_extract_and_compress_article_runs_image_in_parallel_and_caches(tmp_path
             "http": http,
             "extractor": extractor,
             "clock": FixedClock(),
-            "compress_provider_resolver": lambda _p, _m: llm,
+            "distill_provider_resolver": lambda _p, _m: llm,
         },
     )
     try:
         art_id = _insert_pending_article(container)
-        first = extract_and_compress_article(
+        first = extract_and_distill_article(
             art_id,
             config=container.config,
             clock=container.clock,
             http=container.http,
             extractor=container.extractor,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             image_processor=None,
         )
         assert first is not None
         assert first.extracted_text == "Full RSS content"
-        assert first.compressed_text is not None
-        assert "One sentence." in first.compressed_text
+        assert first.distilled_text is not None
+        assert "One sentence." in first.distilled_text
         assert first.has_image is True
         assert len(llm.calls) == 1
 
-        second = extract_and_compress_article(
+        second = extract_and_distill_article(
             art_id,
             config=container.config,
             clock=container.clock,
             http=container.http,
             extractor=container.extractor,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             image_processor=None,
         )
         assert second is not None
-        assert second.compressed_text == first.compressed_text
+        assert second.distilled_text == first.distilled_text
         assert len(llm.calls) == 1
 
-        forced = extract_and_compress_article(
+        forced = extract_and_distill_article(
             art_id,
             config=container.config,
             clock=container.clock,
             http=container.http,
             extractor=container.extractor,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             image_processor=None,
             force=True,
         )
         assert forced is not None
-        assert forced.compressed_text is not None
-        assert "Regenerated sentence." in forced.compressed_text
-        assert "Fresh formatted brief" in forced.compressed_text
+        assert forced.distilled_text is not None
+        assert "Regenerated sentence." in forced.distilled_text
+        assert "Fresh formatted brief" in forced.distilled_text
         assert len(llm.calls) == 2
     finally:
         container.repository.close()
 
 
-def test_run_once_skips_extract_and_compress_when_on_demand_enabled(tmp_path: Path) -> None:
+def test_run_once_skips_extract_and_distill_when_on_demand_enabled(tmp_path: Path) -> None:
     rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0"><channel><title>Tech</title>
       <item><title>Story 1</title><link>https://example.com/s1</link><guid>s1</guid></item>
@@ -212,7 +212,7 @@ def test_run_once_skips_extract_and_compress_when_on_demand_enabled(tmp_path: Pa
             feed_parser=container.feed_parser,
             extractor=container.extractor,
             deduplicator=container.deduplicator,
-            compressor=container.compressor,
+            distiller=container.distiller,
             repo=container.repository,
             trigger="manual",
         )
@@ -223,13 +223,13 @@ def test_run_once_skips_extract_and_compress_when_on_demand_enabled(tmp_path: Pa
         articles = container.repository.list_articles_in_range(limit=10)
         assert len(articles) == 1
         assert articles[0].extracted_text is None
-        assert articles[0].compressed_text is None
+        assert articles[0].distilled_text is None
         _ = Extraction
     finally:
         container.repository.close()
 
 
-def test_extract_and_compress_preserves_concurrent_read_state(tmp_path: Path) -> None:
+def test_extract_and_distill_preserves_concurrent_read_state(tmp_path: Path) -> None:
     from pydantic import BaseModel
 
     from rss_distill.domain import LLMRequest, LLMResponse
@@ -261,23 +261,23 @@ def test_extract_and_compress_preserves_concurrent_read_state(tmp_path: Path) ->
             "http": FakeHttpClient({}),
             "extractor": FakeExtractor(method="trafilatura"),
             "clock": clock,
-            "compress_provider_resolver": lambda _p, _m: provider,
+            "distill_provider_resolver": lambda _p, _m: provider,
         },
     )
     try:
         target_id = _insert_pending_article(container)
-        updated = extract_and_compress_article(
+        updated = extract_and_distill_article(
             target_id,
             config=container.config,
             clock=container.clock,
             http=container.http,
             extractor=container.extractor,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             image_processor=None,
         )
         assert updated is not None
-        assert updated.compressed_text is not None
+        assert updated.distilled_text is not None
         assert updated.read_at == clock.now()
     finally:
         container.repository.close()

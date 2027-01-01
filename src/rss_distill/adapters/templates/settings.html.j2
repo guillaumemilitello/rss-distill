@@ -256,10 +256,10 @@
               <div class="field">
                 <label>Processing Mode
                   <select name="processing_mode">
-                    <option value="">Default ({{ 'on_demand' if config.reader.on_demand_processing else 'compress' }})</option>
+                    <option value="">Default ({{ 'on_demand' if config.reader.on_demand_processing else 'distill' }})</option>
                     <option value="on_demand">on_demand (fetch only)</option>
                     <option value="extract">extract (fetch + extract)</option>
-                    <option value="compress">compress (fetch + extract + compress)</option>
+                    <option value="distill">distill (fetch + extract + AI distill)</option>
                   </select>
                 </label>
               </div>
@@ -274,19 +274,19 @@
                 </label>
               </div>
               <div class="field">
-                <label>Compress Provider
-                  <select name="compress_provider">
+                <label>LLM Provider
+                  <select name="distill_provider">
                     <option value="">Default (global)</option>
                     <option value="gemini">gemini</option>
                     <option value="fake">fake</option>
                   </select>
                 </label>
               </div>
-              <div class="field"><label>Compress Model <input type="text" name="compress_model" placeholder="e.g. gemini-3.5-flash"></label></div>
+              <div class="field"><label>LLM Model <input type="text" name="distill_model" placeholder="e.g. gemini-3.5-flash"></label></div>
             </div>
             <div class="field">
-              <label>Custom Compress Prompt (optional)
-                <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt"></textarea>
+              <label>Custom LLM Prompt (optional)
+                <textarea name="distill_prompt" rows="3" placeholder="Leave blank to use global LLM prompt"></textarea>
               </label>
             </div>
             <div class="form-grid">
@@ -350,10 +350,10 @@
                 <span class="badge badge-done">{{ feed.processing_mode }}</span>
               {% endif %}
               {% if feed.full_content_in_rss %}<span class="badge badge-done">RSS full</span>{% endif %}
-              {% if feed.compress_provider or feed.compress_model %}
-                <span class="badge badge-pending">{{ feed.compress_provider or "default" }}/{{ feed.compress_model or "default" }}</span>
+              {% if feed.distill_provider or feed.distill_model %}
+                <span class="badge badge-pending">{{ feed.distill_provider or "default" }}/{{ feed.distill_model or "default" }}</span>
               {% endif %}
-              {% if feed.compress_prompt %}
+              {% if feed.distill_prompt %}
                 <span class="badge badge-running">Custom prompt</span>
               {% endif %}
               {% if feed.blocked_regex %}
@@ -395,10 +395,10 @@
                   <div class="field">
                     <label>Processing Mode
                       <select name="processing_mode">
-                        <option value="" {% if not feed.processing_mode %}selected{% endif %}>Default ({{ 'on_demand' if config.reader.on_demand_processing else 'compress' }})</option>
+                        <option value="" {% if not feed.processing_mode %}selected{% endif %}>Default ({{ 'on_demand' if config.reader.on_demand_processing else 'distill' }})</option>
                         <option value="on_demand" {% if feed.processing_mode == "on_demand" %}selected{% endif %}>on_demand (fetch only)</option>
                         <option value="extract" {% if feed.processing_mode == "extract" %}selected{% endif %}>extract (fetch + extract)</option>
-                        <option value="compress" {% if feed.processing_mode == "compress" %}selected{% endif %}>compress (fetch + extract + compress)</option>
+                        <option value="distill" {% if feed.processing_mode == "distill" %}selected{% endif %}>distill (fetch + extract + AI distill)</option>
                       </select>
                     </label>
                   </div>
@@ -413,19 +413,19 @@
                     </label>
                   </div>
                   <div class="field">
-                    <label>Compress Provider
-                      <select name="compress_provider">
-                        <option value="" {% if not feed.compress_provider %}selected{% endif %}>Default (global)</option>
-                        <option value="gemini" {% if feed.compress_provider == "gemini" %}selected{% endif %}>gemini</option>
-                        <option value="fake" {% if feed.compress_provider == "fake" %}selected{% endif %}>fake</option>
+                    <label>LLM Provider
+                      <select name="distill_provider">
+                        <option value="" {% if not feed.distill_provider %}selected{% endif %}>Default (global)</option>
+                        <option value="gemini" {% if feed.distill_provider == "gemini" %}selected{% endif %}>gemini</option>
+                        <option value="fake" {% if feed.distill_provider == "fake" %}selected{% endif %}>fake</option>
                       </select>
                     </label>
                   </div>
-                  <div class="field"><label>Compress Model <input type="text" name="compress_model" value="{{ feed.compress_model or '' }}" placeholder="e.g. gemini-3.5-flash"></label></div>
+                  <div class="field"><label>LLM Model <input type="text" name="distill_model" value="{{ feed.distill_model or '' }}" placeholder="e.g. gemini-3.5-flash"></label></div>
                 </div>
                 <div class="field">
-                  <label>Custom Compress Prompt (optional)
-                    <textarea name="compress_prompt" rows="3" placeholder="Leave blank to use global compress prompt">{{ feed.compress_prompt or '' }}</textarea>
+                  <label>Custom LLM Prompt (optional)
+                    <textarea name="distill_prompt" rows="3" placeholder="Leave blank to use global LLM prompt">{{ feed.distill_prompt or '' }}</textarea>
                   </label>
                 </div>
                 <div class="form-grid">

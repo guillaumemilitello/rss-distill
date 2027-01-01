@@ -23,7 +23,7 @@ Never weaken the gate to make it pass (no lowering the coverage threshold, no bl
 3. **No SDK types cross a port.** Adapters convert to/from `domain.py` models and translate SDK exceptions into port exceptions from `ports.py`.
 4. **LLM SDKs live in one adapter file each.** v1 uses `google-genai` (`from google import genai`) in `adapters/llm_gemini.py` only. The deprecated `google-generativeai` is banned. Model ids and providers come from config and are **never hard-coded** outside `config.example.yaml` and tests.
 5. **Only `HttpClient` adapters do HTTP.** `feedparser` and `trafilatura` only receive bytes or strings.
-6. **Check memory before work.** Never extract or compress an article already in the repository.
+6. **Check memory before work.** Never extract or distill an article already in the repository.
 7. **Never trust LLM output.** Validate IDs, resolve URLs from the DB, render as escaped text.
 8. **No `print`, no bare `except`, no `except Exception: pass`.** Catch narrowly, log with context, and record the error on the feed/article/run.
 9. **Time comes from the injected `Clock`.** No `datetime.now()` outside `SystemClock`. Store UTC ISO-8601.
@@ -50,7 +50,7 @@ Never weaken the gate to make it pass (no lowering the coverage threshold, no bl
 ### 4.1 Test layers
 | Layer | Location | What it covers | Speed |
 | :--- | :--- | :--- | :--- |
-| Unit | `tests/unit/` | Pure core (`canonical`, `filters`, `dedupe`, compression prompt/validation), each adapter in isolation with stubs (e.g. `GeminiProvider` with a stubbed SDK client), decorators | < 3 s |
+| Unit | `tests/unit/` | Pure core (`canonical`, `filters`, `dedupe`, distillation prompt/validation), each adapter in isolation with stubs (e.g. `GeminiProvider` with a stubbed SDK client), decorators | < 3 s |
 | Contract | `tests/contract/` | One suite **per port**. Every implementation, including fakes, must pass it. This guarantees adapters are interchangeable and fakes don't lie. | < 5 s |
 | Integration | `tests/integration/` | `container.build_app(config, overrides=...)` with real SQLite (temp file), real Jinja, real core, and fakes only at the network edges (`FakeHttpClient`, `FakeLLMProvider`). FastAPI `TestClient` routes. | < 20 s |
 | Live (opt-in) | `tests/live/` | Real providers/models from config (`-m live`), a 10-article golden set, schema + quality heuristics | manual |
@@ -75,7 +75,7 @@ class TestGeminiProvider(LLMProviderContract):
     @pytest.fixture
     def provider(self) -> LLMProvider: return GeminiProvider(client=StubGenaiClient(...), model="test-model")
 ```
-The same pattern applies to `HttpClient`, `FeedParser`, `ExtractionStrategy`, `Deduplicator`, `Compressor`, `Repository`, `Renderer`, `Scheduler`, and `Clock`.
+The same pattern applies to `HttpClient`, `FeedParser`, `ExtractionStrategy`, `Deduplicator`, `Distiller`, `Repository`, `Renderer`, `Scheduler`, and `Clock`.
 
 ### 4.3 Guidelines
 - Arrange / Act / Assert. One behaviour per test. Descriptive names (`test_second_run_with_same_feed_creates_no_issue`).

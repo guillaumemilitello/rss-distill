@@ -27,10 +27,10 @@ from rss_distill.domain import (
     AuthWebAuthnChallenge,
     AutoMarkReadMode,
     CachedIcon,
-    CompressionContext,
-    CompressionResult,
     DedupeResult,
     DiagnosticsView,
+    DistillationContext,
+    DistillationResult,
     Extraction,
     Feed,
     FeedArticleCounts,
@@ -174,10 +174,10 @@ class FakeModelRouter:
         return self._provider
 
 
-class FakeCompressor:
-    """Stub Compressor turning each article into a passthrough-like Story."""
+class FakeDistiller:
+    """Stub Distiller turning each article into a passthrough-like Story."""
 
-    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult:
+    def distill(self, batch: list[Article], context: DistillationContext) -> DistillationResult:
         """Return one Story per article."""
         stories = [
             Story(
@@ -191,7 +191,7 @@ class FakeCompressor:
             )
             for a in batch
         ]
-        return CompressionResult(
+        return DistillationResult(
             stories=stories,
             uncovered_ids=[],
             repeat_ids=[],
@@ -370,7 +370,7 @@ class FakeRepository:
         feed_id: int | None = None,
         feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
-        only_uncompressed: bool = False,
+        only_undistilled: bool = False,
         only_unread: bool = False,
         only_saved: bool = False,
         read_since: datetime | None = None,
@@ -395,8 +395,8 @@ class FakeRepository:
             items = [a for a in items if a.feed_id in allowed]
         if only_unextracted:
             items = [a for a in items if a.extracted_text is None]
-        if only_uncompressed:
-            items = [a for a in items if a.compressed_text is None]
+        if only_undistilled:
+            items = [a for a in items if a.distilled_text is None]
         if only_saved:
             items = [a for a in items if a.saved_at is not None]
         if only_unread:
@@ -431,7 +431,7 @@ class FakeRepository:
             total = len(arts)
             read_cnt = sum(1 for a in arts if a.read_at is not None)
             extracted_cnt = sum(1 for a in arts if a.extracted_text is not None)
-            compressed_cnt = sum(1 for a in arts if a.compressed_text is not None)
+            distilled_cnt = sum(1 for a in arts if a.distilled_text is not None)
             self._feeds[fid] = feed.model_copy(
                 update={
                     "article_count": total,
@@ -439,8 +439,8 @@ class FakeRepository:
                     "unread_count": total - read_cnt,
                     "extracted_count": extracted_cnt,
                     "unextracted_count": total - extracted_cnt,
-                    "compressed_count": compressed_cnt,
-                    "uncompressed_count": total - compressed_cnt,
+                    "distilled_count": distilled_cnt,
+                    "undistilled_count": total - distilled_cnt,
                 }
             )
 
@@ -483,7 +483,7 @@ class FakeRepository:
                 entry[1] += 1
             if art.extracted_text is not None:
                 entry[2] += 1
-            if art.compressed_text is not None:
+            if art.distilled_text is not None:
                 entry[3] += 1
         return {
             fid: FeedArticleCounts(
@@ -492,8 +492,8 @@ class FakeRepository:
                 unread=c[0] - c[1],
                 extracted=c[2],
                 unextracted=c[0] - c[2],
-                compressed=c[3],
-                uncompressed=c[0] - c[3],
+                distilled=c[3],
+                undistilled=c[0] - c[3],
             )
             for fid, c in counts.items()
         }
@@ -768,27 +768,27 @@ class FakeRepository:
         """Return all icon keys currently stored."""
         return set(self._cached_icons.keys())
 
-    def update_article_compression(
+    def update_article_distillation(
         self,
         article_id: int,
         *,
-        compressed_text: str,
-        compressed_at: datetime,
+        distilled_text: str,
+        distilled_at: datetime,
         provider: str,
         model: str,
         input_tokens: int = 0,
         output_tokens: int = 0,
     ) -> None:
-        """Persist per-article compressed text, metadata, and token usage."""
+        """Persist per-article distilled text, metadata, and token usage."""
         art = self._articles[article_id]
         self._articles[article_id] = art.model_copy(
             update={
-                "compressed_text": compressed_text,
-                "compressed_at": compressed_at,
-                "compression_provider": provider,
-                "compression_model": model,
-                "compression_input_tokens": input_tokens,
-                "compression_output_tokens": output_tokens,
+                "distilled_text": distilled_text,
+                "distilled_at": distilled_at,
+                "distill_provider": provider,
+                "distill_model": model,
+                "distill_input_tokens": input_tokens,
+                "distill_output_tokens": output_tokens,
             }
         )
         self._refresh_feed_stats({art.feed_id})

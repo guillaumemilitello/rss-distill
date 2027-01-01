@@ -184,3 +184,62 @@ def test_migration_0014_adds_share_button_action_column(tmp_path: Path) -> None:
     }
     assert "share_button_action" in cols
     repo.close()
+
+
+def test_migration_0015_renames_compress_columns_preserving_data(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "v14.db"
+    mig_dir = Path("src/rss_distill/adapters/migrations")
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys=ON;")
+    for mig in sorted(mig_dir.glob("*.sql")):
+        ver = int(mig.stem.split("_", 1)[0])
+        if ver <= 14:
+            conn.executescript(mig.read_text(encoding="utf-8"))
+    conn.execute("PRAGMA user_version = 14;")
+    conn.execute(
+        "INSERT INTO feeds (url, name, category, compressed_count, uncompressed_count) "
+        "VALUES ('https://example.com/rss', 'Ex', 'Tech', 1, 0)"
+    )
+    conn.execute(
+        "INSERT INTO articles (feed_id, guid, canonical_url, url_hash, uuid, title, "
+        "discovered_at, compressed_text, compressed_at, compression_provider, "
+        "compression_model, compression_input_tokens, compression_output_tokens) "
+        "VALUES (1, 'g1', 'https://example.com/1', 'h1', 'u1', 'Hello', "
+        '\'2026-12-01T00:00:00+00:00\', \'{"tldr":"Short","body":""}\', '
+        "'2026-12-01T01:00:00+00:00', 'gemini', 'gemini-test', 120, 45)"
+    )
+    conn.commit()
+    conn.close()
+
+    repo = SqliteRepository(db_path)
+    version = int(repo._conn.execute("PRAGMA user_version;").fetchone()[0])
+    assert version >= 15
+    art_cols = {
+        str(r["name"]) for r in repo._conn.execute("PRAGMA table_info(articles);").fetchall()
+    }
+    feed_cols = {str(r["name"]) for r in repo._conn.execute("PRAGMA table_info(feeds);").fetchall()}
+    assert {
+        "distilled_text",
+        "distilled_at",
+        "distill_provider",
+        "distill_model",
+        "distill_input_tokens",
+        "distill_output_tokens",
+    }.issubset(art_cols)
+    assert {"distilled_count", "undistilled_count"}.issubset(feed_cols)
+    assert "compressed_text" not in art_cols
+    assert "compressed_count" not in feed_cols
+
+    art = repo.get_article(1)
+    assert art is not None
+    assert art.distilled_text == '{"tldr":"Short","body":""}'
+    assert art.distill_provider == "gemini"
+    assert art.distill_model == "gemini-test"
+    assert art.distill_input_tokens == 120
+    assert art.distill_output_tokens == 45
+    feeds = repo.list_feeds()
+    assert feeds[0].distilled_count == 1
+    assert feeds[0].undistilled_count == 0
+    repo.close()

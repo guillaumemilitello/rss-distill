@@ -15,7 +15,7 @@ IgnoreReason = Literal["bootstrap", "too_old", "blocked", "repeat"]
 StoryKind = Literal["new", "followup", "passthrough", "other"]
 RunTrigger = Literal["schedule", "startup", "manual", "cli"]
 RunStatus = Literal["running", "ok", "partial", "failed"]
-LLMTask = Literal["triage", "compress"]
+LLMTask = Literal["triage", "distill"]
 ClusterKind = Literal["new", "followup", "repeat_of_previous"]
 StageStatus = Literal["idle", "pending", "running", "done", "warning", "error"]
 IconKind = Literal["emoji", "image", "default"]
@@ -95,8 +95,8 @@ class Feed(DomainModel):
     unread_count: int = 0
     extracted_count: int = 0
     unextracted_count: int = 0
-    compressed_count: int = 0
-    uncompressed_count: int = 0
+    distilled_count: int = 0
+    undistilled_count: int = 0
 
 
 class NewArticle(DomainModel):
@@ -137,12 +137,12 @@ class Article(DomainModel):
     has_image: bool = False
     extracted_text: str | None = None
     extraction_method: str | None = None
-    compressed_text: str | None = None
-    compressed_at: datetime | None = None
-    compression_provider: str | None = None
-    compression_model: str | None = None
-    compression_input_tokens: int = 0
-    compression_output_tokens: int = 0
+    distilled_text: str | None = None
+    distilled_at: datetime | None = None
+    distill_provider: str | None = None
+    distill_model: str | None = None
+    distill_input_tokens: int = 0
+    distill_output_tokens: int = 0
     published_at: datetime | None = None
     discovered_at: datetime
     read_at: datetime | None = None
@@ -217,8 +217,8 @@ class ResolvedIcon(DomainModel):
     source: IconSource = "default"
 
 
-class ArticleCompressionOutput(DomainModel):
-    """Structured output from single-article LLM compression."""
+class ArticleDistillationOutput(DomainModel):
+    """Structured output from single-article LLM distillation."""
 
     tldr: str
     body: str = ""
@@ -240,7 +240,7 @@ class TriageOutput(DomainModel):
 
 
 class Story(DomainModel):
-    """Compressed story card."""
+    """Distilled story card."""
 
     headline: str
     category: str
@@ -251,8 +251,8 @@ class Story(DomainModel):
     kind: ClusterKind
 
 
-class CompressionOutput(DomainModel):
-    """Structured output from the compress LLM task."""
+class DistillationOutput(DomainModel):
+    """Structured output from the distill LLM task."""
 
     stories: list[Story]
 
@@ -264,8 +264,8 @@ class DedupeResult(DomainModel):
     repeat_ids: list[int]
 
 
-class CompressionContext(DomainModel):
-    """Context passed to a Compressor."""
+class DistillationContext(DomainModel):
+    """Context passed to a Distiller."""
 
     output_language: str = "en"
     category: str | None = None
@@ -273,8 +273,8 @@ class CompressionContext(DomainModel):
     dedupe_groups: list[list[int]] = Field(default_factory=list)
 
 
-class CompressionResult(DomainModel):
-    """Validated result from a Compressor."""
+class DistillationResult(DomainModel):
+    """Validated result from a Distiller."""
 
     stories: list[Story]
     uncovered_ids: list[int]
@@ -382,8 +382,8 @@ class FeedArticleCounts(DomainModel):
     unread: int = 0
     extracted: int = 0
     unextracted: int = 0
-    compressed: int = 0
-    uncompressed: int = 0
+    distilled: int = 0
+    undistilled: int = 0
 
 
 class FeedArticleSummary(DomainModel):
@@ -395,12 +395,12 @@ class FeedArticleSummary(DomainModel):
     unread_count: int = 0
     extracted_count: int = 0
     unextracted_count: int = 0
-    compressed_count: int = 0
-    uncompressed_count: int = 0
+    distilled_count: int = 0
+    undistilled_count: int = 0
     refresh_interval_minutes: int = 0
     next_run_at: datetime | None = None
     refreshing: bool = False
-    processing_mode: Literal["on_demand", "extract", "compress"] = "on_demand"
+    processing_mode: Literal["on_demand", "extract", "distill"] = "on_demand"
     icon: ResolvedIcon = Field(default_factory=ResolvedIcon)
 
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "rss-distill"
 version = "0.1.0"
-description = "Single-user RSS to AI-compressed HTML newsletter app"
+description = "Single-user RSS to AI-distilled HTML newsletter app"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -38,7 +38,7 @@ gemini = [
 rss-distill = "rss_distill.cli:main"
 rss-distill-fetch = "rss_distill.services.entrypoints:run_fetch"
 rss-distill-extract = "rss_distill.services.entrypoints:run_extract"
-rss-distill-compress = "rss_distill.services.entrypoints:run_compress"
+rss-distill-distill = "rss_distill.services.entrypoints:run_distill"
 rss-distill-scheduler = "rss_distill.services.entrypoints:run_scheduler"
 rss-distill-web = "rss_distill.services.entrypoints:run_web"
 

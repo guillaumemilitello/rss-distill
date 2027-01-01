@@ -11,9 +11,9 @@ from rss_distill.config import (
     planned_next_run_at,
 )
 from rss_distill.container import build_app
-from rss_distill.domain import ArticleCompressionOutput, HttpResponse
+from rss_distill.domain import ArticleDistillationOutput, HttpResponse
 from rss_distill.pipeline import fetch_stage, refresh_feed
-from rss_distill.steps import CompressStep, ExtractStep, FetchStep, inspect_all_steps
+from rss_distill.steps import DistillStep, ExtractStep, FetchStep, inspect_all_steps
 from tests.fakes import (
     FakeExtractor,
     FakeFeedParser,
@@ -139,7 +139,7 @@ def test_refresh_feed_respects_per_feed_processing_mode_and_bootstrap() -> None:
     feed_cfg = FeedConfig(
         name="Comp",
         url=url,
-        processing_mode="compress",
+        processing_mode="distill",
         bootstrap_items=1,
         max_age_hours=24,
     )
@@ -147,7 +147,7 @@ def test_refresh_feed_respects_per_feed_processing_mode_and_bootstrap() -> None:
     http = FakeHttpClient(
         responses={url: HttpResponse(status_code=200, body=rss_body, headers={}, final_url=url)}
     )
-    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="Summary", body="- Point 1")])
+    llm = FakeLLMProvider([ArticleDistillationOutput(tldr="Summary", body="- Point 1")])
 
     updated_feed, ok, new_cnt, tokens = refresh_feed(
         feed_cfg,
@@ -171,7 +171,7 @@ def test_refresh_feed_respects_per_feed_processing_mode_and_bootstrap() -> None:
     assert len(ignored) == 1
     assert ignored[0].ignore_reason == "bootstrap"
     assert pending[0].extracted_text is not None
-    assert pending[0].compressed_text is not None
+    assert pending[0].distilled_text is not None
 
 
 def test_fetch_step_respects_schedule_and_per_feed_processing_mode() -> None:
@@ -184,12 +184,12 @@ def test_fetch_step_respects_schedule_and_per_feed_processing_mode() -> None:
         b"<item><title>One</title><link>https://example.com/1</link><guid>1</guid>"
         b"<description>Body one</description></item></channel></rss>"
     )
-    feed_cfg = FeedConfig(name="Step", url=url, processing_mode="compress")
+    feed_cfg = FeedConfig(name="Step", url=url, processing_mode="distill")
     config = AppConfig(reader=ReaderConfig(on_demand_processing=True), feeds=[feed_cfg])
     http = FakeHttpClient(
         responses={url: HttpResponse(status_code=200, body=rss_body, headers={}, final_url=url)}
     )
-    llm = FakeLLMProvider([ArticleCompressionOutput(tldr="TLDR", body="- P1")])
+    llm = FakeLLMProvider([ArticleDistillationOutput(tldr="TLDR", body="- P1")])
     container = build_app(
         config,
         overrides={
@@ -199,21 +199,21 @@ def test_fetch_step_respects_schedule_and_per_feed_processing_mode() -> None:
             "extractor": FakeExtractor(),
             "repository": repo,
             "scheduler": ManualScheduler(),
-            "compress_provider_resolver": lambda _p, _m: llm,
+            "distill_provider_resolver": lambda _p, _m: llm,
         },
     )
     res = FetchStep().run(container, trigger="schedule")
     assert res.exit_code == 0
     arts = repo.list_articles_in_range()
     assert len(arts) == 1
-    assert arts[0].compressed_text is not None
+    assert arts[0].distilled_text is not None
 
     stats = inspect_all_steps(container)
     assert len(stats) == 3
     ext_res = ExtractStep().run(container)
     assert ext_res.exit_code == 0
-    comp_res = CompressStep().run(container)
-    assert comp_res.exit_code == 0
+    dist_res = DistillStep().run(container)
+    assert dist_res.exit_code == 0
 
     # Non-forced refresh_feed skips when interval has not elapsed
     _uf, ok2, new2, _tok2 = refresh_feed(

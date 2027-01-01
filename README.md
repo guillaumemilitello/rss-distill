@@ -1,7 +1,7 @@
 # rss-distill
 
 > **Read less noise. Understand what matters.**
-> A single-user, self-hosted RSS reader. It fetches your feeds on a schedule, remembers everything it has already shown you, and uses Gemini to compress only *new* articles into short HTML **Issues**.
+> A single-user, self-hosted RSS reader. It fetches your feeds on a schedule, remembers everything it has already shown you, and uses Gemini to distill only *new* articles into short HTML **Issues**.
 
 ## Features
 - **Never the same article twice.** Every article is remembered in SQLite by canonical URL and GUID.
@@ -10,7 +10,7 @@
 - **Works without AI.** Passthrough mode builds cards from RSS summaries when no API key is set.
 - **Multi-model orchestration in config.** Define named model profiles (e.g. `fast: gemini-3.8-flash`, `strong: gemini-4-hydrogen`) and route tasks between them: `fast` triages & clusters titles/leads while `strong` writes the final summaries for winning clusters—with automatic fallback/escalation between models. Every pipeline block is a swappable port.
 - **Per-feed title blocking regex.** Filter noisy RSS entries by title regex per feed (`feeds[].blocked_regex`) during fetch, keeping `/articles` clean while preserving a Diagnostics audit trail.
-- **Articles-first reader UI.** Default `/articles` explorer with date/time filtering, collapsible feeds, lazy-loaded details, on-demand extract/compress, and dark mode at `http://127.0.0.1:8080`.
+- **Articles-first reader UI.** Default `/articles` explorer with date/time filtering, collapsible feeds, lazy-loaded details, on-demand extract/AI distill, and dark mode at `http://127.0.0.1:8080`.
 - **Automated DB retention.** Scheduled two-tier cleanup (`retention.cleanup_interval_hours`, default `24`h) prunes old extracted text/images (`30`d) and deletes unreferenced old article rows (`90`d).
 
 ## Quick start

@@ -1,1 +1,1 @@
-"""Single-user RSS to AI-compressed HTML newsletter app."""
+"""Single-user RSS to AI-distilled HTML newsletter app."""

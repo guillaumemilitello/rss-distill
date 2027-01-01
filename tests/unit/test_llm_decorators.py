@@ -29,7 +29,7 @@ class _Out(BaseModel):
 
 
 def _req() -> LLMRequest[_Out]:
-    return LLMRequest(task="compress", system="s", user="u", output_schema=_Out)
+    return LLMRequest(task="distill", system="s", user="u", output_schema=_Out)
 
 
 def test_retrying_provider_retries_rate_limit() -> None:
@@ -56,14 +56,14 @@ def test_budget_guard_and_router() -> None:
     tracker = DailyTokenTracker()
     inner = FakeLLMProvider([_Out(ok=True), _Out(ok=True)])
     guarded = BudgetGuardProvider(inner, tracker=tracker, max_input_tokens_per_day=10)
-    router = ConfigModelRouter({"compress": guarded})
+    router = ConfigModelRouter({"distill": guarded})
 
-    router.for_task("compress").generate(_req())
+    router.for_task("distill").generate(_req())
     assert tracker.input_tokens == 10
     assert tracker.get_input_tokens() == 10
 
     with pytest.raises(LLMBudgetExceeded):
-        router.for_task("compress").generate(_req())
+        router.for_task("distill").generate(_req())
 
 
 def test_repository_token_tracker_persists_and_resets_by_utc_day() -> None:

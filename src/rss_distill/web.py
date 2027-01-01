@@ -66,7 +66,7 @@ from rss_distill.domain import (
 )
 from rss_distill.logging_config import format_logs_text, set_log_level
 from rss_distill.pipeline import (
-    extract_and_compress_article,
+    extract_and_distill_article,
     extract_single_article,
     is_feed_refreshing,
     is_run_in_progress,
@@ -166,11 +166,11 @@ def _build_article_excerpt(
     if not enabled:
         return None
     candidate = ""
-    if art.compressed_text:
-        comp = art.compressed_text.strip()
-        if comp.startswith("{"):
+    if art.distilled_text:
+        dist = art.distilled_text.strip()
+        if dist.startswith("{"):
             try:
-                parsed = json.loads(comp)
+                parsed = json.loads(dist)
             except ValueError:
                 parsed = None
             if isinstance(parsed, dict):
@@ -179,7 +179,7 @@ def _build_article_excerpt(
                 elif isinstance(parsed.get("body"), str) and parsed["body"].strip():
                     candidate = parsed["body"]
         if not candidate:
-            candidate = comp
+            candidate = dist
     if not candidate:
         candidate = art.rss_text or art.summary or art.extracted_text or ""
     if not candidate:
@@ -303,7 +303,7 @@ def _parse_optional_processing_mode(raw: str | None) -> FeedProcessingMode | Non
     text = (raw or "").strip()
     if not text:
         return None
-    if text not in {"on_demand", "extract", "compress"}:
+    if text not in {"on_demand", "extract", "distill"}:
         raise ValueError(f"Invalid processing mode '{text}'")
     return cast(FeedProcessingMode, text)
 
@@ -336,9 +336,9 @@ def _run_pipeline_sync(
             feed_parser=container.feed_parser,
             extractor=container.extractor,
             deduplicator=container.deduplicator,
-            compressor=container.compressor,
+            distiller=container.distiller,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             image_processor=container.image_processor,
             trigger=trigger,
             force=force,
@@ -509,7 +509,7 @@ def create_app(
                 feed_parser=cur.feed_parser,
                 extractor=cur.extractor,
                 repo=cur.repository,
-                provider_resolver=cur.compress_provider_resolver,
+                provider_resolver=cur.distill_provider_resolver,
                 image_processor=cur.image_processor,
                 force=force,
             )
@@ -625,7 +625,7 @@ def create_app(
         mode = (
             effective_processing_mode(feed_cfg, cur.config)
             if feed_cfg is not None
-            else ("on_demand" if cur.config.reader.on_demand_processing else "compress")
+            else ("on_demand" if cur.config.reader.on_demand_processing else "distill")
         )
         next_at = planned_next_run_at(feed.last_checked_at, interval, now)
         fc = counts_map.get(feed.id)
@@ -719,7 +719,7 @@ def create_app(
             mode = (
                 effective_processing_mode(feed_cfg, cur.config)
                 if feed_cfg is not None
-                else ("on_demand" if cur.config.reader.on_demand_processing else "compress")
+                else ("on_demand" if cur.config.reader.on_demand_processing else "distill")
             )
             summaries.append(
                 FeedArticleSummary(
@@ -729,8 +729,8 @@ def create_app(
                     unread_count=fc.unread,
                     extracted_count=fc.extracted,
                     unextracted_count=fc.unextracted,
-                    compressed_count=fc.compressed,
-                    uncompressed_count=fc.uncompressed,
+                    distilled_count=fc.distilled,
+                    undistilled_count=fc.undistilled,
                     refresh_interval_minutes=interval,
                     next_run_at=planned_next_run_at(f.last_checked_at, interval, now),
                     refreshing=is_feed_refreshing(f.id),
@@ -1020,7 +1020,7 @@ def create_app(
                 "has_image": a.has_image,
                 "image_count": image_counts.get(a.id, 0),
                 "has_extracted": a.extracted_text is not None,
-                "has_compressed": a.compressed_text is not None,
+                "has_distilled": a.distilled_text is not None,
             }
             for a in page_rows
         ]
@@ -1029,13 +1029,13 @@ def create_app(
     def _serialize_article_payload(art: Article, config: AppConfig) -> dict[str, Any]:
         payload = art.model_dump(mode="json")
         cost_usd: float | None = None
-        if art.compression_model and art.compression_model in config.llm.pricing_per_million:
-            pricing = config.llm.pricing_per_million[art.compression_model]
+        if art.distill_model and art.distill_model in config.llm.pricing_per_million:
+            pricing = config.llm.pricing_per_million[art.distill_model]
             cost_usd = (
-                art.compression_input_tokens * pricing.input
-                + art.compression_output_tokens * pricing.output
+                art.distill_input_tokens * pricing.input
+                + art.distill_output_tokens * pricing.output
             ) / 1_000_000
-        payload["compression_cost_usd"] = cost_usd
+        payload["distill_cost_usd"] = cost_usd
         images_meta = state["container"].repository.list_article_images_meta(art.id)
         payload["images"] = [
             {
@@ -1167,8 +1167,8 @@ def create_app(
             art = cur.repository.get_article(art.id, user_id=uid) or art
         return JSONResponse(content=_serialize_article_payload(art, cur.config))
 
-    @app.post("/api/articles/{article_id}/compress", response_model=None)
-    async def api_compress_article(
+    @app.post("/api/articles/{article_id}/distill", response_model=None)
+    async def api_distill_article(
         article_id: int,
         request: Request,
         force: bool = False,
@@ -1186,14 +1186,14 @@ def create_app(
                 if isinstance(parsed, dict):
                     should_force = bool(parsed.get("force", False))
         art = await asyncio.to_thread(
-            extract_and_compress_article,
+            extract_and_distill_article,
             article_id,
             config=cur.config,
             clock=cur.clock,
             http=cur.http,
             extractor=cur.extractor,
             repo=cur.repository,
-            provider_resolver=cur.compress_provider_resolver,
+            provider_resolver=cur.distill_provider_resolver,
             image_processor=cur.image_processor,
             force=should_force,
         )
@@ -1227,7 +1227,7 @@ def create_app(
                 http=cur.http,
                 extractor=cur.extractor,
                 repo=cur.repository,
-                provider_resolver=cur.compress_provider_resolver,
+                provider_resolver=cur.distill_provider_resolver,
                 image_processor=cur.image_processor,
                 user_id=uid,
             )
@@ -1455,9 +1455,9 @@ def create_app(
                     for line in form.get("blocked_regex", "").splitlines()
                     if line.strip()
                 ],
-                compress_provider=form.get("compress_provider", "").strip() or None,
-                compress_model=form.get("compress_model", "").strip() or None,
-                compress_prompt=form.get("compress_prompt", "").strip() or None,
+                distill_provider=form.get("distill_provider", "").strip() or None,
+                distill_model=form.get("distill_model", "").strip() or None,
+                distill_prompt=form.get("distill_prompt", "").strip() or None,
             )
             updated = AppConfig.model_validate(
                 {
@@ -1510,9 +1510,9 @@ def create_app(
                             for line in form.get("blocked_regex", "").splitlines()
                             if line.strip()
                         ],
-                        compress_provider=form.get("compress_provider", "").strip() or None,
-                        compress_model=form.get("compress_model", "").strip() or None,
-                        compress_prompt=form.get("compress_prompt", "").strip() or None,
+                        distill_provider=form.get("distill_provider", "").strip() or None,
+                        distill_model=form.get("distill_model", "").strip() or None,
+                        distill_prompt=form.get("distill_prompt", "").strip() or None,
                     )
                     new_feeds.append(updated_feed.model_dump())
                 else:
@@ -1611,7 +1611,11 @@ def create_app(
             return RedirectResponse(
                 url="/settings?section=backups&err=Backup+not+found", status_code=303
             )
-        restored = load_config(backup_file)
+        try:
+            restored = load_config(backup_file)
+        except (ValidationError, ValueError) as exc:
+            err = quote(f"Could not restore backup: {exc}")
+            return RedirectResponse(url=f"/settings?section=backups&err={err}", status_code=303)
         _save_and_reload(restored)
         return RedirectResponse(
             url="/settings?section=backups&msg=Backup+restored", status_code=303

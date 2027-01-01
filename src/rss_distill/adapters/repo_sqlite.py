@@ -74,8 +74,8 @@ def _row_to_feed(row: sqlite3.Row) -> Feed:
         unread_count=int(row["unread_count"] or 0),
         extracted_count=int(row["extracted_count"] or 0),
         unextracted_count=int(row["unextracted_count"] or 0),
-        compressed_count=int(row["compressed_count"] or 0),
-        uncompressed_count=int(row["uncompressed_count"] or 0),
+        distilled_count=int(row["distilled_count"] or 0),
+        undistilled_count=int(row["undistilled_count"] or 0),
     )
 
 
@@ -95,12 +95,12 @@ def _row_to_article(row: sqlite3.Row) -> Article:
         has_image=bool(row["has_image"]),
         extracted_text=row["extracted_text"],
         extraction_method=row["extraction_method"],
-        compressed_text=row["compressed_text"],
-        compressed_at=_parse_dt(row["compressed_at"]),
-        compression_provider=row["compression_provider"],
-        compression_model=row["compression_model"],
-        compression_input_tokens=int(row["compression_input_tokens"] or 0),
-        compression_output_tokens=int(row["compression_output_tokens"] or 0),
+        distilled_text=row["distilled_text"],
+        distilled_at=_parse_dt(row["distilled_at"]),
+        distill_provider=row["distill_provider"],
+        distill_model=row["distill_model"],
+        distill_input_tokens=int(row["distill_input_tokens"] or 0),
+        distill_output_tokens=int(row["distill_output_tokens"] or 0),
         published_at=_parse_dt(row["published_at"]),
         discovered_at=datetime.fromisoformat(str(row["discovered_at"])),
         read_at=_parse_dt(row["read_at"]),
@@ -545,9 +545,9 @@ class SqliteRepository:
                 row = self._conn.execute(
                     "SELECT a.id, a.feed_id, a.guid, a.canonical_url, a.url_hash, a.uuid, "
                     "a.title, a.summary, a.rss_content, a.rss_text, a.image_url, a.has_image, "
-                    "a.extracted_text, a.extraction_method, a.compressed_text, a.compressed_at, "
-                    "a.compression_provider, a.compression_model, a.compression_input_tokens, "
-                    "a.compression_output_tokens, a.published_at, a.discovered_at, "
+                    "a.extracted_text, a.extraction_method, a.distilled_text, a.distilled_at, "
+                    "a.distill_provider, a.distill_model, a.distill_input_tokens, "
+                    "a.distill_output_tokens, a.published_at, a.discovered_at, "
                     "uas.read_at AS read_at, uas.saved_at AS saved_at, "
                     "a.status, a.ignore_reason, a.attempts, a.issue_id, a.story_id "
                     "FROM articles a "
@@ -580,7 +580,7 @@ class SqliteRepository:
         feed_id: int | None = None,
         feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
-        only_uncompressed: bool = False,
+        only_undistilled: bool = False,
         only_unread: bool = False,
         only_saved: bool = False,
         read_since: datetime | None = None,
@@ -616,8 +616,8 @@ class SqliteRepository:
                 params.extend(feed_ids)
             if only_unextracted:
                 clauses.append(f"{prefix}extracted_text IS NULL")
-            if only_uncompressed:
-                clauses.append(f"{prefix}compressed_text IS NULL")
+            if only_undistilled:
+                clauses.append(f"{prefix}distilled_text IS NULL")
             if only_saved:
                 clauses.append(f"{saved_col} IS NOT NULL")
             if only_unread:
@@ -644,9 +644,9 @@ class SqliteRepository:
                 sql = (
                     "SELECT a.id, a.feed_id, a.guid, a.canonical_url, a.url_hash, a.uuid, "  # noqa: S608
                     "a.title, a.summary, a.rss_content, a.rss_text, a.image_url, a.has_image, "
-                    "a.extracted_text, a.extraction_method, a.compressed_text, a.compressed_at, "
-                    "a.compression_provider, a.compression_model, a.compression_input_tokens, "
-                    "a.compression_output_tokens, a.published_at, a.discovered_at, "
+                    "a.extracted_text, a.extraction_method, a.distilled_text, a.distilled_at, "
+                    "a.distill_provider, a.distill_model, a.distill_input_tokens, "
+                    "a.distill_output_tokens, a.published_at, a.discovered_at, "
                     "uas.read_at AS read_at, uas.saved_at AS saved_at, "
                     "a.status, a.ignore_reason, a.attempts, a.issue_id, a.story_id "
                     "FROM articles a "
@@ -696,13 +696,13 @@ class SqliteRepository:
                      FROM articles a
                      WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
-                compressed_count = COALESCE(
-                    (SELECT SUM(CASE WHEN a.compressed_text IS NOT NULL THEN 1 ELSE 0 END)
+                distilled_count = COALESCE(
+                    (SELECT SUM(CASE WHEN a.distilled_text IS NOT NULL THEN 1 ELSE 0 END)
                      FROM articles a
                      WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 ),
-                uncompressed_count = COALESCE(
-                    (SELECT SUM(CASE WHEN a.compressed_text IS NULL THEN 1 ELSE 0 END)
+                undistilled_count = COALESCE(
+                    (SELECT SUM(CASE WHEN a.distilled_text IS NULL THEN 1 ELSE 0 END)
                      FROM articles a
                      WHERE a.feed_id = feeds.id AND COALESCE(a.ignore_reason, '') != 'blocked'), 0
                 )
@@ -759,10 +759,10 @@ class SqliteRepository:
                 f"AS extracted_cnt, "
                 f"SUM(CASE WHEN {prefix}extracted_text IS NULL THEN 1 ELSE 0 END) "
                 f"AS unextracted_cnt, "
-                f"SUM(CASE WHEN {prefix}compressed_text IS NOT NULL THEN 1 ELSE 0 END) "
-                f"AS compressed_cnt, "
-                f"SUM(CASE WHEN {prefix}compressed_text IS NULL THEN 1 ELSE 0 END) "
-                f"AS uncompressed_cnt "
+                f"SUM(CASE WHEN {prefix}distilled_text IS NOT NULL THEN 1 ELSE 0 END) "
+                f"AS distilled_cnt, "
+                f"SUM(CASE WHEN {prefix}distilled_text IS NULL THEN 1 ELSE 0 END) "
+                f"AS undistilled_cnt "
                 f"FROM{join_sql}{where} GROUP BY {prefix}feed_id",
                 params,
             ).fetchall()
@@ -773,8 +773,8 @@ class SqliteRepository:
                     unread=int(r["unread_cnt"] or 0),
                     extracted=int(r["extracted_cnt"] or 0),
                     unextracted=int(r["unextracted_cnt"] or 0),
-                    compressed=int(r["compressed_cnt"] or 0),
-                    uncompressed=int(r["uncompressed_cnt"] or 0),
+                    distilled=int(r["distilled_cnt"] or 0),
+                    undistilled=int(r["undistilled_cnt"] or 0),
                 )
                 for r in rows
             }
@@ -1246,30 +1246,30 @@ class SqliteRepository:
         except sqlite3.Error as exc:
             raise RepositoryError(f"list_cached_icon_keys failed: {exc}") from exc
 
-    def update_article_compression(
+    def update_article_distillation(
         self,
         article_id: int,
         *,
-        compressed_text: str,
-        compressed_at: datetime,
+        distilled_text: str,
+        distilled_at: datetime,
         provider: str,
         model: str,
         input_tokens: int = 0,
         output_tokens: int = 0,
     ) -> None:
-        """Persist per-article compressed text, metadata, and token usage."""
+        """Persist per-article distilled text, metadata, and token usage."""
         try:
             self._conn.execute(
                 """
                 UPDATE articles
-                SET compressed_text = ?, compressed_at = ?,
-                    compression_provider = ?, compression_model = ?,
-                    compression_input_tokens = ?, compression_output_tokens = ?
+                SET distilled_text = ?, distilled_at = ?,
+                    distill_provider = ?, distill_model = ?,
+                    distill_input_tokens = ?, distill_output_tokens = ?
                 WHERE id = ?
                 """,
                 (
-                    compressed_text,
-                    compressed_at.isoformat(),
+                    distilled_text,
+                    distilled_at.isoformat(),
                     provider,
                     model,
                     input_tokens,
@@ -1283,7 +1283,7 @@ class SqliteRepository:
             if row is not None:
                 self._refresh_feed_stats({int(row["feed_id"])})
         except sqlite3.Error as exc:
-            raise RepositoryError(f"update_article_compression failed: {exc}") from exc
+            raise RepositoryError(f"update_article_distillation failed: {exc}") from exc
 
     def mark_articles_ignored(self, article_ids: list[int], reason: str) -> None:
         """Mark articles as ignored with a reason."""

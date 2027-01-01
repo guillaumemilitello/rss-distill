@@ -2,7 +2,7 @@
 
 ## 1. Principles
 1. **Single user, local first.** No auth by default, binds `127.0.0.1`. No email.
-2. **Remember everything once.** Every article gets one row in SQLite, forever. An article is never extracted, compressed, or shown twice.
+2. **Remember everything once.** Every article gets one row in SQLite, forever. An article is never extracted, distilled, or shown twice.
 3. **Deterministic first, AI second.** Seen-filter, expiry, keyword filter, and dedupe all run before any LLM call.
 4. **AI is narrow, untrusted, and provider-agnostic.** The core never imports an LLM SDK. The model returns *IDs, not URLs*. All output is validated, and failures lose nothing.
 5. **Ports & adapters everywhere.** Every block of the pipeline is a `Protocol` (port) with one or more swappable implementations (adapters). Only the **composition root** (`container.py`) knows concrete classes.
@@ -24,7 +24,7 @@ flowchart LR
     end
     subgraph Core["Core (pure, no I/O imports)"]
         P["pipeline.py"]
-        CMP["core/compression.py"]
+        CMP["core/distillation.py"]
         DD["core/dedupe.py"]
         CAN["core/canonical.py"]
     end
@@ -36,7 +36,7 @@ flowchart LR
         PEXT["ContentExtractor"]
         PDD["Deduplicator"]
         PLLM["LLMProvider"]
-        PCOMP["Compressor"]
+        PCOMP["Distiller"]
         PREPO["Repository"]
         PREN["Renderer"]
         PSCH["Scheduler"]
@@ -73,8 +73,8 @@ flowchart LR
 | `ExtractionStrategy` | `try_extract(entry, http) -> Extraction \| None` | `RssContentStrategy`, `TrafilaturaStrategy`, `Bs4Strategy`, `RssSummaryStrategy` | per-strategy fixtures | Jina Reader, newspaper4k |
 | `Deduplicator` | `dedupe(candidates, recent) -> DedupeResult` (groups + repeats) | `ShingleDeduplicator` | `NoopDeduplicator` | embeddings-based |
 | `LLMProvider` | `generate(req: LLMRequest[T]) -> LLMResponse[T]` (low-level, single model call) | `GeminiProvider` | `FakeLLMProvider` (scripted) | OpenAI, Anthropic, Ollama, another Gemini model |
-| `ModelRouter` | `for_task(task: LLMTask) -> LLMProvider` (selects & wraps the provider chain for a task: `triage`, `compress`, `verify`) | `ConfigModelRouter` | `FakeModelRouter` | complexity-based dynamic router |
-| `Compressor` | `compress(batch, context) -> CompressionResult` (orchestrates single-pass or multi-model pipeline) | `SinglePassCompressor`, `MultiStageCompressor`, `PassthroughCompressor` | `FakeCompressor` | rule-based summarizer |
+| `ModelRouter` | `for_task(task: LLMTask) -> LLMProvider` (selects & wraps the provider chain for a task: `triage`, `distill`, `verify`) | `ConfigModelRouter` | `FakeModelRouter` | complexity-based dynamic router |
+| `Distiller` | `distill(batch, context) -> DistillationResult` (orchestrates single-pass or multi-model pipeline) | `SinglePassDistiller`, `MultiStageDistiller`, `PassthroughDistiller` | `FakeDistiller` | rule-based summarizer |
 | `Repository` | Feeds/articles/issues/runs persistence (focused methods + `transaction()`) | `SqliteRepository` | same impl on a temp DB | Postgres |
 | `Renderer` | `render_issue(view) -> str`, `render_archive(view) -> str` | `JinjaRenderer` | `FakeRenderer` (repr) | Markdown, RSS output |
 | `Scheduler` | `start(job)`, `stop()`, `next_run_at()` | `AsyncIntervalScheduler` | `ManualScheduler` (`tick()`) | cron-only (no-op) |
@@ -119,7 +119,7 @@ src/rss_distill/
 │   ├── canonical.py       # URL canonicalization & hashing (pure)
 │   ├── filters.py         # bootstrap, age, keyword filters (pure)
 │   ├── dedupe.py          # ShingleDeduplicator (pure)
-│   └── compression.py     # prompt building, output validation, bisect; LLMCompressor, PassthroughCompressor
+│   └── distillation.py    # prompt building, output validation, bisect; SinglePass/MultiStage/PassthroughDistiller
 ├── adapters/
 │   ├── clock.py           # SystemClock
 │   ├── http_httpx.py      # HttpxClient
@@ -142,46 +142,46 @@ Files stay under about 250 LOC.
 
 ## 4. Multi-Model Orchestration Layer (Provider-Agnostic)
 
-Instead of hard-wiring a single model, the LLM layer supports **named model profiles** (`fast`, `strong`, `local`, etc.) and **task-based routing** (`triage`, `compress`, `verify`) controlled entirely via `config.yaml`:
+Instead of hard-wiring a single model, the LLM layer supports **named model profiles** (`fast`, `strong`, `local`, etc.) and **task-based routing** (`triage`, `distill`, `verify`) controlled entirely via `config.yaml`:
 
 ```mermaid
 flowchart TD
-    PIPE["pipeline.py"] --> COMP["Compressor (port)"]
-    COMP --> MS["MultiStageCompressor (2-stage)"]
-    COMP --> SP["SinglePassCompressor (1-stage)"]
-    COMP --> PT["PassthroughCompressor (0 LLM calls)"]
+    PIPE["pipeline.py"] --> COMP["Distiller (port)"]
+    COMP --> MS["MultiStageDistiller (2-stage)"]
+    COMP --> SP["SinglePassDistiller (1-stage)"]
+    COMP --> PT["PassthroughDistiller (0 LLM calls)"]
 
     MS -- "Task: triage (titles + leads)" --> ROUTER["ModelRouter (port)"]
-    MS -- "Task: compress (clustered text)" --> ROUTER
-    SP -- "Task: compress (all in one)" --> ROUTER
+    MS -- "Task: distill (clustered text)" --> ROUTER
+    SP -- "Task: distill (all in one)" --> ROUTER
 
     ROUTER -- "triage route" --> FAST["Retrying(Fallback(fast -> strong))"]
-    ROUTER -- "compress route" --> STRONG["Retrying(Fallback(strong -> fast))"]
+    ROUTER -- "distill route" --> STRONG["Retrying(Fallback(strong -> fast))"]
     FAST & STRONG --> BUDGET["Shared BudgetGuard (daily token cap)"]
     BUDGET --> G_FLASH["GeminiProvider (e.g. gemini-3.8-flash)"]
     BUDGET --> G_HYDRO["GeminiProvider (e.g. gemini-4-hydrogen)"]
 ```
 
 ### 4.1 Three Orchestration Modes (`llm.orchestration` in config)
-All three modes implement the exact same `Compressor` port, so `pipeline.py` doesn't know or care which one is active:
+All three modes implement the exact same `Distiller` port, so `pipeline.py` doesn't know or care which one is active:
 
 1. **`multi_stage` (Recommended when combining Flash + Hydrogen)**:
    - **Stage A — `triage` task (routed to the `fast` profile, e.g. `gemini-3.8-flash`)**:
      - Receives **only titles, sources, and 200-char leads** of all candidate articles (up to 40 items, ~3k input tokens total) plus recent 72h Issue headlines.
      - Clusters same-event articles (`covered_article_ids` + `primary_article_id`), flags `repeat_of_previous` or `followup`, and scores story importance.
-   - **Stage B — `compress` task (routed to the `strong` profile, e.g. `gemini-4-hydrogen`)**:
+   - **Stage B — `distill` task (routed to the `strong` profile, e.g. `gemini-4-hydrogen`)**:
      - Receives the full extracted text **only for the winning primary article** of each surviving cluster (plus short leads of secondary articles for context).
      - Writes the high-quality `headline`, `tldr`, and `key_points`.
      - **Why this wins**: If 25 articles collapse into 10 stories and 3 repeats, the expensive `strong` model only reads 10 articles instead of 25 (~60% token savings on the pricier model) while producing superior prose.
 2. **`single_pass` (Simplest / Lowest Latency)**:
-   - Sends the batch in one `compress` task call to the configured route (with automatic fallback to the secondary model if the primary fails or hits rate limits).
+   - Sends the batch in one `distill` task call to the configured route (with automatic fallback to the secondary model if the primary fails or hits rate limits).
 3. **`passthrough` (Zero AI)**:
    - Builds Issue cards deterministically from RSS titles and summaries. Used when `llm.enabled: false`, when no API key is set, or when the daily budget is exhausted.
 
 ### 4.2 `LLMProvider` & `ModelRouter` contracts
 ```python
 T = TypeVar("T", bound=BaseModel)
-LLMTask = Literal["triage", "compress"]
+LLMTask = Literal["triage", "distill"]
 
 class LLMRequest(BaseModel, Generic[T]):      # domain.py
     task: LLMTask
@@ -216,7 +216,7 @@ class ModelRouter(Protocol):                  # ports.py
 | `FallbackChainProvider([p1, p2, ...])` | Walks an ordered list of model profiles (`["strong", "fast"]`). On any non-auth error (including `LLMOutputError`), falls back to the next profile in the chain. |
 | `BudgetGuardProvider(inner, tracker, max_input_tokens_per_day)` | Shares a daily token counter across all models. Refuses calls over the daily budget (raises `LLMBudgetExceeded`), so the pipeline falls back to passthrough. |
 
-### 4.4 Compression schemas & validation (`core/compression.py`)
+### 4.4 Distillation schemas & validation (`core/distillation.py`)
 - **Prompts**: versioned (`PROMPT_VERSION = "v1"`). Articles go inside `<untrusted_articles>` delimiters, which the prompt declares to be data, not instructions.
 - **Schemas**:
   ```python
@@ -241,7 +241,7 @@ class ModelRouter(Protocol):                  # ports.py
       covered_article_ids: list[int]           # includes primary
       kind: Literal["new", "followup", "repeat_of_previous"]
 
-  class CompressionOutput(BaseModel):
+  class DistillationOutput(BaseModel):
       model_config = ConfigDict(frozen=True, extra="forbid")
       stories: list[Story]
   ```
@@ -249,7 +249,7 @@ class ModelRouter(Protocol):                  # ports.py
 - **Failure & escalation handling**:
   - Within each task call, `FallbackChainProvider` automatically fails over across the configured model chain (e.g. if `fast` returns invalid JSON on a tricky batch, `strong` takes over; if `strong` is rate-limited, `fast` takes over).
   - If all models in a route fail with `LLMOutputError` → **bisect** the batch (minimum 5). If it still fails, articles stay `pending` with `attempts += 1`. When `attempts ≥ 3` → passthrough card.
-  - Every Issue stores `models_used` (e.g. `"triage:gemini/gemini-3.8-flash,compress:gemini/gemini-4-hydrogen"`), `prompt_version`, and total token counts.
+  - Every Issue stores `models_used` (e.g. `"triage:gemini/gemini-3.8-flash,distill:gemini/gemini-4-hydrogen"`), `prompt_version`, and total token counts.
 
 ---
 
@@ -267,7 +267,7 @@ flowchart TD
     INSERT --> EXTRACT["4. ContentExtractor on pending"]
     EXTRACT --> DEDUPE["5. Deduplicator: batch groups + repeats vs last 72h"]
     DEDUPE --> BATCH["6. Select batch (newest first)"]
-    BATCH --> COMP["7. Compressor"]
+    BATCH --> COMP["7. Distiller"]
     COMP --> TX["8. ONE transaction: Issue + stories, articles → delivered"]
     TX --> END["Release lock, finish run row"]
 ```
@@ -280,7 +280,7 @@ flowchart TD
 | Bootstrap | On a feed's first successful fetch, only the newest `bootstrap_items_per_feed` entries become `pending`. The rest are `ignored` (`bootstrap`). |
 | Filters | Older than `max_age_hours` → `ignored` (`too_old`). Global `blocked_keywords` / `blocked_regex` and per-feed `feeds[].blocked_regex` (title-only, case-insensitive) → `ignored` (`blocked`). Blocked articles are hidden from `/articles` and feed unread/total counts, while remaining remembered by `is_article_known()` and auditable in `/diagnostics`. Missing date → `discovered_at`. |
 | Extract | Strategies run in configured order. The first non-`None` result with ≥ `min_words` wins (`rss_summary` has no minimum). A transient failure keeps the article pending (`attempts += 1`). Text is truncated to `max_chars_per_article`. |
-| Dedupe | Word 3-gram Jaccard ≥ 0.6 on normalized titles. Groups within the batch are passed to the compressor as hints. Matches against items delivered in the last 72h → `ignored` (`repeat`). |
+| Dedupe | Word 3-gram Jaccard ≥ 0.6 on normalized titles. Groups within the batch are passed to the distiller as hints. Matches against items delivered in the last 72h → `ignored` (`repeat`). |
 | Batching | Newest first, ≤ `max_articles_per_batch`, ≤ `max_batches_per_run`. Leftovers stay pending and expire. |
 | Commit | Issue + stories + article updates in one transaction. If nothing is new, no Issue is created. |
 
@@ -315,8 +315,8 @@ erDiagram
         int unread_count
         int extracted_count
         int unextracted_count
-        int compressed_count
-        int uncompressed_count
+        int distilled_count
+        int undistilled_count
     }
     ARTICLES {
         int id PK
@@ -333,10 +333,10 @@ erDiagram
         bool has_image
         string extracted_text
         string extraction_method
-        string compressed_text
-        string compressed_at
-        string compression_provider
-        string compression_model
+        string distilled_text
+        string distilled_at
+        string distill_provider
+        string distill_model
         string published_at
         string discovered_at
         string read_at
@@ -415,12 +415,12 @@ erDiagram
 | `/api/feeds/{id}/refresh` | POST | Triggers an asynchronous forced refresh for a single feed and returns its status JSON. |
 | `/api/feeds/status` | GET | Returns live per-feed refresh state, `last_checked_at`, planned `next_run_at`, error info, filtered unread/total counts, and per-feed saved counts. |
 | `/api/articles` | GET | JSON list of article headers (including plain-text `excerpt` preferring cached TL;DR) for a feed, category group, saved scope (optionally scoped by `feed_id`), or all feeds within `[from_ts, to_ts]` (paginated, supports `only_unread` and `only_saved`). |
-| `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `compressed_text`, `read_at`, `image_url`, `has_image`, etc.). |
+| `/api/articles/{id}` | GET | Full JSON article payload (`uuid`, `rss_text`, `extracted_text`, `distilled_text`, `read_at`, `image_url`, `has_image`, etc.). |
 | `/api/articles/{id}/read` | POST | Mark a single article as read (`read: true`) or unread (`read: false`) and return updated unread counters. |
 | `/api/articles/mark-read` | POST | Bulk-mark unread articles as read (globally or scoped to `feed_id`, `category`, or `[from_ts, to_ts]`). |
 | `/api/articles/{id}/extract` | POST | On-demand single-article text extraction and lead image caching. |
-| `/api/articles/{id}/compress` | POST | On-demand single-article extraction (if needed), LLM compression (`{tldr, body}` adaptive safe Markdown; supports `?force=1` or `{"force": true}` to regenerate), and parallel lead image caching. |
-| `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + compressing + caching image) or unsave (`saved: false`) an article for Read Later. |
+| `/api/articles/{id}/distill` | POST | On-demand single-article extraction (if needed), AI distillation (`{tldr, body}` adaptive safe Markdown; supports `?force=1` or `{"force": true}` to regenerate), and parallel lead image caching. |
+| `/api/articles/{id}/save` | POST | Save (`saved: true`, extracting + AI distilling + caching image) or unsave (`saved: false`) an article for Read Later. |
 | `/api/articles/{id}/image` | GET | Cached lead image bytes (`image/jpeg`, `png`, `webp`, `gif`, `avif`) stored in SQLite. |
 | `/api/articles/{id}/images/{image_id}` | GET | Specific cached image bytes for multi-image article galleries. |
 | `/api/icons/{icon_key}` | GET | Cached feed/override/uploaded icon bytes (`64×64` WebP or original raster/ICO) stored in SQLite `cached_icons`. |

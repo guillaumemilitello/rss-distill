@@ -93,7 +93,7 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th>Feed</th><th>Total</th><th>Read / Unread</th><th>Extracted / Unextracted</th><th>Compressed / Uncompressed</th><th>Last Checked</th><th>Errors</th>
+          <th>Feed</th><th>Total</th><th>Read / Unread</th><th>Extracted / Unextracted</th><th>AI Distilled / Pending</th><th>Last Checked</th><th>Errors</th>
         </tr>
       </thead>
       <tbody>
@@ -103,7 +103,7 @@
             <td data-label="Total" class="tabular">{{ f.article_count }}</td>
             <td data-label="Read / Unread" class="tabular">{{ f.read_count }} / {{ f.unread_count }}</td>
             <td data-label="Extracted / Unextracted" class="tabular">{{ f.extracted_count }} / {{ f.unextracted_count }}</td>
-            <td data-label="Compressed / Uncompressed" class="tabular">{{ f.compressed_count }} / {{ f.uncompressed_count }}</td>
+            <td data-label="AI Distilled / Pending" class="tabular">{{ f.distilled_count }} / {{ f.undistilled_count }}</td>
             <td data-label="Last Checked" class="meta tabular">{{ f.last_checked_at.strftime("%Y-%m-%d %H:%M UTC") if f.last_checked_at else "never" }}</td>
             <td data-label="Status" class="meta">{% if f.consecutive_failures > 0 %}<span class="badge badge-error">{{ f.consecutive_failures }}x</span> {{ f.last_error or "error" }}{% else %}<span class="badge badge-done">ok</span>{% endif %}</td>
           </tr>

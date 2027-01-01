@@ -9,15 +9,15 @@ from rss_distill.adapters.feed_feedparser import FeedparserParser
 from rss_distill.adapters.llm_decorators import ConfigModelRouter
 from rss_distill.adapters.llm_gemini import GeminiProvider
 from rss_distill.config import AppConfig
-from rss_distill.core.compression import (
+from rss_distill.core.distillation import (
     PROMPT_VERSION,
-    PassthroughCompressor,
-    SinglePassCompressor,
+    PassthroughDistiller,
+    SinglePassDistiller,
 )
-from rss_distill.domain import Article, CompressionContext, Feed, Issue, IssueView, LLMTask
+from rss_distill.domain import Article, DistillationContext, Feed, Issue, IssueView, LLMTask
 from rss_distill.ports import (
     Clock,
-    Compressor,
+    Distiller,
     FeedParseError,
     FeedParser,
     HttpClient,
@@ -200,10 +200,10 @@ def render_preview_from_fixtures(
 ) -> Path:
     """Render an Issue HTML preview from local JSON or RSS/Atom fixture files."""
     articles = _load_fixture_articles(fixtures_dir, clock)
-    compressor: Compressor = PassthroughCompressor()
+    distiller: Distiller = PassthroughDistiller()
     if provider == "gemini":
-        comp_route = config.llm.routing.compress
-        profile = config.llm.models.get(comp_route[0]) if comp_route else None
+        distill_route = config.llm.routing.distill
+        profile = config.llm.models.get(distill_route[0]) if distill_route else None
         if profile is not None and profile.provider == "gemini":
             llm_provider: LLMProvider = GeminiProvider(
                 model=profile.model,
@@ -212,27 +212,27 @@ def render_preview_from_fixtures(
                 thinking_level=profile.thinking_level,
                 thinking_budget=profile.thinking_budget,
             )
-            routes: dict[LLMTask, LLMProvider] = {"compress": llm_provider}
-            compressor = SinglePassCompressor(ConfigModelRouter(routes))
+            routes: dict[LLMTask, LLMProvider] = {"distill": llm_provider}
+            distiller = SinglePassDistiller(ConfigModelRouter(routes))
 
-    comp_res = compressor.compress(
+    distill_res = distiller.distill(
         articles,
-        CompressionContext(output_language=config.reader.output_language, category="Preview"),
+        DistillationContext(output_language=config.reader.output_language, category="Preview"),
     )
     issue = Issue(
         id=1,
         run_id=1,
         created_at=clock.now(),
-        story_count=len(comp_res.stories),
+        story_count=len(distill_res.stories),
         provider=provider,
-        model=comp_res.models_used,
+        model=distill_res.models_used,
         prompt_version=PROMPT_VERSION,
-        input_tokens=comp_res.input_tokens,
-        output_tokens=comp_res.output_tokens,
+        input_tokens=distill_res.input_tokens,
+        output_tokens=distill_res.output_tokens,
     )
     view = IssueView(
         issue=issue,
-        stories=comp_res.stories,
+        stories=distill_res.stories,
         articles_by_id={a.id: a for a in articles},
         feeds_by_id={
             1: Feed(

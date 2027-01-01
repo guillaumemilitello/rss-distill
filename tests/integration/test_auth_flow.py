@@ -1079,7 +1079,7 @@ def test_security_hardening_csrf_origin_body_limit_healthz_docs_csp(
 
 
 @pytest.mark.enable_socket
-def test_csrf_sliding_lifetime_sync_endpoint_and_user_state_preserved_on_compress(
+def test_csrf_sliding_lifetime_sync_endpoint_and_user_state_preserved_on_distill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = FixedClock(datetime(2026, 8, 4, 8, 0, 0, tzinfo=UTC))
@@ -1172,16 +1172,16 @@ def test_csrf_sliding_lifetime_sync_endpoint_and_user_state_preserved_on_compres
 
         # Stale CSRF token returns 403 with X-CSRF-Error: 1
         stale = client.post(
-            f"/api/articles/{art_id}/compress",
+            f"/api/articles/{art_id}/distill",
             headers={"X-CSRF-Token": "stale.token"},
         )
         assert stale.status_code == 403
         assert stale.headers.get("x-csrf-error") == "1"
 
-        # After syncing from /api/auth/csrf, compress succeeds and preserves read_at & saved_at
+        # After syncing from /api/auth/csrf, distill succeeds and preserves read_at & saved_at
         refreshed_tok = client.get("/api/auth/csrf").json()["csrf_token"]
         comp = client.post(
-            f"/api/articles/{art_id}/compress",
+            f"/api/articles/{art_id}/distill",
             headers={"X-CSRF-Token": refreshed_tok},
         )
         assert comp.status_code == 200

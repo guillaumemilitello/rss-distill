@@ -161,3 +161,56 @@ def test_reader_ux_settings_defaults_and_bounds() -> None:
         AppConfig.model_validate({"reader": {"mobile_after_mark_read": "invalid"}})
     with pytest.raises(ValidationError):
         AppConfig.model_validate({"reader": {"share_button_action": "invalid"}})
+
+
+def test_load_config_migrates_legacy_compress_keys_with_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg_path = tmp_path / "legacy.yaml"
+    cfg_path.write_text(
+        "llm:\n"
+        "  enabled: true\n"
+        "  orchestration: single_pass\n"
+        "  compress_chunk_size: 7\n"
+        "  compress_system_prompt: 'Be brief'\n"
+        "  models:\n"
+        "    fast:\n"
+        "      provider: fake\n"
+        "      model: fake-model\n"
+        "  routing:\n"
+        "    compress: ['fast']\n"
+        "services:\n"
+        "  compress_port: 50099\n"
+        "feeds:\n"
+        "  - name: Tech\n"
+        "    url: https://example.com/feed.xml\n"
+        "    processing_mode: compress\n"
+        "    compress_provider: fake\n"
+        "    compress_model: fake-v2\n"
+        "    compress_prompt: 'Feed brief'\n"
+        "scheduler:\n"
+        "  jobs:\n"
+        "    - name: nightly\n"
+        "      interval_minutes: 60\n"
+        "      stages: ['fetch', 'compress']\n",
+        encoding="utf-8",
+    )
+    with caplog.at_level("WARNING"):
+        cfg = load_config(cfg_path)
+    assert cfg.llm.distill_chunk_size == 7
+    assert cfg.llm.distill_system_prompt == "Be brief"
+    assert cfg.llm.routing.distill == ["fast"]
+    assert cfg.services.distill_port == 50099
+    assert cfg.feeds[0].processing_mode == "distill"
+    assert cfg.feeds[0].distill_provider == "fake"
+    assert cfg.feeds[0].distill_model == "fake-v2"
+    assert cfg.feeds[0].distill_prompt == "Feed brief"
+    assert cfg.scheduler.jobs[0].stages == ["fetch", "distill"]
+    assert "Migrated legacy config keys" in caplog.text
+
+
+def test_load_config_still_rejects_unknown_yaml_keys(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "unknown.yaml"
+    cfg_path.write_text("totally_unknown_key: 123\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_config(cfg_path)

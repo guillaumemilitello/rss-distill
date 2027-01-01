@@ -28,17 +28,17 @@ from rss_distill.adapters.render_jinja import JinjaRenderer
 from rss_distill.adapters.repo_sqlite import SqliteRepository
 from rss_distill.adapters.scheduler import AsyncIntervalScheduler
 from rss_distill.config import AppConfig, ModelProfileConfig, min_active_refresh_interval
-from rss_distill.core.compression import (
-    MultiStageCompressor,
-    PassthroughCompressor,
-    SinglePassCompressor,
+from rss_distill.core.distillation import (
+    MultiStageDistiller,
+    PassthroughDistiller,
+    SinglePassDistiller,
 )
 from rss_distill.domain import LLMTask
 from rss_distill.ports import (
     Clock,
-    Compressor,
     ContentExtractor,
     Deduplicator,
+    Distiller,
     FeedParser,
     HttpClient,
     ImageProcessor,
@@ -99,12 +99,12 @@ class AppContainer:
     feed_parser: FeedParser
     extractor: ContentExtractor
     deduplicator: Deduplicator
-    compressor: Compressor
+    distiller: Distiller
     repository: Repository
     renderer: Renderer
     scheduler: Scheduler
     image_processor: ImageProcessor | None = None
-    compress_provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None
+    distill_provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None
     password_hasher: PasswordHasher | None = None
     secret_cipher: SecretCipher | None = None
     passkey_verifier: PasskeyVerifier | None = None
@@ -145,15 +145,15 @@ def _build_provider(
     )
 
 
-def _build_compressor(config: AppConfig, *, tracker: TokenTracker | None = None) -> Compressor:
+def _build_distiller(config: AppConfig, *, tracker: TokenTracker | None = None) -> Distiller:
     if not config.llm.enabled or config.llm.orchestration == "passthrough":
-        return PassthroughCompressor()
+        return PassthroughDistiller()
 
     active_tracker: TokenTracker = tracker if tracker is not None else DailyTokenTracker()
     routes: dict[LLMTask, LLMProvider] = {}
     for task_name, profile_names in (
         ("triage", config.llm.routing.triage),
-        ("compress", config.llm.routing.compress),
+        ("distill", config.llm.routing.distill),
     ):
         task: LLMTask = task_name  # type: ignore[assignment]
         providers = [
@@ -174,31 +174,31 @@ def _build_compressor(config: AppConfig, *, tracker: TokenTracker | None = None)
                 attempts=config.llm.retry_attempts,
             )
 
-    if "compress" not in routes or (
+    if "distill" not in routes or (
         config.llm.orchestration == "multi_stage" and "triage" not in routes
     ):
         logger.warning("LLM enabled but API keys missing for configured routes; using passthrough")
-        return PassthroughCompressor()
+        return PassthroughDistiller()
 
     router = ConfigModelRouter(routes)
     if config.llm.orchestration == "multi_stage":
-        return MultiStageCompressor(
+        return MultiStageDistiller(
             router,
-            compress_chunk_size=config.llm.compress_chunk_size,
+            distill_chunk_size=config.llm.distill_chunk_size,
             triage_lead_chars=config.llm.triage_lead_chars,
             max_chars_per_article=config.llm.prompt_max_chars_per_article,
             triage_system_prompt=config.llm.triage_system_prompt,
-            compress_system_prompt=config.llm.compress_system_prompt,
+            distill_system_prompt=config.llm.distill_system_prompt,
         )
-    return SinglePassCompressor(
+    return SinglePassDistiller(
         router,
-        chunk_size=config.llm.compress_chunk_size,
+        chunk_size=config.llm.distill_chunk_size,
         max_chars_per_article=config.llm.prompt_max_chars_per_article,
-        system_prompt=config.llm.compress_system_prompt,
+        system_prompt=config.llm.distill_system_prompt,
     )
 
 
-def _build_compress_provider_resolver(
+def _build_distill_provider_resolver(
     config: AppConfig,
     *,
     tracker: TokenTracker | None = None,
@@ -211,7 +211,7 @@ def _build_compress_provider_resolver(
             return None
         providers = [
             p
-            for name in config.llm.routing.compress
+            for name in config.llm.routing.distill
             if (
                 p := _build_provider(
                     config.llm.models[name],
@@ -284,10 +284,8 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         ovr["repository"] if "repository" in ovr else SqliteRepository(config.server.db_path)
     )
     token_tracker = RepositoryTokenTracker(repository, clock)
-    compressor: Compressor = (
-        ovr["compressor"]
-        if "compressor" in ovr
-        else _build_compressor(config, tracker=token_tracker)
+    distiller: Distiller = (
+        ovr["distiller"] if "distiller" in ovr else _build_distiller(config, tracker=token_tracker)
     )
     renderer: Renderer = (
         ovr["renderer"] if "renderer" in ovr else JinjaRenderer(title=config.reader.title)
@@ -317,16 +315,16 @@ def build_app(config: AppConfig, overrides: Mapping[str, Any] | None = None) -> 
         feed_parser=feed_parser,
         extractor=extractor,
         deduplicator=deduplicator,
-        compressor=compressor,
+        distiller=distiller,
         repository=repository,
         renderer=renderer,
         scheduler=scheduler,
         image_processor=(
             ovr["image_processor"] if "image_processor" in ovr else PillowImageProcessor()
         ),
-        compress_provider_resolver=ovr.get(
-            "compress_provider_resolver",
-            _build_compress_provider_resolver(config, tracker=token_tracker),
+        distill_provider_resolver=ovr.get(
+            "distill_provider_resolver",
+            _build_distill_provider_resolver(config, tracker=token_tracker),
         ),
         password_hasher=password_hasher,
         secret_cipher=secret_cipher,
@@ -344,9 +342,9 @@ def rebuild_for_config(container: AppContainer, new_config: AppConfig) -> AppCon
         config=new_config,
         extractor=_build_extractor(new_config),
         deduplicator=_build_deduplicator(new_config),
-        compressor=_build_compressor(new_config, tracker=token_tracker),
+        distiller=_build_distiller(new_config, tracker=token_tracker),
         renderer=JinjaRenderer(title=new_config.reader.title),
-        compress_provider_resolver=_build_compress_provider_resolver(
+        distill_provider_resolver=_build_distill_provider_resolver(
             new_config, tracker=token_tracker
         ),
     )

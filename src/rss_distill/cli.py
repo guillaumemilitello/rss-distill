@@ -65,7 +65,7 @@ def _run_llm_check(config: AppConfig) -> int:
             )
             resp = provider.generate(
                 LLMRequest(
-                    task="compress",
+                    task="distill",
                     system="Return only raw JSON matching the schema, with no prose or markdown.",
                     user='Respond with {"ok": true}.',
                     output_schema=_PingOutput,
@@ -114,8 +114,8 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("fetch", "Step 1: Fetch RSS feeds and save new articles"),
         ("extract", "Step 2: Extract full text for pending articles"),
-        ("compress", "Step 3: Compress pending articles with LLM and create Issue"),
-        ("run-once", "Run full pipeline (fetch -> extract -> compress)"),
+        ("distill", "Step 3: Distill pending articles with LLM and create Issue"),
+        ("run-once", "Run full pipeline (fetch -> extract -> distill)"),
         ("serve", "Start the local web UI + scheduler"),
     ):
         sub.add_parser(name, parents=[common, stage_flags], help=help_text)
@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
                 feed_parser=container.feed_parser,
                 extractor=container.extractor,
                 deduplicator=container.deduplicator,
-                compressor=container.compressor,
+                distiller=container.distiller,
                 repo=container.repository,
                 trigger="cli",
             )

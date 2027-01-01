@@ -376,7 +376,7 @@ class RepositoryContract:
         assert [i.id for i in repo.list_issues(account_id=work.id, request_id="req-2")] == [iss2.id]
         assert repo.list_issues(account_id=default_acc.id, request_id="req-2") == []
 
-    def test_article_range_queries_uuid_and_compression(self, repo: Repository) -> None:
+    def test_article_range_queries_uuid_and_distillation(self, repo: Repository) -> None:
         t1 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
         t2 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
         feed = repo.upsert_feed("https://example.com/rss", "Example", "Tech")
@@ -419,27 +419,27 @@ class RepositoryContract:
         assert refetched.discovered_at == t2
         assert refetched.extracted_text == "Body 1"
 
-        # Range + unextracted/uncompressed filters
+        # Range + unextracted/undistilled filters
         in_window = repo.list_articles_in_range(from_ts=t2, to_ts=t2)
         assert [a.id for a in in_window] == [a2.id]
         unextracted = repo.list_articles_in_range(only_unextracted=True)
         assert [a.id for a in unextracted] == [a2.id]
 
-        repo.update_article_compression(
+        repo.update_article_distillation(
             a1.id,
-            compressed_text="Short 1",
-            compressed_at=t2,
+            distilled_text="Short 1",
+            distilled_at=t2,
             provider="fake",
             model="fake-model",
         )
-        uncompressed = repo.list_articles_in_range(only_uncompressed=True)
-        assert [a.id for a in uncompressed] == [a2.id]
+        undistilled = repo.list_articles_in_range(only_undistilled=True)
+        assert [a.id for a in undistilled] == [a2.id]
         counts = repo.count_articles_by_feed()
         assert counts[feed.id].total == 2
         assert counts[feed.id].extracted == 1
         assert counts[feed.id].unextracted == 1
-        assert counts[feed.id].compressed == 1
-        assert counts[feed.id].uncompressed == 1
+        assert counts[feed.id].distilled == 1
+        assert counts[feed.id].undistilled == 1
         assert counts[feed.id].unread == 2
         assert counts[feed.id].read == 0
 
@@ -489,8 +489,8 @@ class RepositoryContract:
         repo.update_article_extraction(
             a1.id, extracted_text="Body", extraction_method="bs4", attempts=1
         )
-        repo.update_article_compression(
-            a1.id, compressed_text="TLDR", compressed_at=t2, provider="fake", model="m1"
+        repo.update_article_distillation(
+            a1.id, distilled_text="TLDR", distilled_at=t2, provider="fake", model="m1"
         )
         updated_a1 = repo.set_article_read(a1.id, t_read)
         assert updated_a1 is not None
@@ -503,8 +503,8 @@ class RepositoryContract:
         assert feeds_by_id[f1.id].unread_count == 1
         assert feeds_by_id[f1.id].extracted_count == 1
         assert feeds_by_id[f1.id].unextracted_count == 1
-        assert feeds_by_id[f1.id].compressed_count == 1
-        assert feeds_by_id[f1.id].uncompressed_count == 1
+        assert feeds_by_id[f1.id].distilled_count == 1
+        assert feeds_by_id[f1.id].undistilled_count == 1
         assert repo.count_unread_articles() == 2
 
         unread_only = repo.list_articles_in_range(only_unread=True)
@@ -991,7 +991,7 @@ class RepositoryContract:
                     to_ts=now + timedelta(hours=1),
                     feed_id=feed.id,
                     only_unextracted=True,
-                    only_uncompressed=True,
+                    only_undistilled=True,
                     read_since=now - timedelta(hours=1),
                     include_ignored=False,
                     sort_order="newest",

@@ -109,7 +109,7 @@ def test_feed_icon_auto_discovery_and_favicon_fallback(tmp_path: Path) -> None:
         feed_parser=container.feed_parser,
         extractor=container.extractor,
         deduplicator=container.deduplicator,
-        compressor=container.compressor,
+        distiller=container.distiller,
         repo=container.repository,
         image_processor=container.image_processor,
         trigger="cli",

@@ -62,9 +62,9 @@ def run_extract(argv: list[str] | None = None) -> int:
     return _serve_stage("extract", argv)
 
 
-def run_compress(argv: list[str] | None = None) -> int:
-    """Run the compress gRPC microservice."""
-    return _serve_stage("compress", argv)
+def run_distill(argv: list[str] | None = None) -> int:
+    """Run the distill gRPC microservice."""
+    return _serve_stage("distill", argv)
 
 
 def run_scheduler(argv: list[str] | None = None) -> int:

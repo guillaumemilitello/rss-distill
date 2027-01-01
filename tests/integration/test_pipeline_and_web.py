@@ -58,7 +58,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         },
     )
 
-    # Run 1 fetches, extracts, and compresses articles even though one feed failed
+    # Run 1 fetches, extracts, and distills articles even though one feed failed
     res1 = run_once(
         config=container.config,
         clock=container.clock,
@@ -66,9 +66,9 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         feed_parser=container.feed_parser,
         extractor=container.extractor,
         deduplicator=container.deduplicator,
-        compressor=container.compressor,
+        distiller=container.distiller,
         repo=container.repository,
-        provider_resolver=container.compress_provider_resolver,
+        provider_resolver=container.distill_provider_resolver,
         trigger="cli",
     )
     assert res1 is not None
@@ -82,7 +82,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     assert len(articles) == 1
     art = articles[0]
     assert art.uuid != ""
-    assert art.compressed_text is not None
+    assert art.distilled_text is not None
 
     # Run 2 on the same fixtures inserts 0 new articles
     res2 = run_once(
@@ -92,9 +92,9 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
         feed_parser=container.feed_parser,
         extractor=container.extractor,
         deduplicator=container.deduplicator,
-        compressor=container.compressor,
+        distiller=container.distiller,
         repo=container.repository,
-        provider_resolver=container.compress_provider_resolver,
+        provider_resolver=container.distill_provider_resolver,
         trigger="cli",
     )
     assert res2 is not None
@@ -131,7 +131,7 @@ def test_pipeline_and_web_end_to_end(tmp_path: Path) -> None:
     api_detail = client.get(f"/api/articles/{art.id}")
     assert api_detail.status_code == 200
     assert api_detail.json()["uuid"] == art.uuid
-    assert api_detail.json()["compressed_text"] == art.compressed_text
+    assert api_detail.json()["distilled_text"] == art.distilled_text
     assert client.get("/api/articles/999999").status_code == 404
     assert client.get(f"/api/articles/{art.id}/image").status_code == 404
 
@@ -203,7 +203,7 @@ def test_pipeline_downloads_and_stores_article_image(tmp_path: Path) -> None:
         feed_parser=container.feed_parser,
         extractor=container.extractor,
         deduplicator=container.deduplicator,
-        compressor=container.compressor,
+        distiller=container.distiller,
         repo=container.repository,
         trigger="cli",
     )
@@ -264,7 +264,7 @@ def test_full_content_in_rss_skips_article_http_fetch(tmp_path: Path) -> None:
         feed_parser=container.feed_parser,
         extractor=container.extractor,
         deduplicator=container.deduplicator,
-        compressor=container.compressor,
+        distiller=container.distiller,
         repo=container.repository,
         trigger="cli",
     )
@@ -293,9 +293,9 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
             "url": "https://example.com/rss.xml",
             "category": "Tech",
             "full_content_in_rss": "1",
-            "compress_provider": "fake",
-            "compress_model": "fake-model",
-            "compress_prompt": "Summarize briefly",
+            "distill_provider": "fake",
+            "distill_model": "fake-model",
+            "distill_prompt": "Summarize briefly",
         },
         follow_redirects=False,
     )
@@ -308,9 +308,9 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
             "original_url": "https://example.com/rss.xml",
             "name": "Example Updated",
             "category": "AI",
-            "compress_provider": "fake",
-            "compress_model": "fake-v2",
-            "compress_prompt": "Updated prompt",
+            "distill_provider": "fake",
+            "distill_model": "fake-v2",
+            "distill_prompt": "Updated prompt",
         },
         follow_redirects=False,
     )
@@ -325,13 +325,13 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
             "bootstrap_items_per_feed": "5",
             "max_articles_per_batch": "15",
             "orchestration": "single_pass",
-            "compress_chunk_size": "3",
+            "distill_chunk_size": "3",
             "title_similarity_threshold": "0.7",
             "recent_window_hours": "48",
             "blocked_keywords": "sponsored\npromo",
             "blocked_regex": r"\bcat\b",
             "triage_system_prompt": "Custom triage",
-            "compress_system_prompt": "Custom compress",
+            "distill_system_prompt": "Custom distill",
         },
         follow_redirects=False,
     )
@@ -346,13 +346,13 @@ def test_settings_ui_crud_and_validation(tmp_path: Path) -> None:
             "bootstrap_items_per_feed": "5",
             "max_articles_per_batch": "15",
             "orchestration": "single_pass",
-            "compress_chunk_size": "3",
+            "distill_chunk_size": "3",
             "title_similarity_threshold": "0.7",
             "recent_window_hours": "48",
             "blocked_keywords": "",
             "blocked_regex": "[invalid",
             "triage_system_prompt": "",
-            "compress_system_prompt": "",
+            "distill_system_prompt": "",
         },
     )
     assert bad_resp.status_code == 400
@@ -510,3 +510,74 @@ def test_per_feed_settings_and_refresh_api(tmp_path: Path) -> None:
         single_resp = client.post(f"/api/feeds/{feed_st['id']}/refresh")
         assert single_resp.status_code == 200
         assert client.post("/api/feeds/999999/refresh").status_code == 404
+
+
+@pytest.mark.enable_socket  # TestClient creates an internal socketpair on Windows
+def test_restore_legacy_compress_backup_succeeds_and_invalid_backup_redirects(
+    tmp_path: Path,
+) -> None:
+    from rss_distill.config import load_config, save_config
+
+    cfg_path = tmp_path / "config.yaml"
+    history_dir = tmp_path / "history"
+    history_dir.mkdir(parents=True)
+    legacy_backup = history_dir / "config.20261201T000000Z.yaml"
+    legacy_backup.write_text(
+        "llm:\n"
+        "  enabled: true\n"
+        "  orchestration: single_pass\n"
+        "  compress_chunk_size: 4\n"
+        "  models:\n"
+        "    fast:\n"
+        "      provider: fake\n"
+        "      model: fake-model\n"
+        "  routing:\n"
+        "    compress: ['fast']\n"
+        "services:\n"
+        "  compress_port: 50055\n"
+        "feeds:\n"
+        "  - name: Legacy Feed\n"
+        "    url: https://example.com/legacy.xml\n"
+        "    processing_mode: compress\n"
+        "    compress_provider: fake\n"
+        "    compress_model: legacy-model\n",
+        encoding="utf-8",
+    )
+    bad_backup = history_dir / "config.20261202T000000Z.yaml"
+    bad_backup.write_text("bogus_unknown_key: true\n", encoding="utf-8")
+
+    cfg = AppConfig(server={"db_path": str(tmp_path / "app.db")})
+    save_config(cfg, cfg_path)
+    container = build_app(cfg, overrides={"clock": FixedClock(), "scheduler": ManualScheduler()})
+    try:
+        client = TestClient(
+            create_app(
+                container,
+                config_path=cfg_path,
+                enable_scheduler=False,
+                require_auth=False,
+            )
+        )
+        ok_resp = client.post(
+            "/settings/backups/restore",
+            data={"filename": legacy_backup.name},
+            follow_redirects=False,
+        )
+        assert ok_resp.status_code == 303
+        assert "msg=Backup+restored" in ok_resp.headers["location"]
+        reloaded = load_config(cfg_path)
+        assert reloaded.llm.distill_chunk_size == 4
+        assert reloaded.llm.routing.distill == ["fast"]
+        assert reloaded.services.distill_port == 50055
+        assert reloaded.feeds[0].processing_mode == "distill"
+        assert reloaded.feeds[0].distill_model == "legacy-model"
+
+        err_resp = client.post(
+            "/settings/backups/restore",
+            data={"filename": bad_backup.name},
+            follow_redirects=False,
+        )
+        assert err_resp.status_code == 303
+        assert "err=" in err_resp.headers["location"]
+    finally:
+        container.repository.close()

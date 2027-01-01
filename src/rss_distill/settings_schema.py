@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from rss_distill.config import AppConfig
-from rss_distill.core.compression_validation import ARTICLE_COMPRESS_SYSTEM, TRIAGE_SYSTEM
+from rss_distill.core.distillation_validation import ARTICLE_DISTILL_SYSTEM, TRIAGE_SYSTEM
 from rss_distill.domain import SettingField, SettingSection, UserRole
 
 SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
@@ -43,7 +43,7 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
             SettingField(
                 name="enabled",
                 config_path="llm.enabled",
-                label="Enable AI compression (uncheck for passthrough)",
+                label="Enable AI distillation (uncheck for passthrough)",
                 kind="checkbox",
             ),
             SettingField(
@@ -54,9 +54,9 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 options=["multi_stage", "single_pass", "passthrough"],
             ),
             SettingField(
-                name="compress_chunk_size",
-                config_path="llm.compress_chunk_size",
-                label="Compress chunk size",
+                name="distill_chunk_size",
+                config_path="llm.distill_chunk_size",
+                label="LLM batch chunk size",
                 kind="number",
                 min_value=1,
             ),
@@ -76,12 +76,12 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
                 default_placeholder=TRIAGE_SYSTEM,
             ),
             SettingField(
-                name="compress_system_prompt",
-                config_path="llm.compress_system_prompt",
-                label="Compress System Prompt",
+                name="distill_system_prompt",
+                config_path="llm.distill_system_prompt",
+                label="LLM Distill System Prompt",
                 kind="textarea",
                 rows=8,
-                default_placeholder=ARTICLE_COMPRESS_SYSTEM,
+                default_placeholder=ARTICLE_DISTILL_SYSTEM,
             ),
         ],
     ),
@@ -114,7 +114,7 @@ SETTINGS_SECTIONS: tuple[SettingSection, ...] = (
             SettingField(
                 name="on_demand_processing",
                 config_path="reader.on_demand_processing",
-                label="Default to on-demand extract & compress (fetch-only)",
+                label="Default to on-demand extract & AI distill (fetch-only)",
                 kind="checkbox",
             ),
             SettingField(

@@ -1,4 +1,4 @@
-"""Integration tests for on-demand extract/compress endpoints and Reading view removal."""
+"""Integration tests for on-demand extract/AI distill endpoints and Reading view removal."""
 
 import io
 from datetime import UTC, datetime, timedelta
@@ -12,7 +12,7 @@ from tests.fakes import FakeExtractor, FakeHttpClient, FakeLLMProvider, FixedClo
 
 from rss_distill.config import AppConfig, FeedConfig, LLMConfig, ReaderConfig, ServerConfig
 from rss_distill.container import AppContainer, build_app
-from rss_distill.domain import ArticleCompressionOutput, HttpResponse, NewArticle
+from rss_distill.domain import ArticleDistillationOutput, HttpResponse, NewArticle
 from rss_distill.web import create_app
 
 pytestmark = pytest.mark.enable_socket
@@ -37,9 +37,9 @@ def _make_client(
     extractor = FakeExtractor(method="trafilatura")
     llm = FakeLLMProvider(
         [
-            ArticleCompressionOutput(tldr="Concise TLDR.", body="- **Takeaway 1:** detail"),
-            ArticleCompressionOutput(tldr="Refreshed TLDR.", body="1. Item one\n2. Item two"),
-            ArticleCompressionOutput(tldr="", body="Body-only summary for excerpt."),
+            ArticleDistillationOutput(tldr="Concise TLDR.", body="- **Takeaway 1:** detail"),
+            ArticleDistillationOutput(tldr="Refreshed TLDR.", body="1. Item one\n2. Item two"),
+            ArticleDistillationOutput(tldr="", body="Body-only summary for excerpt."),
         ]
     )
     cfg = AppConfig(
@@ -54,7 +54,7 @@ def _make_client(
             "http": http,
             "extractor": extractor,
             "clock": FixedClock(),
-            "compress_provider_resolver": lambda _p, _m: llm,
+            "distill_provider_resolver": lambda _p, _m: llm,
         },
     )
     feed = container.repository.upsert_feed("https://example.com/feed.xml", "Tech", "Tech")
@@ -114,58 +114,58 @@ def test_root_redirects_to_articles_and_reading_tab_is_removed(tmp_path: Path) -
         container.repository.close()
 
 
-def test_on_demand_extract_and_compress_endpoints(tmp_path: Path) -> None:
+def test_on_demand_extract_and_distill_endpoints(tmp_path: Path) -> None:
     client, container, art_id, llm = _make_client(tmp_path)
     try:
         assert client.post("/api/articles/999999/extract").status_code == 404
-        assert client.post("/api/articles/999999/compress").status_code == 404
+        assert client.post("/api/articles/999999/distill").status_code == 404
 
         ext_resp = client.post(f"/api/articles/{art_id}/extract")
         assert ext_resp.status_code == 200
         ext_data = ext_resp.json()
         assert ext_data["extracted_text"] == "RSS content"
         assert ext_data["has_image"] is True
-        assert ext_data["compressed_text"] is None
+        assert ext_data["distilled_text"] is None
 
-        comp_resp = client.post(f"/api/articles/{art_id}/compress")
-        assert comp_resp.status_code == 200
-        comp_data = comp_resp.json()
-        assert "Concise TLDR." in comp_data["compressed_text"]
-        assert comp_data["has_image"] is True
+        dist_resp = client.post(f"/api/articles/{art_id}/distill")
+        assert dist_resp.status_code == 200
+        dist_data = dist_resp.json()
+        assert "Concise TLDR." in dist_data["distilled_text"]
+        assert dist_data["has_image"] is True
         assert len(llm.calls) == 1
 
         # Second call is served from SQLite cache with no extra LLM call
-        comp_resp_2 = client.post(f"/api/articles/{art_id}/compress")
-        assert comp_resp_2.status_code == 200
+        dist_resp_2 = client.post(f"/api/articles/{art_id}/distill")
+        assert dist_resp_2.status_code == 200
         assert len(llm.calls) == 1
 
-        # force=1 regenerates via LLM and updates cached compressed_text
-        comp_resp_force = client.post(f"/api/articles/{art_id}/compress?force=1")
-        assert comp_resp_force.status_code == 200
-        assert "Refreshed TLDR." in comp_resp_force.json()["compressed_text"]
-        assert "1. Item one" in comp_resp_force.json()["compressed_text"]
+        # force=1 regenerates via LLM and updates cached distilled_text
+        dist_resp_force = client.post(f"/api/articles/{art_id}/distill?force=1")
+        assert dist_resp_force.status_code == 200
+        assert "Refreshed TLDR." in dist_resp_force.json()["distilled_text"]
+        assert "1. Item one" in dist_resp_force.json()["distilled_text"]
         assert len(llm.calls) == 2
 
         # JSON body {"force": true} also regenerates; invalid JSON returns 400
         bad_json = client.post(
-            f"/api/articles/{art_id}/compress",
+            f"/api/articles/{art_id}/distill",
             content=b"{not-json",
             headers={"content-type": "application/json"},
         )
         assert bad_json.status_code == 400
-        comp_resp_json = client.post(
-            f"/api/articles/{art_id}/compress",
+        dist_resp_json = client.post(
+            f"/api/articles/{art_id}/distill",
             json={"force": True},
         )
-        assert comp_resp_json.status_code == 200
-        assert "Body-only summary for excerpt." in comp_resp_json.json()["compressed_text"]
+        assert dist_resp_json.status_code == 200
+        assert "Body-only summary for excerpt." in dist_resp_json.json()["distilled_text"]
         assert len(llm.calls) == 3
 
         # Safe Markdown renderer and Regenerate UI hooks are shipped in /articles
         articles_html = client.get("/articles").text
         assert "renderSafeMarkdown" in articles_html
         assert "appendInlineMarkdown" in articles_html
-        assert "triggerForceCompress" in articles_html
+        assert "triggerForceDistill" in articles_html
         assert "tldr-regenerate-btn" in articles_html
     finally:
         container.repository.close()
@@ -201,7 +201,7 @@ def test_read_state_counters_and_mark_read_endpoints(tmp_path: Path) -> None:
         assert 'data-only-unread="1"' in page.text
         assert 'data-include-ignored="0"' in page.text
         assert "0 extracted" not in page.text
-        assert "0 compressed" not in page.text
+        assert "0 distilled" not in page.text
         assert 'item.status !== "pending"' in page.text
         assert "createExtractedIconBadge" in page.text
 
@@ -304,7 +304,7 @@ def test_save_unsave_api_and_saved_super_feed_ui(tmp_path: Path) -> None:
         assert save_data["warning"] is None
         assert save_data["article"]["saved_at"] is not None
         assert save_data["article"]["extracted_text"] == "RSS content"
-        assert "Concise TLDR." in save_data["article"]["compressed_text"]
+        assert "Concise TLDR." in save_data["article"]["distilled_text"]
         assert save_data["article"]["has_image"] is True
         assert len(llm.calls) == 1
 
@@ -599,12 +599,12 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
                 ]
             )
 
-        # Default (show_article_preview=False): neither unread nor compressed/read rows get preview
+        # Default (show_article_preview=False): neither unread nor distilled/read rows get preview
         before_list = client.get("/api/articles").json()["articles"]
         html_item = next(a for a in before_list if a["id"] == html_art.id)
         assert html_item["excerpt"] is None
 
-        comp_resp = client.post(f"/api/articles/{art_id}/compress")
+        comp_resp = client.post(f"/api/articles/{art_id}/distill")
         assert comp_resp.status_code == 200
         read_resp = client.post(f"/api/articles/{art_id}/read", json={"read": True})
         assert read_resp.status_code == 200
@@ -684,7 +684,7 @@ def test_mobile_first_redesign_excerpts_and_responsive_shells(tmp_path: Path) ->
         assert "reader-next-btn" not in articles_html
         assert ".reader-topbar-time-mobile" in articles_html
         assert ".reader-topbar-time-desktop" in articles_html
-        assert "triggerAutoCompress" in articles_html
+        assert "triggerAutoDistill" in articles_html
         assert "evaluateAutoMarkRead" in articles_html
         assert "shareArticle" in articles_html
         assert "copyTextToClipboard" in articles_html

@@ -7,7 +7,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from rss_distill.config import AppConfig
 from rss_distill.core.canonical import is_safe_http_url
-from rss_distill.core.compression_validation import COMPRESS_SYSTEM, TRIAGE_SYSTEM
+from rss_distill.core.distillation_validation import DISTILL_SYSTEM, TRIAGE_SYSTEM
 from rss_distill.domain import (
     ArchiveView,
     ArticlesView,
@@ -212,7 +212,7 @@ class JinjaRenderer:
             backups=backups or [],
             read_only=read_only,
             default_triage_prompt=TRIAGE_SYSTEM,
-            default_compress_prompt=COMPRESS_SYSTEM,
+            default_distill_prompt=DISTILL_SYSTEM,
             header_status=header_status,
             feed_icons=feed_icons or {},
             group_entries=group_entries,

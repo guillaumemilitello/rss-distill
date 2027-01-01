@@ -16,7 +16,7 @@ from rss_distill.config import (
     effective_refresh_interval,
 )
 from rss_distill.core.canonical import article_uuid, canonicalize_url, hash_url, is_safe_http_url
-from rss_distill.core.compression import PROMPT_VERSION, compress_single_article
+from rss_distill.core.distillation import PROMPT_VERSION, distill_single_article
 from rss_distill.core.filters import classify_entry, is_after_target_day
 from rss_distill.core.icons import (
     ICON_RETRY_HOURS,
@@ -37,7 +37,7 @@ from rss_distill.domain import (
     Article,
     ArticleImageMeta,
     CleanupResult,
-    CompressionContext,
+    DistillationContext,
     Feed,
     FeedEntry,
     ImageCandidate,
@@ -51,9 +51,9 @@ from rss_distill.domain import (
 )
 from rss_distill.ports import (
     Clock,
-    Compressor,
     ContentExtractor,
     Deduplicator,
+    Distiller,
     FeedParseError,
     FeedParser,
     HttpClient,
@@ -672,7 +672,7 @@ def extract_stage(
     return extracted
 
 
-def compress_articles_stage(
+def distill_articles_stage(
     *,
     config: AppConfig,
     clock: Clock,
@@ -683,18 +683,18 @@ def compress_articles_stage(
     feed_id: int | None = None,
     run_id: int = 0,
 ) -> tuple[list[Article], int]:
-    """Step 3: Compress each uncompressed article in [from_ts, to_ts] using per-feed settings."""
+    """Step 3: Distill each undistilled article in [from_ts, to_ts] using per-feed settings."""
     max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
     candidates = repo.list_articles_in_range(
         from_ts=from_ts,
         to_ts=to_ts,
         feed_id=feed_id,
-        only_uncompressed=True,
+        only_undistilled=True,
         include_ignored=False,
         limit=max_total,
     )
     logger.info(
-        "run_id=%d stage=compress_articles candidates=%d from_ts=%s to_ts=%s",
+        "run_id=%d stage=distill_articles candidates=%d from_ts=%s to_ts=%s",
         run_id,
         len(candidates),
         from_ts.isoformat() if from_ts else None,
@@ -703,25 +703,25 @@ def compress_articles_stage(
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
     feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
 
-    compressed: list[Article] = []
+    distilled: list[Article] = []
     total_input_tokens = 0
     for art in candidates:
         feed = feeds_by_id.get(art.feed_id)
         feed_cfg = feed_cfg_by_url.get(feed.url) if feed else None
         provider = (
             provider_resolver(
-                feed_cfg.compress_provider if feed_cfg else None,
-                feed_cfg.compress_model if feed_cfg else None,
+                feed_cfg.distill_provider if feed_cfg else None,
+                feed_cfg.distill_model if feed_cfg else None,
             )
             if provider_resolver is not None
             else None
         )
         prompt = (
-            feed_cfg.compress_prompt
-            if feed_cfg and feed_cfg.compress_prompt
-            else config.llm.compress_system_prompt
+            feed_cfg.distill_prompt
+            if feed_cfg and feed_cfg.distill_prompt
+            else config.llm.distill_system_prompt
         )
-        comp_text, prov_name, model_name, in_tok, out_tok = compress_single_article(
+        dist_text, prov_name, model_name, in_tok, out_tok = distill_single_article(
             art,
             provider=provider,
             system_prompt=prompt,
@@ -731,30 +731,30 @@ def compress_articles_stage(
             category=feed.category if feed else None,
         )
         now = clock.now()
-        repo.update_article_compression(
+        repo.update_article_distillation(
             art.id,
-            compressed_text=comp_text,
-            compressed_at=now,
+            distilled_text=dist_text,
+            distilled_at=now,
             provider=prov_name,
             model=model_name,
             input_tokens=in_tok,
             output_tokens=out_tok,
         )
         total_input_tokens += in_tok
-        compressed.append(
+        distilled.append(
             art.model_copy(
                 update={
-                    "compressed_text": comp_text,
-                    "compressed_at": now,
-                    "compression_provider": prov_name,
-                    "compression_model": model_name,
-                    "compression_input_tokens": in_tok,
-                    "compression_output_tokens": out_tok,
+                    "distilled_text": dist_text,
+                    "distilled_at": now,
+                    "distill_provider": prov_name,
+                    "distill_model": model_name,
+                    "distill_input_tokens": in_tok,
+                    "distill_output_tokens": out_tok,
                 }
             )
         )
         logger.info(
-            "run_id=%d stage=compress_article article_id=%d uuid=%s "
+            "run_id=%d stage=distill_article article_id=%d uuid=%s "
             "provider=%s model=%s tokens_in=%d",
             run_id,
             art.id,
@@ -763,20 +763,20 @@ def compress_articles_stage(
             model_name,
             in_tok,
         )
-    return compressed, total_input_tokens
+    return distilled, total_input_tokens
 
 
-def compress_stage(
+def distill_stage(
     *,
     config: AppConfig,
     clock: Clock,
     deduplicator: Deduplicator,
-    compressor: Compressor,
+    distiller: Distiller,
     repo: Repository,
     run_id: int,
     extracted: list[Article] | None = None,
 ) -> tuple[Issue | None, int]:
-    """Step 3: Deduplicate, compress newsletter sections by category, and commit Issue."""
+    """Step 3: Deduplicate, distill newsletter sections by category, and commit Issue."""
     if extracted is None:
         max_total = config.reader.max_articles_per_batch * config.reader.max_batches_per_run
         extracted = repo.list_pending_articles(limit=max_total)
@@ -799,7 +799,7 @@ def compress_stage(
         : config.reader.max_articles_per_batch
     ]
     if not survivors:
-        logger.info("run_id=%d stage=compress batch=0 message='No new articles'", run_id)
+        logger.info("run_id=%d stage=distill batch=0 message='No new articles'", run_id)
         return None, 0
 
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
@@ -818,32 +818,32 @@ def compress_stage(
 
     for category, cat_articles in by_category.items():
         logger.info(
-            "run_id=%d stage=compress category=%r articles=%d article_ids=%s",
+            "run_id=%d stage=distill category=%r articles=%d article_ids=%s",
             run_id,
             category,
             len(cat_articles),
             [a.id for a in cat_articles],
         )
-        comp_res = compressor.compress(
+        dist_res = distiller.distill(
             cat_articles,
-            CompressionContext(
+            DistillationContext(
                 output_language=config.reader.output_language,
                 category=category,
                 recent_headlines=[a.title for a in recent],
                 dedupe_groups=dedupe_res.groups,
             ),
         )
-        all_stories.extend(comp_res.stories)
-        all_repeat_ids.extend(comp_res.repeat_ids)
-        all_deferred_ids.extend(comp_res.deferred_ids)
-        total_in += comp_res.input_tokens
-        total_out += comp_res.output_tokens
-        if comp_res.models_used not in models_used_list:
-            models_used_list.append(comp_res.models_used)
+        all_stories.extend(dist_res.stories)
+        all_repeat_ids.extend(dist_res.repeat_ids)
+        all_deferred_ids.extend(dist_res.deferred_ids)
+        total_in += dist_res.input_tokens
+        total_out += dist_res.output_tokens
+        if dist_res.models_used not in models_used_list:
+            models_used_list.append(dist_res.models_used)
 
     models_summary = ";".join(models_used_list) or "passthrough"
     logger.info(
-        "run_id=%d stage=compress stories=%d repeats=%d deferred=%d "
+        "run_id=%d stage=distill stories=%d repeats=%d deferred=%d "
         "models=%s input_tokens=%d output_tokens=%d",
         run_id,
         len(all_stories),
@@ -963,7 +963,7 @@ def refresh_feed(
         total_tokens = 0
         if ok:
             mode = effective_processing_mode(feed_cfg, config)
-            if mode in {"extract", "compress"}:
+            if mode in {"extract", "distill"}:
                 extract_stage(
                     config=config,
                     http=http,
@@ -973,8 +973,8 @@ def refresh_feed(
                     run_id=run_id,
                     image_processor=image_processor,
                 )
-            if mode == "compress":
-                _comp, total_tokens = compress_articles_stage(
+            if mode == "distill":
+                _dist, total_tokens = distill_articles_stage(
                     config=config,
                     clock=clock,
                     repo=repo,
@@ -997,7 +997,7 @@ def run_once(
     feed_parser: FeedParser,
     extractor: ContentExtractor,
     deduplicator: Deduplicator,
-    compressor: Compressor,
+    distiller: Distiller,
     repo: Repository,
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     image_processor: ImageProcessor | None = None,
@@ -1005,8 +1005,8 @@ def run_once(
     force: bool = False,
     skip_manual: bool = False,
 ) -> tuple[Run, Issue | None] | None:
-    """Execute one full pipeline run (per-feed fetch -> optional extract/compress)."""
-    _ = (deduplicator, compressor)
+    """Execute one full pipeline run (per-feed fetch -> optional extract/distill)."""
+    _ = (deduplicator, distiller)
     if not _RUN_LOCK.acquire(blocking=False):
         logger.warning("stage=lock message='Another run is already in progress'")
         return None
@@ -1044,8 +1044,8 @@ def run_once(
                     run_id=run.id,
                     image_processor=image_processor,
                 )
-                if mode == "compress":
-                    _compressed, tok = compress_articles_stage(
+                if mode == "distill":
+                    _distilled, tok = distill_articles_stage(
                         config=config,
                         clock=clock,
                         repo=repo,
@@ -1400,7 +1400,7 @@ def _extract_article_text(
     return updated, candidates
 
 
-def _compress_loaded_article(
+def _distill_loaded_article(
     art: Article,
     *,
     config: AppConfig,
@@ -1409,8 +1409,8 @@ def _compress_loaded_article(
     provider_resolver: Callable[[str | None, str | None], LLMProvider | None] | None = None,
     force: bool = False,
 ) -> Article:
-    """Compress a single article if not already compressed (or forced) and persist it."""
-    if art.compressed_text is not None and not force:
+    """Distill a single article if not already distilled (or forced) and persist it."""
+    if art.distilled_text is not None and not force:
         return art
     feeds_by_id = {f.id: f for f in repo.list_feeds()}
     feed_cfg_by_url: dict[str, FeedConfig] = {f.url: f for f in config.feeds}
@@ -1418,18 +1418,18 @@ def _compress_loaded_article(
     feed_cfg = feed_cfg_by_url.get(feed.url) if feed else None
     provider = (
         provider_resolver(
-            feed_cfg.compress_provider if feed_cfg else None,
-            feed_cfg.compress_model if feed_cfg else None,
+            feed_cfg.distill_provider if feed_cfg else None,
+            feed_cfg.distill_model if feed_cfg else None,
         )
         if provider_resolver is not None
         else None
     )
     prompt = (
-        feed_cfg.compress_prompt
-        if feed_cfg and feed_cfg.compress_prompt
-        else config.llm.compress_system_prompt
+        feed_cfg.distill_prompt
+        if feed_cfg and feed_cfg.distill_prompt
+        else config.llm.distill_system_prompt
     )
-    comp_text, prov_name, model_name, in_tok, out_tok = compress_single_article(
+    dist_text, prov_name, model_name, in_tok, out_tok = distill_single_article(
         art,
         provider=provider,
         system_prompt=prompt,
@@ -1439,17 +1439,17 @@ def _compress_loaded_article(
         category=feed.category if feed else None,
     )
     now = clock.now()
-    repo.update_article_compression(
+    repo.update_article_distillation(
         art.id,
-        compressed_text=comp_text,
-        compressed_at=now,
+        distilled_text=dist_text,
+        distilled_at=now,
         provider=prov_name,
         model=model_name,
         input_tokens=in_tok,
         output_tokens=out_tok,
     )
     logger.info(
-        "stage=on_demand_compress article_id=%d provider=%s model=%s tokens_in=%d",
+        "stage=on_demand_distill article_id=%d provider=%s model=%s tokens_in=%d",
         art.id,
         prov_name,
         model_name,
@@ -1457,12 +1457,12 @@ def _compress_loaded_article(
     )
     return art.model_copy(
         update={
-            "compressed_text": comp_text,
-            "compressed_at": now,
-            "compression_provider": prov_name,
-            "compression_model": model_name,
-            "compression_input_tokens": in_tok,
-            "compression_output_tokens": out_tok,
+            "distilled_text": dist_text,
+            "distilled_at": now,
+            "distill_provider": prov_name,
+            "distill_model": model_name,
+            "distill_input_tokens": in_tok,
+            "distill_output_tokens": out_tok,
         }
     )
 
@@ -1499,7 +1499,7 @@ def extract_single_article(
         return repo.get_article(updated.id) or updated
 
 
-def _extract_and_compress_locked(
+def _extract_and_distill_locked(
     art: Article,
     *,
     config: AppConfig,
@@ -1511,7 +1511,7 @@ def _extract_and_compress_locked(
     image_processor: ImageProcessor | None = None,
     force: bool = False,
 ) -> Article:
-    """Extract, cache images, and compress an article while holding its lock."""
+    """Extract, cache images, and AI-distill an article while holding its lock."""
     updated, candidates = _extract_article_text(
         art, config=config, http=http, extractor=extractor, repo=repo
     )
@@ -1532,7 +1532,7 @@ def _extract_and_compress_locked(
                 repo=repo,
                 image_processor=image_processor,
             )
-            updated = _compress_loaded_article(
+            updated = _distill_loaded_article(
                 updated,
                 config=config,
                 clock=clock,
@@ -1543,7 +1543,7 @@ def _extract_and_compress_locked(
             if img_future.result() > 0:
                 updated = updated.model_copy(update={"has_image": True})
     else:
-        updated = _compress_loaded_article(
+        updated = _distill_loaded_article(
             updated,
             config=config,
             clock=clock,
@@ -1554,7 +1554,7 @@ def _extract_and_compress_locked(
     return repo.get_article(updated.id) or updated
 
 
-def extract_and_compress_article(
+def extract_and_distill_article(
     article_id: int,
     *,
     config: AppConfig,
@@ -1566,12 +1566,12 @@ def extract_and_compress_article(
     image_processor: ImageProcessor | None = None,
     force: bool = False,
 ) -> Article | None:
-    """Extract, compress, and cache lead image in parallel for one article on demand."""
+    """Extract, AI-distill, and cache lead image in parallel for one article on demand."""
     with _get_article_lock(article_id):
         art = repo.get_article(article_id)
         if art is None:
             return None
-        return _extract_and_compress_locked(
+        return _extract_and_distill_locked(
             art,
             config=config,
             clock=clock,
@@ -1596,7 +1596,7 @@ def save_article_for_later(
     image_processor: ImageProcessor | None = None,
     user_id: int | None = None,
 ) -> tuple[Article | None, str | None]:
-    """Mark an article saved, then extract, cache image, and compress it."""
+    """Mark an article saved, then extract, cache image, and AI-distill it."""
     with _get_article_lock(article_id):
         art = repo.get_article(article_id, user_id=user_id)
         if art is None:
@@ -1607,7 +1607,7 @@ def save_article_for_later(
             if saved is not None:
                 art = saved
         try:
-            updated = _extract_and_compress_locked(
+            updated = _extract_and_distill_locked(
                 art,
                 config=config,
                 clock=clock,
@@ -1624,4 +1624,4 @@ def save_article_for_later(
                 article_id,
                 exc,
             )
-            return art, f"Saved, but extract/compress failed: {exc}"
+            return art, f"Saved, but extract/AI distill failed: {exc}"

@@ -1,6 +1,7 @@
 """Configuration loading and validation for rss_distill."""
 
 import ipaddress
+import logging
 import os
 import re
 import shutil
@@ -16,10 +17,12 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 
 from rss_distill.domain import AutoMarkReadMode, MobileAfterMarkRead, ShareButtonAction
 
+logger = logging.getLogger(__name__)
+
 KNOWN_LLM_PROVIDERS = frozenset({"gemini", "fake"})
 KNOWN_EXTRACTION_STRATEGIES = frozenset({"rss_content", "trafilatura", "bs4", "rss_summary"})
 KNOWN_DEDUPE_STRATEGIES = frozenset({"shingle"})
-FeedProcessingMode = Literal["on_demand", "extract", "compress"]
+FeedProcessingMode = Literal["on_demand", "extract", "distill"]
 
 
 class ConfigModel(BaseModel):
@@ -156,7 +159,7 @@ class RoutingConfig(ConfigModel):
     """Ordered profile names per LLM task."""
 
     triage: list[str] = Field(default_factory=list)
-    compress: list[str] = Field(default_factory=list)
+    distill: list[str] = Field(default_factory=list)
 
 
 class PricingConfig(ConfigModel):
@@ -174,11 +177,11 @@ class LLMConfig(ConfigModel):
     models: dict[str, ModelProfileConfig] = Field(default_factory=dict)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     retry_attempts: int = Field(default=2, ge=1)
-    compress_chunk_size: int = Field(default=10, ge=1)
+    distill_chunk_size: int = Field(default=10, ge=1)
     triage_lead_chars: int = Field(default=200, ge=50)
     prompt_max_chars_per_article: int = Field(default=12000, ge=200)
     triage_system_prompt: str | None = None
-    compress_system_prompt: str | None = None
+    distill_system_prompt: str | None = None
     daily_input_token_budget: int = Field(default=500000, ge=0)
     pricing_per_million: dict[str, PricingConfig] = Field(default_factory=dict)
 
@@ -187,7 +190,7 @@ class LLMConfig(ConfigModel):
         """Ensure all routed profile names exist in models."""
         for task_name, route in (
             ("triage", self.routing.triage),
-            ("compress", self.routing.compress),
+            ("distill", self.routing.distill),
         ):
             for profile_name in route:
                 if profile_name not in self.models:
@@ -295,9 +298,9 @@ class FeedConfig(ConfigModel):
     bootstrap_items: int | None = Field(default=None, ge=1)
     blocked_keywords: list[str] = Field(default_factory=list)
     blocked_regex: list[str] = Field(default_factory=list)
-    compress_provider: str | None = None
-    compress_model: str | None = None
-    compress_prompt: str | None = None
+    distill_provider: str | None = None
+    distill_model: str | None = None
+    distill_prompt: str | None = None
 
     @field_validator("blocked_regex")
     @classmethod
@@ -325,10 +328,10 @@ class FeedConfig(ConfigModel):
         """Ensure optional per-feed icon override is a valid emoji/glyph, URL, or upload key."""
         return validate_icon_spec(value)
 
-    @field_validator("compress_provider")
+    @field_validator("distill_provider")
     @classmethod
-    def validate_compress_provider(cls, value: str | None) -> str | None:
-        """Ensure optional per-feed compress_provider is known when set."""
+    def validate_distill_provider(cls, value: str | None) -> str | None:
+        """Ensure optional per-feed distill_provider is known when set."""
         if value is None or value == "":
             return None
         if value not in KNOWN_LLM_PROVIDERS:
@@ -380,7 +383,7 @@ class ServicesConfig(ConfigModel):
     host: str = "127.0.0.1"
     fetch_port: int = Field(default=50051, ge=1, le=65535)
     extract_port: int = Field(default=50052, ge=1, le=65535)
-    compress_port: int = Field(default=50054, ge=1, le=65535)
+    distill_port: int = Field(default=50054, ge=1, le=65535)
     rpc_timeout_seconds: int = Field(default=300, ge=5)
     log_dir: str = "logs"
 
@@ -389,7 +392,7 @@ class ServicesConfig(ConfigModel):
         ports = {
             "fetch": self.fetch_port,
             "extract": self.extract_port,
-            "compress": self.compress_port,
+            "distill": self.distill_port,
         }
         if stage not in ports:
             raise ValueError(f"Unknown gRPC stage '{stage}'")
@@ -401,15 +404,15 @@ class ScheduledJobConfig(ConfigModel):
 
     name: str
     interval_minutes: int = Field(ge=1)
-    stages: list[Literal["fetch", "extract", "compress"]]
+    stages: list[Literal["fetch", "extract", "distill"]]
     accounts: list[str] = Field(default_factory=lambda: ["default"])
     enabled: bool = True
 
     @field_validator("stages")
     @classmethod
     def validate_stages_non_empty(
-        cls, value: list[Literal["fetch", "extract", "compress"]]
-    ) -> list[Literal["fetch", "extract", "compress"]]:
+        cls, value: list[Literal["fetch", "extract", "distill"]]
+    ) -> list[Literal["fetch", "extract", "distill"]]:
         """Ensure a scheduled job has at least one stage."""
         if not value:
             raise ValueError("scheduler.jobs[].stages must not be empty")
@@ -500,7 +503,7 @@ def effective_processing_mode(feed_cfg: FeedConfig, config: AppConfig) -> FeedPr
     """Return effective processing mode for a feed."""
     if feed_cfg.processing_mode is not None:
         return feed_cfg.processing_mode
-    return "on_demand" if config.reader.on_demand_processing else "compress"
+    return "on_demand" if config.reader.on_demand_processing else "distill"
 
 
 def effective_bootstrap_items(feed_cfg: FeedConfig, config: AppConfig) -> int:
@@ -541,6 +544,88 @@ def resolve_config_path(path: Path | None = None) -> Path:
     return Path(env_path) if env_path else Path("config/config.yaml")
 
 
+def _migrate_legacy_config_keys(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Map retired compress* YAML keys to distill* without mutating input.
+
+    Preserves strict extra='forbid' validation for all truly unknown keys while
+    preventing startup crashes on pre-rename config.yaml files and allowing old
+    config/history backups to restore cleanly.
+    """
+    data = dict(raw)
+    migrated: list[str] = []
+
+    llm = data.get("llm")
+    if isinstance(llm, dict):
+        llm_copy = dict(llm)
+        for old_k, new_k in (
+            ("compress_chunk_size", "distill_chunk_size"),
+            ("compress_system_prompt", "distill_system_prompt"),
+        ):
+            if old_k in llm_copy and new_k not in llm_copy:
+                llm_copy[new_k] = llm_copy.pop(old_k)
+                migrated.append(f"llm.{old_k} -> llm.{new_k}")
+        routing = llm_copy.get("routing")
+        if isinstance(routing, dict) and "compress" in routing and "distill" not in routing:
+            routing_copy = dict(routing)
+            routing_copy["distill"] = routing_copy.pop("compress")
+            llm_copy["routing"] = routing_copy
+            migrated.append("llm.routing.compress -> llm.routing.distill")
+        data["llm"] = llm_copy
+
+    services = data.get("services")
+    if (
+        isinstance(services, dict)
+        and "compress_port" in services
+        and "distill_port" not in services
+    ):
+        services_copy = dict(services)
+        services_copy["distill_port"] = services_copy.pop("compress_port")
+        data["services"] = services_copy
+        migrated.append("services.compress_port -> services.distill_port")
+
+    feeds = data.get("feeds")
+    if isinstance(feeds, list):
+        new_feeds: list[Any] = []
+        for idx, feed in enumerate(feeds):
+            if isinstance(feed, dict):
+                f_copy = dict(feed)
+                for old_k, new_k in (
+                    ("compress_provider", "distill_provider"),
+                    ("compress_model", "distill_model"),
+                    ("compress_prompt", "distill_prompt"),
+                ):
+                    if old_k in f_copy and new_k not in f_copy:
+                        f_copy[new_k] = f_copy.pop(old_k)
+                        migrated.append(f"feeds[{idx}].{old_k} -> feeds[{idx}].{new_k}")
+                if f_copy.get("processing_mode") == "compress":
+                    f_copy["processing_mode"] = "distill"
+                    migrated.append(f"feeds[{idx}].processing_mode: compress -> distill")
+                new_feeds.append(f_copy)
+            else:
+                new_feeds.append(feed)
+        data["feeds"] = new_feeds
+
+    scheduler = data.get("scheduler")
+    if isinstance(scheduler, dict) and isinstance(scheduler.get("jobs"), list):
+        sched_copy = dict(scheduler)
+        new_jobs: list[Any] = []
+        for idx, job in enumerate(scheduler["jobs"]):
+            if isinstance(job, dict) and isinstance(job.get("stages"), list):
+                j_copy = dict(job)
+                if "compress" in j_copy["stages"]:
+                    j_copy["stages"] = [
+                        "distill" if s == "compress" else s for s in j_copy["stages"]
+                    ]
+                    migrated.append(f"scheduler.jobs[{idx}].stages: compress -> distill")
+                new_jobs.append(j_copy)
+            else:
+                new_jobs.append(job)
+        sched_copy["jobs"] = new_jobs
+        data["scheduler"] = sched_copy
+
+    return data, migrated
+
+
 def load_config(path: Path | None = None) -> AppConfig:
     """Load configuration from YAML file with RSS_DISTILL__* env var overrides."""
     load_dotenv()
@@ -551,7 +636,13 @@ def load_config(path: Path | None = None) -> AppConfig:
         if loaded is not None:
             if not isinstance(loaded, dict):
                 raise ValueError(f"Config file '{config_path}' must contain a YAML mapping")
-            raw = loaded
+            raw, migrated = _migrate_legacy_config_keys(loaded)
+            if migrated:
+                logger.warning(
+                    "Migrated legacy config keys in '%s' (update YAML to silence): %s",
+                    config_path,
+                    ", ".join(migrated),
+                )
     _PENDING_YAML_DATA.clear()
     _PENDING_YAML_DATA.update(raw)
     try:

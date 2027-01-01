@@ -25,10 +25,10 @@ from rss_distill.domain import (
     AuthUser,
     AuthWebAuthnChallenge,
     CachedIcon,
-    CompressionContext,
-    CompressionResult,
     DedupeResult,
     DiagnosticsView,
+    DistillationContext,
+    DistillationResult,
     Extraction,
     Feed,
     FeedArticleCounts,
@@ -163,10 +163,10 @@ class ModelRouter(Protocol):
     def for_task(self, task: LLMTask) -> LLMProvider: ...
 
 
-class Compressor(Protocol):
-    """Compresses a batch of articles into Story cards."""
+class Distiller(Protocol):
+    """Distills a batch of articles into Story cards."""
 
-    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult: ...
+    def distill(self, batch: list[Article], context: DistillationContext) -> DistillationResult: ...
 
 
 class Repository(Protocol):
@@ -212,7 +212,7 @@ class Repository(Protocol):
         feed_id: int | None = None,
         feed_ids: list[int] | None = None,
         only_unextracted: bool = False,
-        only_uncompressed: bool = False,
+        only_undistilled: bool = False,
         only_unread: bool = False,
         only_saved: bool = False,
         read_since: datetime | None = None,
@@ -316,12 +316,12 @@ class Repository(Protocol):
 
     def list_cached_icon_keys(self) -> set[str]: ...
 
-    def update_article_compression(
+    def update_article_distillation(
         self,
         article_id: int,
         *,
-        compressed_text: str,
-        compressed_at: datetime,
+        distilled_text: str,
+        distilled_at: datetime,
         provider: str,
         model: str,
         input_tokens: int = 0,

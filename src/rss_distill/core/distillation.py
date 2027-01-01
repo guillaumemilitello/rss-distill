@@ -1,25 +1,25 @@
-"""Compressor implementations (Passthrough, SinglePass, MultiStage)."""
+"""Distiller implementations (Passthrough, SinglePass, MultiStage)."""
 
 import json
 import logging
 
-from rss_distill.core.compression_validation import (
-    ARTICLE_COMPRESS_SYSTEM,
-    COMPRESS_SYSTEM,
+from rss_distill.core.distillation_validation import (
+    ARTICLE_DISTILL_SYSTEM,
+    DISTILL_SYSTEM,
     PROMPT_VERSION,
     TRIAGE_SYSTEM,
-    format_compress_user,
+    format_distill_user,
     format_single_article_user,
     format_triage_user,
-    validate_compression_output,
+    validate_distillation_output,
     validate_triage_output,
 )
 from rss_distill.domain import (
     Article,
-    ArticleCompressionOutput,
-    CompressionContext,
-    CompressionOutput,
-    CompressionResult,
+    ArticleDistillationOutput,
+    DistillationContext,
+    DistillationOutput,
+    DistillationResult,
     LLMRequest,
     Story,
     TriageOutput,
@@ -34,20 +34,20 @@ from rss_distill.ports import (
 
 __all__ = [
     "PROMPT_VERSION",
-    "MultiStageCompressor",
-    "PassthroughCompressor",
-    "SinglePassCompressor",
-    "validate_compression_output",
+    "MultiStageDistiller",
+    "PassthroughDistiller",
+    "SinglePassDistiller",
+    "validate_distillation_output",
     "validate_triage_output",
 ]
 
 logger = logging.getLogger(__name__)
 
 
-class PassthroughCompressor:
-    """Deterministic compressor that builds Story cards without calling an LLM."""
+class PassthroughDistiller:
+    """Deterministic distiller that builds Story cards without calling an LLM."""
 
-    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult:
+    def distill(self, batch: list[Article], context: DistillationContext) -> DistillationResult:
         """Build one Story card per article from its title and summary."""
         stories = [
             Story(
@@ -61,7 +61,7 @@ class PassthroughCompressor:
             )
             for article in batch
         ]
-        return CompressionResult(
+        return DistillationResult(
             stories=stories,
             uncovered_ids=[],
             repeat_ids=[],
@@ -72,8 +72,8 @@ class PassthroughCompressor:
         )
 
 
-class SinglePassCompressor:
-    """Single-pass LLM compressor with chunking, bisect, and passthrough fallback."""
+class SinglePassDistiller:
+    """Single-pass LLM distiller with chunking, bisect, and passthrough fallback."""
 
     def __init__(
         self,
@@ -88,18 +88,18 @@ class SinglePassCompressor:
         self._min_bisect_size = min_bisect_size
         self._chunk_size = chunk_size
         self._max_chars_per_article = max_chars_per_article
-        self._system_prompt = system_prompt or COMPRESS_SYSTEM
-        self._passthrough = PassthroughCompressor()
+        self._system_prompt = system_prompt or DISTILL_SYSTEM
+        self._passthrough = PassthroughDistiller()
 
     def _fallback_on_failure(
-        self, batch: list[Article], context: CompressionContext
-    ) -> CompressionResult:
+        self, batch: list[Article], context: DistillationContext
+    ) -> DistillationResult:
         exhausted = [a for a in batch if a.attempts >= 3]
         retryable = [a for a in batch if a.attempts < 3]
         if exhausted:
-            pt = self._passthrough.compress(exhausted, context)
+            pt = self._passthrough.distill(exhausted, context)
             return pt.model_copy(update={"deferred_ids": [a.id for a in retryable]})
-        return CompressionResult(
+        return DistillationResult(
             stories=[],
             uncovered_ids=[],
             repeat_ids=[],
@@ -110,43 +110,43 @@ class SinglePassCompressor:
             output_tokens=0,
         )
 
-    def _compress_slice(
-        self, batch: list[Article], context: CompressionContext
-    ) -> CompressionResult:
-        provider = self._router.for_task("compress")
+    def _distill_slice(
+        self, batch: list[Article], context: DistillationContext
+    ) -> DistillationResult:
+        provider = self._router.for_task("distill")
         logger.info(
-            "stage=llm_compress articles=%d article_ids=%s",
+            "stage=llm_distill articles=%d article_ids=%s",
             len(batch),
             [a.id for a in batch],
         )
-        req: LLMRequest[CompressionOutput] = LLMRequest(
-            task="compress",
+        req: LLMRequest[DistillationOutput] = LLMRequest(
+            task="distill",
             system=self._system_prompt,
-            user=format_compress_user(
+            user=format_distill_user(
                 batch, context, max_chars_per_article=self._max_chars_per_article
             ),
-            output_schema=CompressionOutput,
+            output_schema=DistillationOutput,
         )
         try:
             resp = provider.generate(req)
         except LLMBudgetExceeded as exc:
             logger.warning(
-                "stage=llm_compress articles=%d error=%r action=passthrough_budget",
+                "stage=llm_distill articles=%d error=%r action=passthrough_budget",
                 len(batch),
                 str(exc),
             )
-            return self._passthrough.compress(batch, context)
+            return self._passthrough.distill(batch, context)
         except LLMOutputError as exc:
             logger.warning(
-                "stage=llm_compress articles=%d error=%r action=bisect_or_defer",
+                "stage=llm_distill articles=%d error=%r action=bisect_or_defer",
                 len(batch),
                 str(exc),
             )
             if len(batch) >= self._min_bisect_size * 2:
                 mid = len(batch) // 2
-                left = self._compress_slice(batch[:mid], context)
-                right = self._compress_slice(batch[mid:], context)
-                return CompressionResult(
+                left = self._distill_slice(batch[:mid], context)
+                right = self._distill_slice(batch[mid:], context)
+                return DistillationResult(
                     stories=left.stories + right.stories,
                     uncovered_ids=left.uncovered_ids + right.uncovered_ids,
                     repeat_ids=left.repeat_ids + right.repeat_ids,
@@ -159,17 +159,17 @@ class SinglePassCompressor:
             return self._fallback_on_failure(batch, context)
         except LLMError as exc:
             logger.warning(
-                "stage=llm_compress articles=%d error=%r action=defer_or_passthrough",
+                "stage=llm_distill articles=%d error=%r action=defer_or_passthrough",
                 len(batch),
                 str(exc),
             )
             return self._fallback_on_failure(batch, context)
 
-        stories, uncovered_ids, repeat_ids = validate_compression_output(
+        stories, uncovered_ids, repeat_ids = validate_distillation_output(
             resp.output, batch, forced_category=context.category
         )
         logger.info(
-            "stage=llm_compress provider=%s model=%s stories=%d uncovered=%d "
+            "stage=llm_distill provider=%s model=%s stories=%d uncovered=%d "
             "input_tokens=%d output_tokens=%d",
             resp.provider,
             resp.model,
@@ -178,22 +178,22 @@ class SinglePassCompressor:
             resp.input_tokens,
             resp.output_tokens,
         )
-        return CompressionResult(
+        return DistillationResult(
             stories=stories,
             uncovered_ids=uncovered_ids,
             repeat_ids=repeat_ids,
-            models_used=f"compress:{resp.provider}/{resp.model}",
+            models_used=f"distill:{resp.provider}/{resp.model}",
             prompt_version=PROMPT_VERSION,
             input_tokens=resp.input_tokens,
             output_tokens=resp.output_tokens,
         )
 
-    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult:
-        """Compress batch via one or more chunked 'compress' LLM calls."""
+    def distill(self, batch: list[Article], context: DistillationContext) -> DistillationResult:
+        """Distill batch via one or more chunked 'distill' LLM calls."""
         if not batch:
-            return self._passthrough.compress(batch, context)
+            return self._passthrough.distill(batch, context)
         if self._chunk_size <= 0 or len(batch) <= self._chunk_size:
-            return self._compress_slice(batch, context)
+            return self._distill_slice(batch, context)
 
         all_stories: list[Story] = []
         all_uncovered: list[int] = []
@@ -204,7 +204,7 @@ class SinglePassCompressor:
         last_models = "passthrough"
         for i in range(0, len(batch), self._chunk_size):
             chunk = batch[i : i + self._chunk_size]
-            res = self._compress_slice(chunk, context)
+            res = self._distill_slice(chunk, context)
             all_stories.extend(res.stories)
             all_uncovered.extend(res.uncovered_ids)
             all_repeats.extend(res.repeat_ids)
@@ -212,7 +212,7 @@ class SinglePassCompressor:
             total_in += res.input_tokens
             total_out += res.output_tokens
             last_models = res.models_used
-        return CompressionResult(
+        return DistillationResult(
             stories=all_stories,
             uncovered_ids=all_uncovered,
             repeat_ids=all_repeats,
@@ -224,37 +224,37 @@ class SinglePassCompressor:
         )
 
 
-class MultiStageCompressor:
-    """Two-stage compressor: Stage A triages/clusters; Stage B summarizes winning primaries."""
+class MultiStageDistiller:
+    """Two-stage distiller: Stage A triages/clusters; Stage B summarizes winning primaries."""
 
     def __init__(
         self,
         router: ModelRouter,
         *,
         min_bisect_size: int = 5,
-        compress_chunk_size: int = 0,
+        distill_chunk_size: int = 0,
         triage_lead_chars: int = 200,
         max_chars_per_article: int = 3000,
         triage_system_prompt: str | None = None,
-        compress_system_prompt: str | None = None,
+        distill_system_prompt: str | None = None,
     ) -> None:
         self._router = router
         self._triage_lead_chars = triage_lead_chars
         self._max_chars_per_article = max_chars_per_article
         self._triage_system_prompt = triage_system_prompt or TRIAGE_SYSTEM
-        self._single_pass = SinglePassCompressor(
+        self._single_pass = SinglePassDistiller(
             router,
             min_bisect_size=min_bisect_size,
-            chunk_size=compress_chunk_size,
+            chunk_size=distill_chunk_size,
             max_chars_per_article=max_chars_per_article,
-            system_prompt=compress_system_prompt,
+            system_prompt=distill_system_prompt,
         )
-        self._passthrough = PassthroughCompressor()
+        self._passthrough = PassthroughDistiller()
 
-    def compress(self, batch: list[Article], context: CompressionContext) -> CompressionResult:
-        """Run Stage A triage then Stage B compress on winning primary articles."""
+    def distill(self, batch: list[Article], context: DistillationContext) -> DistillationResult:
+        """Run Stage A triage then Stage B distill on winning primary articles."""
         if not batch:
-            return self._passthrough.compress(batch, context)
+            return self._passthrough.distill(batch, context)
 
         triage_provider = self._router.for_task("triage")
         logger.info("stage=llm_triage articles=%d", len(batch))
@@ -272,7 +272,7 @@ class MultiStageCompressor:
                 len(batch),
                 str(exc),
             )
-            return self._single_pass.compress(batch, context)
+            return self._single_pass.distill(batch, context)
 
         clusters, repeat_ids = validate_triage_output(
             triage_resp.output, batch, default_category=context.category
@@ -317,7 +317,7 @@ class MultiStageCompressor:
                         primary_art = primary_art.model_copy(update={"extracted_text": merged_text})
                 primary_articles.append(primary_art)
         if not primary_articles:
-            return CompressionResult(
+            return DistillationResult(
                 stories=[],
                 uncovered_ids=[],
                 repeat_ids=repeat_ids,
@@ -330,7 +330,7 @@ class MultiStageCompressor:
         stage_b_ctx = context.model_copy(
             update={"dedupe_groups": cluster_groups or context.dedupe_groups}
         )
-        stage_b = self._single_pass.compress(primary_articles, stage_b_ctx)
+        stage_b = self._single_pass.distill(primary_articles, stage_b_ctx)
         expanded_stories: list[Story] = []
         seen_expanded: set[int] = set()
         for story in stage_b.stories:
@@ -358,7 +358,7 @@ class MultiStageCompressor:
                 if cid in by_id and cid not in seen_expanded and cid not in expanded_deferred:
                     expanded_deferred.append(cid)
         models_used = f"triage:{triage_resp.provider}/{triage_resp.model},{stage_b.models_used}"
-        return CompressionResult(
+        return DistillationResult(
             stories=expanded_stories,
             uncovered_ids=stage_b.uncovered_ids,
             repeat_ids=repeat_ids + expanded_stage_b_repeats,
@@ -370,7 +370,7 @@ class MultiStageCompressor:
         )
 
 
-def compress_single_article(
+def distill_single_article(
     article: Article,
     *,
     provider: LLMProvider | None,
@@ -380,18 +380,18 @@ def compress_single_article(
     source_name: str | None = None,
     category: str | None = None,
 ) -> tuple[str, str, str, int, int]:
-    """Compress one article with optional LLM provider, falling back to passthrough text.
+    """Distill one article with optional LLM provider, falling back to passthrough text.
 
-    Returns (compressed_text, provider_name, model_name, input_tokens, output_tokens).
+    Returns (distilled_text, provider_name, model_name, input_tokens, output_tokens).
     """
     fallback = (article.extracted_text or article.rss_text or article.summary or article.title)[
         :400
     ]
     if provider is None:
         return fallback, "passthrough", "passthrough", 0, 0
-    req: LLMRequest[ArticleCompressionOutput] = LLMRequest(
-        task="compress",
-        system=(system_prompt or "").strip() or ARTICLE_COMPRESS_SYSTEM,
+    req: LLMRequest[ArticleDistillationOutput] = LLMRequest(
+        task="distill",
+        system=(system_prompt or "").strip() or ARTICLE_DISTILL_SYSTEM,
         user=format_single_article_user(
             article,
             output_language=output_language,
@@ -399,7 +399,7 @@ def compress_single_article(
             source_name=source_name,
             category=category,
         ),
-        output_schema=ArticleCompressionOutput,
+        output_schema=ArticleDistillationOutput,
     )
     try:
         resp = provider.generate(req)
@@ -415,7 +415,7 @@ def compress_single_article(
         return text, resp.provider, resp.model, resp.input_tokens, resp.output_tokens
     except LLMError as exc:
         logger.warning(
-            "stage=compress_article article_id=%d error=%r action=passthrough",
+            "stage=distill_article article_id=%d error=%r action=passthrough",
             article.id,
             str(exc),
         )

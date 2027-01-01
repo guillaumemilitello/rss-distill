@@ -9,7 +9,7 @@ from rss_distill.config import effective_processing_mode
 from rss_distill.container import AppContainer
 from rss_distill.domain import RunTrigger, StageStat, StageStatus
 from rss_distill.pipeline import (
-    compress_articles_stage,
+    distill_articles_stage,
     extract_stage,
     fetch_stage,
 )
@@ -110,12 +110,12 @@ class FetchStep:
                 feed_id=feed.id,
                 image_processor=container.image_processor,
             )
-            if mode == "compress":
-                compress_articles_stage(
+            if mode == "distill":
+                distill_articles_stage(
                     config=container.config,
                     clock=container.clock,
                     repo=container.repository,
-                    provider_resolver=container.compress_provider_resolver,
+                    provider_resolver=container.distill_provider_resolver,
                     feed_id=feed.id,
                 )
         elapsed = f"{time.monotonic() - t0:.1f}s"
@@ -308,19 +308,21 @@ class DedupeStep:
         )
 
 
-class CompressStep:
-    """Step 3: Compress each extracted article using per-feed prompt/model/provider."""
+class DistillStep:
+    """Step 3: AI-distill each extracted article using per-feed prompt/model/provider."""
 
-    name = "compress"
+    name = "distill"
     step_number = 3
-    title = "Compress Articles"
-    description = "Compress each uncompressed article in the selected time range."
+    title = "AI Distill Articles"
+    description = (
+        "Generate AI TL;DR / distilled summaries for pending articles in the selected time range."
+    )
     requires_time_range = True
 
     def inspect(self, container: AppContainer) -> StageStat:
         recent = container.repository.list_articles_in_range(include_ignored=False, limit=200)
-        compressed_cnt = sum(1 for a in recent if a.compressed_text is not None)
-        waiting_cnt = len(recent) - compressed_cnt
+        distilled_cnt = sum(1 for a in recent if a.distilled_text is not None)
+        waiting_cnt = len(recent) - distilled_cnt
         status: StageStatus = (
             "done" if (recent and waiting_cnt == 0) else ("pending" if waiting_cnt > 0 else "idle")
         )
@@ -333,10 +335,10 @@ class CompressStep:
             title=self.title,
             status=status,
             badge_text=badge,
-            headline=f"{compressed_cnt}/{len(recent)} compressed · {waiting_cnt} waiting",
+            headline=f"{distilled_cnt}/{len(recent)} AI distilled · {waiting_cnt} pending",
             metrics=[
-                ("Compressed", str(compressed_cnt)),
-                ("Waiting", str(waiting_cnt)),
+                ("AI Distilled", str(distilled_cnt)),
+                ("Pending", str(waiting_cnt)),
                 ("LLM Enabled", "Yes" if container.config.llm.enabled else "Passthrough"),
             ],
             expanded=True,
@@ -353,11 +355,11 @@ class CompressStep:
     ) -> StepResult:
         t0 = time.monotonic()
         run = container.repository.create_run(trigger, container.clock.now())
-        compressed, tokens = compress_articles_stage(
+        distilled, tokens = distill_articles_stage(
             config=container.config,
             clock=container.clock,
             repo=container.repository,
-            provider_resolver=container.compress_provider_resolver,
+            provider_resolver=container.distill_provider_resolver,
             from_ts=from_ts,
             to_ts=to_ts,
             run_id=run.id,
@@ -377,26 +379,26 @@ class CompressStep:
             stage=self.name,
             step_number=self.step_number,
             title=self.title,
-            status="done" if compressed else "idle",
-            badge_text="DONE" if compressed else "NO NEW",
+            status="done" if distilled else "idle",
+            badge_text="DONE" if distilled else "NO NEW",
             headline=(
-                f"{len(compressed)} articles compressed · {elapsed}"
-                if compressed
-                else f"No uncompressed articles ({elapsed})"
+                f"{len(distilled)} articles AI distilled · {elapsed}"
+                if distilled
+                else f"No pending articles ({elapsed})"
             ),
             metrics=[
-                ("Compressed", str(len(compressed))),
+                ("AI Distilled", str(len(distilled))),
                 ("Input Tokens", str(tokens)),
                 ("Duration", elapsed),
             ],
             expanded=True,
             requires_time_range=self.requires_time_range,
         )
-        payload = [a.model_dump(mode="json") for a in compressed]
+        payload = [a.model_dump(mode="json") for a in distilled]
         msg = (
-            f"Compress complete: {len(compressed)} articles compressed ({elapsed})"
-            if compressed
-            else "Compress complete: no uncompressed articles"
+            f"Distill complete: {len(distilled)} articles AI distilled ({elapsed})"
+            if distilled
+            else "Distill complete: no pending articles"
         )
         return StepResult(stat=stat, message=msg, payload=payload)
 
@@ -404,7 +406,7 @@ class CompressStep:
 PIPELINE_STEPS: tuple[PipelineStep, ...] = (
     FetchStep(),
     ExtractStep(),
-    CompressStep(),
+    DistillStep(),
 )
 _STEPS_BY_NAME: dict[str, PipelineStep] = {
     step.name: step for step in (*PIPELINE_STEPS, DedupeStep())

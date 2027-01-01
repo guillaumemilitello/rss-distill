@@ -26,6 +26,6 @@ You are working on `rss-distill`, a single-user RSS → AI-compressed HTML newsl
 - Podman (rootless on Windows/WSL):
   - Start the VM if stopped: `podman machine start`
   - Rebuild: `podman build --platform linux/amd64 --build-arg GIT_SHA=$(git rev-parse --short HEAD) -t rss-distill:latest -f Dockerfile .`
-  - Recreate with `--userns=keep-id:uid=999,gid=999` so host mounts (`./config`, `./data`, `./logs`) match `appuser` (999) inside the container (see [.agents/skills/local-docker-deploy/SKILL.md](.agents/skills/local-docker-deploy/SKILL.md)).
+  - Recreate with `--userns=keep-id:uid=999,gid=999` so host mounts (`./config`, `./data`, `./logs`) match `appuser` (999) inside the container (see [.agents/skills/local-deploy/SKILL.md](.agents/skills/local-deploy/SKILL.md)).
   - Verify health: `podman ps` and `podman exec rss-distill supervisorctl -c /app/docker/supervisord.conf status`
   - Trigger an immediate fetch: `podman exec rss-distill rss-distill run-once`

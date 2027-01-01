@@ -1,5 +1,5 @@
 ---
-name: local-docker-deploy
+name: local-deploy
 description: >-
   Rebuilds and restarts the local rss-distill container (Podman or Docker Compose)
   when it is already running locally, then verifies container health and service

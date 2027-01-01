@@ -24,7 +24,7 @@ uv run rss-distill serve                                # UI + scheduler
 ```
 Other commands: `run-once`, `status`, `preview`, `prune` (see [docs/project.md §4](docs/project.md)).
 
-Container (Docker or Podman): `docker compose up` (UI bound to `127.0.0.1:8080`, data in `./data`). For rootless Podman on Windows/WSL, pass `--userns=keep-id:uid=999,gid=999` so bind mounts match `appuser` (see [.agents/skills/local-docker-deploy/SKILL.md](.agents/skills/local-docker-deploy/SKILL.md)). For HTTPS reverse-proxy setup (Synology DSM, Let's Encrypt, DDNS, and 2FA/Passkey rollout), see [docs/deployment.md](docs/deployment.md).
+Container (Docker or Podman): `docker compose up` (UI bound to `127.0.0.1:8080`, data in `./data`). For rootless Podman on Windows/WSL, pass `--userns=keep-id:uid=999,gid=999` so bind mounts match `appuser` (see [.agents/skills/local-deploy/SKILL.md](.agents/skills/local-deploy/SKILL.md)). For HTTPS reverse-proxy setup (Synology DSM, Let's Encrypt, DDNS, and 2FA/Passkey rollout), see [docs/deployment.md](docs/deployment.md).
 
 ## How it works
 ```mermaid
